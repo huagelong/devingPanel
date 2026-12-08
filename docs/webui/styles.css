@@ -27,6 +27,8 @@
   --chart-2: 262.1 83.3% 57.8%;
   --chart-3: 32.1 94.6% 43.7%;
   --chart-4: 142.1 76.2% 36.3%;
+  /* Phase 1 semantic token: boundaries that identify components/controls (>=3:1). */
+  --border-ui: 240 4% 52%;
 }
 :root.dark {
   --background: 240 10% 3.9%;
@@ -56,6 +58,7 @@
   --chart-2: 263 70% 70%;
   --chart-3: 43 96% 56%;
   --chart-4: 142.1 70.6% 45.3%;
+  --border-ui: 240 5% 46%;
 }
 * {
   box-sizing: border-box;
@@ -102,13 +105,30 @@ summary:focus-visible {
   outline: 2px solid hsl(var(--ring));
   outline-offset: 3px;
 }
+/* Route changes focus the content region programmatically. The UA outline is a
+   fixed near-black 1px auto ring that disappears on dark surfaces; use the
+   theme-aware --ring token instead. A negative offset keeps the ring inside
+   the scroll container (the workspace clips overflow at >=1024px). Only
+   focus-visible gets the ring: pointer-driven route changes must not leave a
+   permanent frame around the content area. */
+#content:focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: -3px;
+}
+#content.programmatic-focus:focus {
+  outline: none;
+}
+#build-log:focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: -2px;
+}
 button,
 .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  min-height: 36px;
+  min-height: 44px;
   padding: 7px 14px;
   border: 1px solid hsl(var(--input));
   border-radius: 6px;
@@ -142,13 +162,15 @@ button:hover:not(:disabled),
 }
 .icon-btn {
   padding: 8px;
-  width: 36px;
+  width: 44px;
+  min-height: 44px;
   flex-shrink: 0;
 }
 .link {
   border: 0;
   padding: 0;
-  min-height: 24px;
+  min-height: 44px;
+  min-width: 44px;
   color: hsl(var(--info));
   background: transparent;
 }
@@ -173,6 +195,9 @@ button:hover:not(:disabled),
   padding: 0 12px 16px;
   background: hsl(var(--muted) / 0.45);
   z-index: 20;
+}
+.nav-scrim {
+  display: none;
 }
 .brand {
   height: 44px;
@@ -210,7 +235,7 @@ nav .nav-disabled {
   display: flex;
   align-items: center;
   gap: 12px;
-  height: 38px;
+  height: 44px;
   padding: 0 12px;
   border: 1px solid transparent;
   border-radius: 6px;
@@ -229,7 +254,7 @@ nav a.active {
 nav a.active {
   font-weight: 600;
   background: hsl(var(--background));
-  border-color: hsl(var(--border));
+  border-color: hsl(var(--border-ui));
   box-shadow: 0 1px 2px hsl(var(--foreground) / 0.04);
 }
 .sidebar-foot {
@@ -248,10 +273,10 @@ nav a.active {
   gap: 8px;
 }
 .sidebar-foot-actions .ghost {
-  min-height: 28px;
+  min-height: 44px;
   padding: 2px 8px;
   font-size: 12px;
-  border: 1px solid hsl(var(--border));
+  border: 1px solid hsl(var(--border-ui));
   background: hsl(var(--background));
 }
 .workspace {
@@ -280,6 +305,22 @@ nav a.active {
 .actions {
   gap: 6px;
   flex-wrap: wrap;
+}
+.action-groups {
+  gap: 12px 16px;
+}
+.action-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.action-group + .action-group {
+  border-left: 1px solid hsl(var(--border-ui));
+  padding-left: 12px;
+}
+.danger-quiet {
+  color: hsl(var(--destructive-text));
 }
 .between {
   justify-content: space-between;
@@ -342,8 +383,11 @@ main > * + * {
   gap: 8px;
 }
 .docker-install-links a {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
   padding: 10px 12px;
-  border: 1px solid hsl(var(--border));
+  border: 1px solid hsl(var(--border-ui));
   border-radius: 6px;
 }
 .docker-install-links a:hover {
@@ -388,14 +432,23 @@ pre {
     "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
 }
 .truncate {
-  max-width: 260px;
+  /* Cap by the containing block instead of a fixed 160/260px so narrow
+     viewports keep readable text without forcing horizontal overflow. */
+  max-width: 100%;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   display: block;
 }
+/* A percentage max-width is circular when the flex parent is shrink-to-fit;
+   releasing the parent's automatic minimum width makes the cap resolve to the
+   real container width (and ellipsis kick in) instead of the text width. */
+.row:has(> .truncate) {
+  min-width: 0;
+}
 .card {
-  border: 1px solid hsl(var(--border));
+  border: 1px solid hsl(var(--border-ui));
   border-radius: var(--radius);
   background: hsl(var(--card));
   color: hsl(var(--card-foreground));
@@ -479,7 +532,7 @@ pre {
   --tone: var(--destructive-text);
 }
 .badge.muted {
-  border: 1px solid hsl(var(--border));
+  border: 1px solid hsl(var(--border-ui));
   background: transparent;
 }
 .progress {
@@ -552,13 +605,45 @@ td .actions {
   border-radius: 0;
   background: transparent;
   color: hsl(var(--muted-foreground));
-  min-height: 40px;
+  min-height: 44px;
+  min-width: 44px;
   padding: 8px 4px;
 }
 .tabs button[aria-selected="true"] {
   border-bottom-color: hsl(var(--primary));
   color: hsl(var(--foreground));
   font-weight: 600;
+}
+.tabs.stepped {
+  gap: 8px;
+}
+.tabs.stepped button {
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid hsl(var(--border-ui));
+  border-radius: 6px;
+}
+.tabs.stepped button[aria-selected="true"] {
+  border-color: hsl(var(--primary));
+  border-bottom-color: hsl(var(--primary));
+}
+.tabs.stepped button::before {
+  content: attr(data-step);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  border: 1px solid hsl(var(--border-ui));
+  border-radius: 999px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.tabs.stepped button[aria-selected="true"]::before {
+  border-color: hsl(var(--primary));
+  background: hsl(var(--primary));
+  color: hsl(var(--primary-foreground));
 }
 label.field {
   display: grid;
@@ -580,7 +665,7 @@ input:not([type="checkbox"]):not([type="radio"]),
 select,
 textarea {
   width: 100%;
-  min-height: 36px;
+  min-height: 44px;
   padding: 7px 10px;
   border: 1px solid hsl(var(--input));
   border-radius: 6px;
@@ -681,19 +766,25 @@ input[type="radio"] {
 }
 .release-tag-value {
   display: flex;
-  align-items: center;
-  min-height: 36px;
-  padding: 7px 10px;
-  border: 1px solid hsl(var(--input));
-  border-radius: 6px;
-  background: hsl(var(--muted));
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
+  min-height: 44px;
+  padding: 5px 2px;
+  border-bottom: 1px dashed hsl(var(--border));
+  font-weight: 600;
+}
+.release-tag-source {
+  font-size: 12px;
+  color: hsl(var(--muted-foreground));
 }
 .config-bar > div:not(.field) > p {
   margin: 0;
   font-weight: 500;
 }
 .config-bar > div:not(.field) > .row {
-  min-height: 36px;
+  min-height: 44px;
   margin-top: 8px;
 }
 .config-bar > button {
@@ -773,6 +864,8 @@ input[type="radio"] {
 details > summary {
   cursor: pointer;
   font-weight: 500;
+  min-height: 44px;
+  min-width: 44px;
 }
 details > summary + * {
   margin-top: 16px;
@@ -783,7 +876,7 @@ details > summary + * {
 .menu > summary {
   list-style: none;
   padding: 7px 8px;
-  min-height: 36px;
+  min-height: 44px;
   border-radius: 6px;
 }
 .menu > summary::-webkit-details-marker {
@@ -799,7 +892,7 @@ details > summary + * {
   min-width: 140px;
   padding: 4px;
   background: hsl(var(--popover));
-  border: 1px solid hsl(var(--border));
+  border: 1px solid hsl(var(--border-ui));
   box-shadow: 0 4px 14px hsl(var(--foreground) / 0.08);
   border-radius: 6px;
 }
@@ -817,6 +910,7 @@ details > summary + * {
   justify-content: flex-start;
   align-items: center;
   gap: 10px;
+  min-height: 44px;
   padding: 8px;
 }
 .menu-list .icon {
@@ -850,7 +944,7 @@ dialog {
   width: calc(100% - 32px);
   max-width: 512px;
   max-height: calc(100dvh - 48px);
-  border: 1px solid hsl(var(--border));
+  border: 1px solid hsl(var(--border-ui));
   border-radius: var(--radius);
   padding: 24px;
   color: hsl(var(--popover-foreground));
@@ -873,7 +967,7 @@ dialog.terminal-dialog[open] {
   max-height: none;
   margin: auto;
   padding: 0;
-  border: 1px solid hsl(var(--border));
+  border: 1px solid hsl(var(--border-ui));
   border-radius: var(--radius);
   background: hsl(var(--popover));
   color: hsl(var(--popover-foreground));
@@ -883,7 +977,7 @@ dialog.terminal-dialog[open] {
 .terminal-dialog .dialog-head {
   position: static;
   flex-shrink: 0;
-  height: 40px;
+  height: 48px;
   padding: 0 8px 0 16px;
   margin: 0;
   border-bottom: 1px solid hsl(var(--border));
@@ -925,7 +1019,7 @@ dialog.terminal-dialog[open] {
 }
 .terminal-foot {
   flex-shrink: 0;
-  height: 34px;
+  height: 48px;
   padding: 0 12px 0 16px;
   border-top: 1px solid hsl(var(--border));
   background: hsl(var(--muted) / 0.35);
@@ -937,7 +1031,7 @@ dialog.terminal-dialog[open] {
   color: hsl(var(--muted-foreground));
 }
 .terminal-foot .actions button {
-  min-height: 26px;
+  min-height: 44px;
   padding: 2px 8px;
   font-size: 12px;
 }
@@ -965,7 +1059,7 @@ dialog.terminal-dialog[open] {
 }
 .terminal-cursor {
   position: absolute;
-  top: 3px;
+  top: 15px;
   left: 0;
   width: 7px;
   height: 14px;
@@ -979,10 +1073,13 @@ dialog.terminal-dialog[open] {
   flex: 1;
   min-width: 0;
   width: 100%;
+  /* Keep the 20px monospace command line visually, but grow the hit area to
+     44px with transparent padding (content-box) instead of a tall input. */
+  box-sizing: content-box;
   min-height: 20px;
   height: 20px;
+  padding: 12px 0;
   margin: 0;
-  padding: 0;
   border: 0;
   border-radius: 0;
   outline: 0;
@@ -1005,7 +1102,7 @@ dialog.terminal-dialog[open] {
 }
 .host-dialog input:not([type="radio"]),
 .host-dialog select {
-  min-height: 28px;
+  min-height: 44px;
   padding: 3px 8px;
 }
 dialog::backdrop {
@@ -1043,7 +1140,7 @@ dialog .mono {
   overflow-wrap: anywhere;
 }
 fieldset {
-  border: 1px solid hsl(var(--border));
+  border: 1px solid hsl(var(--border-ui));
   border-radius: 6px;
   padding: 12px;
   margin: 0;
@@ -1094,10 +1191,10 @@ fieldset {
   margin-left: 6px;
 }
 .host-protocol {
-  border: 1px solid hsl(var(--border));
+  border: 1px solid hsl(var(--border-ui));
   border-radius: 6px;
   padding: 4px 8px;
-  min-height: 28px;
+  min-height: 44px;
   font-weight: 400;
 }
 .host-address-row {
@@ -1114,7 +1211,7 @@ fieldset {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 2px;
   padding: 3px;
-  border: 1px solid hsl(var(--border));
+  border: 1px solid hsl(var(--border-ui));
   border-radius: 6px;
 }
 .host-segments label {
@@ -1128,7 +1225,10 @@ fieldset {
   height: 1px;
 }
 .host-segments span {
-  display: block;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
   padding: 4px 2px;
   border: 1px solid transparent;
   border-radius: 4px;
@@ -1149,7 +1249,7 @@ fieldset {
   cursor: default;
 }
 .host-connection-panel {
-  border: 1px solid hsl(var(--border));
+  border: 1px solid hsl(var(--border-ui));
   border-radius: 6px;
   padding: 12px;
 }
@@ -1176,14 +1276,14 @@ fieldset {
   display: block;
 }
 .host-dialog .host-password input {
-  padding-right: 34px;
+  padding-right: 48px;
 }
 .host-dialog .host-password .icon-btn {
   position: absolute;
   top: 0;
   right: 0;
-  min-height: 28px;
-  width: 30px;
+  min-height: 44px;
+  width: 44px;
   border: 0;
 }
 #toasts {
@@ -1192,18 +1292,63 @@ fieldset {
   right: 24px;
   z-index: 100;
   display: grid;
-  gap: 8px;
+  gap: 0;
   max-width: min(400px, calc(100vw - 32px));
 }
+.toast-region {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.toast-region:empty {
+  display: none;
+}
+.toast-region + .toast-region:not(:empty) {
+  margin-top: 8px;
+}
 .toast {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   background: hsl(var(--popover));
-  border: 1px solid hsl(var(--success) / 0.45);
+  color: hsl(var(--popover-foreground));
+  border: 1px solid hsl(var(--info) / 0.45);
   padding: 12px 18px;
   border-radius: var(--radius);
   box-shadow: 0 6px 20px hsl(var(--foreground) / 0.1);
 }
+.toast .icon {
+  color: hsl(var(--info));
+}
+.toast.toast--success {
+  border-color: hsl(var(--success) / 0.45);
+}
+.toast.toast--success .icon {
+  color: hsl(var(--success));
+}
+.toast.toast--warning {
+  border-color: hsl(var(--warning) / 0.5);
+}
+.toast.toast--warning .icon {
+  color: hsl(var(--warning));
+}
 .toast.error {
   border-color: hsl(var(--destructive) / 0.5);
+}
+.toast.toast--error {
+  border-color: hsl(var(--destructive-text) / 0.55);
+}
+.toast.toast--error .icon {
+  color: hsl(var(--destructive-text));
+}
+.toast-action {
+  border: 0;
+  background: none;
+  color: inherit;
+  padding: 4px;
+  text-decoration: underline;
+  cursor: pointer;
+  pointer-events: auto;
 }
 .chart {
   width: 100%;
@@ -1251,11 +1396,59 @@ fieldset {
   #sidebar {
     display: none;
     width: 224px;
-    top: 56px;
+    /* Header is 44px tall; 56px left a 12px strip of page content visible
+       between the header and the open drawer. */
+    top: 44px;
     box-shadow: 4px 0 16px hsl(var(--foreground) / 0.1);
+    /* The drawer is opaque so underlying page text cannot show through. */
+    background: hsl(var(--background));
+    border-right: 1px solid hsl(var(--border-ui));
   }
   #sidebar.open {
     display: flex;
+  }
+  .nav-scrim {
+    position: fixed;
+    inset: 44px 0 0;
+    background: hsl(var(--foreground) / 0.42);
+    z-index: 19;
+  }
+  #sidebar.open ~ .nav-scrim:not([hidden]) {
+    display: block;
+  }
+  .tabs-wrap--stepped .step-nav {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 4px;
+  }
+  /* Stack the step number above its label so four-character labels stay
+     legible inside a 53px tab; the tablist and its accessible names are intact. */
+  .tabs-wrap--stepped .tabs.stepped button {
+    flex-direction: column;
+    gap: 2px;
+    padding: 4px;
+    font-size: 11px;
+    letter-spacing: -0.2px;
+    line-height: 1.2;
+    white-space: nowrap;
+  }
+  .tabs-wrap--stepped .tabs.stepped button::before {
+    width: 18px;
+    height: 18px;
+    font-size: 10px;
+  }
+  .table-wrap.records td .actions.action-groups {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+  }
+  .action-group + .action-group {
+    border-left: 0;
+    border-top: 1px solid hsl(var(--border-ui));
+    padding-left: 0;
+    padding-top: 12px;
   }
   .workspace {
     margin-left: 0;
@@ -1337,7 +1530,7 @@ fieldset {
   padding: 24px;
   text-align: center;
   color: hsl(var(--muted-foreground));
-  border: 1px dashed hsl(var(--border));
+  border: 1px dashed hsl(var(--border-ui));
   border-radius: var(--radius);
 }
 .backup-empty .icon {
@@ -1391,7 +1584,7 @@ fieldset {
 .lock-panel {
   width: min(440px, 100%);
   padding: 24px;
-  border: 1px solid hsl(var(--border));
+  border: 1px solid hsl(var(--border-ui));
   border-radius: var(--radius);
 }
 .lock-panel .icon {
@@ -1438,7 +1631,7 @@ fieldset {
   flex: 1;
 }
 .environment-details > :first-child,
-.environment-details > .badge {
+.environment-details > .badge-wrap {
   flex: none;
 }
 .environment-path {
@@ -1455,7 +1648,7 @@ fieldset {
   display: grid;
   gap: 16px;
   padding: 20px;
-  border: 1px solid hsl(var(--border));
+  border: 1px solid hsl(var(--border-ui));
   border-radius: var(--radius);
   background: hsl(var(--card));
 }
@@ -1502,6 +1695,23 @@ fieldset {
 /* Retain the same table DOM and controls when rows reflow in narrow windows. */
 .tabs-wrap {
   min-width: 0;
+}
+.step-nav {
+  display: none;
+}
+.step-nav-btn {
+  min-width: 44px;
+  background: hsl(var(--popover));
+  border-color: hsl(var(--border-ui));
+  color: hsl(var(--popover-foreground));
+}
+.step-nav-btn[data-step-nav="prev"] .icon {
+  transform: rotate(180deg);
+}
+.step-count {
+  color: hsl(var(--foreground));
+  font-variant-numeric: tabular-nums;
+  text-align: center;
 }
 .tab-scroll-hint {
   display: block;
@@ -1577,15 +1787,11 @@ input::placeholder, textarea::placeholder {
   overflow-wrap: anywhere;
   text-align: left;
 }
-.table-wrap.records td::before {
-  content: attr(data-label);
+.cell-label {
   display: block;
   margin-bottom: 4px;
   font-size: 12px;
   color: hsl(var(--muted-foreground));
-}
-.table-wrap.records td[data-label=""]::before {
-  display: none;
 }
 .table-wrap.records td.action-col {
   grid-column: 1 / -1;
@@ -1687,7 +1893,7 @@ td, .stat, .host-readings, .summary-list {
   flex-wrap: wrap;
 }
 .resource-table {
-  border: 1px solid hsl(var(--border));
+  border: 1px solid hsl(var(--border-ui));
   border-radius: var(--radius);
   background: hsl(var(--card));
 }
@@ -1709,7 +1915,7 @@ td, .stat, .host-readings, .summary-list {
 .overview-stats {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  border: 1px solid hsl(var(--border));
+  border: 1px solid hsl(var(--border-ui));
   border-radius: var(--radius);
   background: hsl(var(--card));
   overflow: hidden;
@@ -1730,7 +1936,7 @@ td, .stat, .host-readings, .summary-list {
   line-height: 1.2;
 }
 .overview-stat .truncate {
-  max-width: 160px;
+  max-width: 100%;
 }
 .attention {
   display: grid;
@@ -1756,7 +1962,7 @@ td, .stat, .host-readings, .summary-list {
   min-width: 0;
   text-align: left;
   white-space: normal;
-  border: 1px solid hsl(var(--border));
+  border: 1px solid hsl(var(--border-ui));
   border-radius: 6px;
   background: hsl(var(--background));
 }
@@ -1808,7 +2014,7 @@ td, .stat, .host-readings, .summary-list {
   margin-bottom: 12px;
 }
 .activity-card {
-  border: 1px solid hsl(var(--border));
+  border: 1px solid hsl(var(--border-ui));
   border-radius: var(--radius);
   background: hsl(var(--card));
   overflow: hidden;
@@ -1830,7 +2036,7 @@ td, .stat, .host-readings, .summary-list {
 }
 .host-overview {
   padding: 16px;
-  border: 1px solid hsl(var(--border));
+  border: 1px solid hsl(var(--border-ui));
   border-radius: var(--radius);
   background: hsl(var(--muted) / 0.35);
 }
@@ -1905,7 +2111,7 @@ main[data-page="projects"][data-detail="true"] {
   top: 80px;
   min-width: 0;
   padding: 20px;
-  border: 1px solid hsl(var(--border));
+  border: 1px solid hsl(var(--border-ui));
   background: hsl(var(--muted) / 0.35);
   border-radius: var(--radius);
 }
@@ -1982,7 +2188,7 @@ main[data-page="projects"][data-detail="true"] {
 /* Release configuration supports the result table and an expandable log. */
 .release-config {
   padding: 16px 20px;
-  border: 1px solid hsl(var(--border));
+  border: 1px solid hsl(var(--border-ui));
   background: hsl(var(--muted) / 0.35);
   border-radius: var(--radius);
 }
@@ -1995,18 +2201,157 @@ main[data-page="projects"][data-detail="true"] {
   font-weight: 500;
 }
 .config-target-box {
-  min-height: 36px;
+  min-height: 44px;
   padding: 6px 12px;
   border: 1px solid hsl(var(--input));
   border-radius: 6px;
   background: hsl(var(--background));
   gap: 12px;
 }
+.demo-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  margin-bottom: 16px;
+  border: 1px dashed hsl(var(--muted-foreground));
+  border-radius: 6px;
+  background: hsl(var(--muted) / 0.4);
+  font-size: 13px;
+}
+.demo-badge {
+  flex: none;
+  padding: 1px 8px;
+  border: 1px dashed hsl(var(--muted-foreground));
+  border-radius: 999px;
+  color: hsl(var(--muted-foreground));
+  font-size: 12px;
+}
+.badge-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.demo-mark {
+  flex: none;
+  padding: 0 4px;
+  border: 1px dashed hsl(var(--muted-foreground));
+  border-radius: 999px;
+  background: hsl(var(--background));
+  color: hsl(var(--muted-foreground));
+  font-size: 10px;
+  line-height: 1.4;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+.config-blocked {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0 0;
+  padding: 8px 12px;
+  border: 1px solid hsl(var(--warning) / 0.4);
+  border-radius: 6px;
+  background: hsl(var(--warning) / 0.1);
+  font-size: 13px;
+}
+.config-blocked .icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.config-blocked > span {
+  flex: 1;
+  min-width: 180px;
+}
+.release-plan {
+  border: 1px solid hsl(var(--border-ui));
+  border-radius: var(--radius);
+  background: hsl(var(--card));
+}
+.release-plan > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  padding: 12px 16px;
+  cursor: pointer;
+  font-weight: 600;
+}
+.release-plan > summary::marker {
+  color: hsl(var(--muted-foreground));
+}
+.release-plan-body {
+  padding: 0 16px 16px;
+  border-top: 1px solid hsl(var(--border));
+}
+.release-plan-body > p {
+  margin: 12px 0;
+}
+.target-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.target-chip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  padding: 8px 12px;
+  border: 1px solid hsl(var(--border-ui));
+  border-radius: 6px;
+  background: hsl(var(--muted) / 0.4);
+}
+.target-chip strong {
+  font-weight: 600;
+}
+.target-chip .mono {
+  font-size: 13px;
+}
+.target-chip small {
+  color: hsl(var(--muted-foreground));
+}
+.deploy-impact {
+  margin-bottom: 12px;
+  border: 1px solid hsl(var(--border-ui));
+}
+.deploy-impact-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.deploy-impact-head .icon {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+.deploy-impact p {
+  margin: 8px 0 0;
+}
+.deploy-impact .deploy-action-guide {
+  color: hsl(var(--muted-foreground));
+  font-weight: 500;
+}
+.deploy-impact .actions {
+  margin-top: 12px;
+}
 .release-targets {
   padding-top: 4px;
 }
 .release-targets .table-wrap {
-  border: 1px solid hsl(var(--border));
+  border: 1px solid hsl(var(--border-ui));
   border-radius: var(--radius);
   background: hsl(var(--card));
 }
@@ -2030,7 +2375,7 @@ main[data-page="projects"][data-detail="true"] {
   height: 32vh;
   max-height: 480px;
   margin-top: 12px;
-  border: 1px solid hsl(var(--border));
+  border: 1px solid hsl(var(--border-ui));
 }
 .container-resource-bar {
   justify-content: flex-start;
@@ -2064,14 +2409,14 @@ main[data-page="projects"][data-detail="true"] {
 }
 .settings-nav a.active {
   background: hsl(var(--accent));
-  border-color: hsl(var(--border));
+  border-color: hsl(var(--border-ui));
   box-shadow: none;
 }
 .settings-content {
   max-width: 880px;
 }
 .settings-content > .card {
-  border: 1px solid hsl(var(--border));
+  border: 1px solid hsl(var(--border-ui));
   border-radius: var(--radius);
   background: hsl(var(--card));
 }
@@ -2253,17 +2598,17 @@ button,
   display: inline-flex;
 }
 .command-trigger {
-  min-height: 32px;
+  min-height: 44px;
   padding: 4px 10px;
   gap: 8px;
   color: hsl(var(--muted-foreground));
   background: hsl(var(--muted) / 0.5);
-  border: 1px solid hsl(var(--border));
+  border: 1px solid hsl(var(--border-ui));
   font-size: 13px;
 }
 .command-trigger kbd {
   padding: 1px 5px;
-  border: 1px solid hsl(var(--border));
+  border: 1px solid hsl(var(--border-ui));
   border-radius: 4px;
   background: hsl(var(--background));
   font-family: ui-monospace, Consolas, monospace;
@@ -2284,7 +2629,7 @@ button,
   padding: 4px;
   background: hsl(var(--popover));
   color: hsl(var(--popover-foreground));
-  border: 1px solid hsl(var(--border));
+  border: 1px solid hsl(var(--border-ui));
   border-radius: var(--radius);
   box-shadow: 0 8px 24px hsl(var(--foreground) / 0.12);
   display: grid;
@@ -2297,7 +2642,7 @@ button,
   justify-content: flex-start;
   align-items: center;
   gap: 8px;
-  min-height: 30px;
+  min-height: 44px;
   padding: 5px 10px;
   border: 0;
   border-radius: 4px;
@@ -2336,34 +2681,17 @@ button,
   z-index: 1;
 }
 .terminal-dock-bar button {
-  min-height: 28px;
+  min-height: 44px;
   padding: 2px 8px;
   font-size: 12px;
   background: hsl(var(--popover));
-}
-.window-controls {
-  display: inline-flex;
-  align-items: center;
-  margin-left: 4px;
-  padding-left: 8px;
-  border-left: 1px solid hsl(var(--border));
-  gap: 2px;
-  color: hsl(var(--muted-foreground));
-  font-size: 11px;
-}
-.window-controls span {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 4px;
 }
 .inline-filter {
   width: 220px !important;
   max-width: 100%;
 }
 .statusbar-btn {
-  min-height: 22px !important;
+  min-height: 44px !important;
   padding: 0 6px !important;
   font-size: 12px;
   border: 0;
@@ -2385,7 +2713,7 @@ button,
   height: 420px;
 }
 .dock-head {
-  height: 36px;
+  height: 48px;
   padding: 0 10px 0 8px;
   border-bottom: 1px solid hsl(var(--border));
   background: hsl(var(--muted) / 0.45);
@@ -2411,10 +2739,10 @@ button,
 }
 .dock-tab.active {
   background: hsl(var(--background));
-  border-color: hsl(var(--border));
+  border-color: hsl(var(--border-ui));
 }
 .dock-tab-btn {
-  min-height: 26px !important;
+  min-height: 44px !important;
   padding: 2px 6px !important;
   font-size: 12px;
   border: 0;
@@ -2424,8 +2752,8 @@ button,
   height: 14px;
 }
 .dock-tab-x {
-  width: 22px !important;
-  min-height: 22px !important;
+  width: 44px !important;
+  min-height: 44px !important;
   padding: 2px !important;
 }
 .dock-tab-x .icon {
@@ -2433,7 +2761,7 @@ button,
   height: 12px;
 }
 .dock-head .actions button {
-  min-height: 26px;
+  min-height: 44px;
   padding: 2px 8px;
   font-size: 12px;
 }
@@ -2451,7 +2779,7 @@ button,
 }
 @media (min-width: 1024px) {
   #sidebar {
-    bottom: 28px;
+    bottom: 44px;
     transition: width 0.15s ease;
   }
   :root.sidebar-collapsed #sidebar {
@@ -2473,7 +2801,7 @@ button,
   .workspace {
     display: flex;
     flex-direction: column;
-    height: calc(100dvh - 44px - 28px);
+    height: calc(100dvh - 44px - 44px);
     overflow: hidden;
   }
   .metric-reading + .metric-reading {
@@ -2490,7 +2818,7 @@ button,
   #statusbar {
     position: fixed;
     inset: auto 0 0 0;
-    height: 28px;
+    height: 44px;
     padding: 0 16px;
     border-top: 1px solid hsl(var(--border));
     background: hsl(var(--muted) / 0.65);
@@ -2501,27 +2829,27 @@ button,
     z-index: 30;
   }
   #toasts {
-    bottom: 40px;
+    bottom: 56px;
   }
   body:has(.project-save-bar) #toasts {
-    bottom: 136px;
+    bottom: 152px;
   }
   button,
   .btn {
-    min-height: 32px;
+    min-height: 44px;
     padding: 5px 12px;
   }
   .icon-btn {
-    width: 32px;
+    width: 44px;
     padding: 6px;
   }
   input:not([type="checkbox"]):not([type="radio"]),
   select {
-    min-height: 32px;
+    min-height: 44px;
     padding: 5px 10px;
   }
   .config-target-box {
-    min-height: 32px;
+    min-height: 44px;
     padding: 4px 10px;
   }
   .resource-table td,
@@ -2537,4 +2865,13 @@ button,
   .dock-pane {
     height: 240px;
   }
+}
+
+/* Phase 1: native checkbox/radio visuals stay 16px, but the wrapping label
+   (the real click target) gets a 44px hit area without changing the control
+   itself. Inline text links in sentences keep their line-height and rely on
+   the WCAG 2.5.8 inline exception. */
+label:has(> input[type="checkbox"]),
+label:has(> input[type="radio"]) {
+  min-height: 44px;
 }

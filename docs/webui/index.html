@@ -18,6 +18,7 @@
   <body>
     <header id="topbar"></header>
     <aside id="sidebar" aria-label="主导航"></aside>
+    <div id="nav-scrim" class="nav-scrim" aria-hidden="true" hidden></div>
     <div class="workspace">
       <main id="content" tabindex="-1"></main>
       <section id="dock-pane" class="dock-pane" hidden aria-label="底部工作区"></section>
@@ -27,6 +28,9 @@
     <dialog id="dialog"></dialog>
     <dialog id="sheet" class="sheet"></dialog>
     <dialog id="screen-lock" aria-labelledby="screen-lock-title"></dialog>
-    <div id="toasts" aria-live="polite" aria-atomic="true"></div>
+    <div id="toasts">
+      <div class="toast-region" aria-live="polite" aria-atomic="false"></div>
+      <div class="toast-region" role="alert" aria-atomic="false"></div>
+    </div>
   </body>
 </html>

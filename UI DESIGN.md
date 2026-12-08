@@ -53,7 +53,7 @@
 | [已确认] `table`/`row`；`docs/webui/app.js`，`docs/webui/styles.css` 的 `.table-wrap`、`.action-col` | 多列比较与历史记录；紧凑历史列集由 `historyTable(compact)` 选择 | 桌面行 hover、操作列靠右；窄窗口字段分组、操作占整行；空态在表格所属区块呈现。不要把宽表强压成不可读窄列。 |
 | [已确认] `tabs`；`docs/webui/app.js`，`docs/webui/styles.css` 的 `.tabs` | 同一对象的详情分区、发布执行/历史等互斥视图；选中由 `aria-selected`、字重和底部下划线表示 | 可横滚，当前项自动可见，溢出时提供滚动提示；支持方向键、Home/End 与焦点恢复。 |
 | [已确认] `modal`/`confirmAction`；`docs/webui/app.js`，`docs/webui/index.html` 的 `#dialog`/`#sheet` | 创建、编辑、确认用原生 Dialog；日志/补充内容可用 Sheet；危险操作通过确认函数点明对象与结果 | 标题、关闭、提交/取消与滚动；避免新增自制遮罩和另一个弹窗管理器。 |
-| [已确认] `toast`/`empty`/`badge`/`progress`；`docs/webui/app.js`，`docs/webui/styles.css` 对应类 | 短时操作结果、空/错误说明、状态、进度；错误或未知结果仍需留在页面可见位置 | Toast 5 秒消失，项目编辑时位于保存区上方且不截获指针；状态配文字和色彩；不能仅凭颜色或 Toast 表达需要人工处理的失败。 |
+| [已确认] `toast`/`empty`/`badge`/`progress`；`docs/webui/app.js`，`docs/webui/styles.css` 对应类 | 短时操作结果、空/错误说明、状态、进度；错误或未知结果仍需留在页面可见位置 | Toast 普通 8 秒、错误 12 秒后消失，项目编辑时位于保存区上方且不截获指针；状态配文字和色彩；不能仅凭颜色或 Toast 表达需要人工处理的失败。 |
 | [合法变体] `menu`、设置 Select、主机连接分段项；`docs/webui/app.js` 的 `menu`、`settingsPage`、`hostForm`，`docs/webui/styles.css` 的 `.menu`、`.host-segments` | 行级更多命令用 `details.menu`，设置窄屏分类用 Select，连接方式用 Radio 分段项 | 菜单支持外部点击/Escape 关闭，分段项有 checked/disabled/focus-visible；不要将三种控件混为同一个业务选择 API。 |
 
 ## 7. 表单、表格、导航、弹窗、反馈与危险操作
@@ -145,3 +145,19 @@
 - 设置使用无外层边框的限宽分组，内容上限 800px，一般输入上限 640px、选择框上限 320px。导航和辅助摘要以轻微中性色底区分。
 
 来源为 `docs/webui/app.js`、`styles.css` 及 `docs/design/00~06` 的当前实现与页面说明。正式客户端尚未实现，本次不代表真实远端操作已验收。
+
+## 18. 高风险操作安全感与演示边界（2026-12-07）
+
+- [已确认] 发布页配置条下方增加可展开的“发布计划复核”（`details.release-plan`，默认展开），列出每台目标的名称、地址与架构（`target-chip`），并说明标签来源。发布标识旁常驻来源说明；进行中与历史态的目标身份仍可见。失败/待核实时，目标表上方显示 `notice.deploy-impact`，集中呈现失败数、具体原因、已成功主机不受影响与“演示结果”提示，并提供“复制诊断/查看日志”。证据：`app.js` 的 `deployPage`、`targetChips`、`deployImpactSummary` 与 `deploy-*` 事件；`styles.css` 的 `.release-plan`、`.target-chip`、`.deploy-impact`。
+- [已确认] 演示边界视觉化：总览与发布执行页顶部常驻 `.demo-banner`（虚线边框 + “演示”角标），说明不连接真实 VPS、不执行发布/SSH/容器操作。演示态不占用成功绿语义。证据：`app.js` 的 `demoBanner` 及两处调用；`styles.css` 的 `.demo-banner`、`.demo-badge`。
+- [已确认] 禁用原因可见：发布页“开始发布”等主操作禁用时，在按钮上方以 `.config-blocked`（role=status）常驻具体原因并给出跳转修复入口，不再只依赖 `title`；其他按钮保留 `title` 供桌面悬停。项目保存区在缺少目录授权时同样于小字中常驻原因。证据：`app.js` 的 `blockedReason`、`config-blocked` 与项目保存区小字；`styles.css` 的 `.config-blocked`。
+- [合法变体] 项目配置页页签采用带序号的 `.tabs.stepped` 步骤条，保留原 `tabs()` 结构、role、data-action 与键盘行为，仅为视觉强调；保存按钮名称保持“保存”以维持可访问名称稳定，范围由保存区小字说明。证据：`app.js` 的 `tabs(..., stepped)` 与 `projectDetail`；`styles.css` 的 `.tabs.stepped`、`.step-no`。
+- 新增中文文案已同步 `i18n-en.js`；用户数据、主机地址、标签与日志仍保留原文。桌面 1440 与窄屏 390 实测无整页横向溢出、无 pageerror。正式客户端是否采用同样步骤条与虚线标识，须在选定技术栈后逐页核对，不直接复制原型数值。
+
+## 19. 次要观察收尾（2026-12-07）
+
+- [已确认] 危险操作的主次与后果可解释：发布失败行的“重试/跳过/终止”按钮补充 `title` 说明各自影响，`notice.deploy-impact` 内常驻一行操作后果说明；目标绑定变更确认弹窗列出将被取消绑定的主机名称，不再只写“可能清理”。证据：`app.js` 的 `deployPage`、`deployImpactSummary`、`targetChangeMessage`。
+- [已确认] 保存语义与会话边界：项目保存区小字写明 `Ctrl+S` 只保存当前页；环境变量页说明保存仅校验变量名、通过后清空输入值，并就地解释 `DEVINGPANEL_IMAGE_服务名` 保留键与正式客户端 `.env` 600 权限；发布摘要说明会话刷新会清除进行中任务。证据：`app.js` 的 `projectDetail`、`env` 页、`deployImpactSummary`。
+- [已确认] Shell 去重与只读呈现：移除顶栏无功能的假窗口控件；状态栏不再重复顶栏的 Docker 状态，仅保留在线主机等信息；发布标识由输入框式边框改为只读文本 + 虚线下划线。容器与监控的“每 5s/10s 刷新”改为“演示数据 · 不自动刷新”。证据：`app.js` 的 `render`、`deployPage`、`hostDetail`、`containersPage`；`styles.css` 的 `.release-tag-value`。
+- [已确认] 无障碍与反馈：路由切换后焦点进入 `#content`（已带 `tabindex="-1"`），若 render 已恢复控件或页签焦点则不打断；Toast 普通 8 秒、错误 12 秒后消失，降低触屏无悬停时错过通知的概率。证据：`app.js` 的 `parseRoute`、`toast`。
+- 窄屏主机“基本信息”在 390px 下已由两列自动转为单列 `dl`，字段与标题清晰，无需额外分组。全部新增中文文案已同步 `i18n-en.js`；桌面/窄屏截图、126 项 Playwright 测试与 Impeccable 检测均通过。
