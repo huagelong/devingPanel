@@ -1,3 +1,4 @@
+const { advanceRelease } = require("./release-wizard.cjs");
 const { test, expect } = require("@playwright/test");
 const fs = require("node:fs/promises");
 async function english(page) {
@@ -186,7 +187,7 @@ test("English dialogs, accessibility text, fingerprints and errors are localized
     .getByRole("button", { name: "Cancel", exact: true })
     .click();
   await page.goto("/#/containers/1");
-  await page.locator('[data-action="prune"]').click();
+  await page.getByRole("button", { name: "Clean up selected host" }).click();
   await noChineseUI(page);
   await page
     .locator("#dialog")
@@ -242,6 +243,7 @@ test("English deployment uses unchanged canonical state and can switch language 
   await page.goto("/#/deploy");
   await page.clock.install({ time: new Date("2026-10-25T04:00:00Z") });
   await page.clock.pauseAt(new Date("2026-10-25T04:00:01Z"));
+  await advanceRelease(page);
   await page
     .getByRole("button", { name: "Start deployment", exact: true })
     .click();

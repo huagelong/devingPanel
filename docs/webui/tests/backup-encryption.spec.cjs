@@ -58,7 +58,8 @@ test.afterEach(async ({ page }) => expect(page.errors).toEqual([]));
 test("password setup requires confirmation, is memory-only, and can be cleared", async ({
   page,
 }) => {
-  await page.locator('[data-action="backup-export"]').click();
+  await expect(page.locator('[data-action="backup-export"]')).toBeDisabled();
+  await page.locator('[data-action="backup-password"]').click();
   await expect(
     page.getByRole("heading", { name: "设置备份加密密码" }),
   ).toBeVisible();

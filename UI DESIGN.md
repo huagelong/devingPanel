@@ -30,27 +30,27 @@
 
 - [已确认] `index.html` 只有一套 App Shell：`#topbar`、`#sidebar`、`main#content`、原生 `dialog`/`sheet` 与 `#toasts`。顶栏高 56px，侧栏宽 224px；主区最大宽 1440px，宽屏内边距为上下 24px、左右 32px，直接子区块间 24px。新原型页用 `head` 生成页头。证据：`docs/webui/index.html`，`docs/webui/styles.css` 的 `#topbar`、`#sidebar`、`.workspace`、`main`，`docs/webui/app.js` 的 `head`。
 - [合法变体] `settingsPage` 在主区内另用 184px 分类导航和单个分类内容；低于 1024px 时用“设置分类”Select 替代。它是设置页内部导航，不取代全局侧栏。证据：`docs/webui/app.js` 的 `settingsPage`，`docs/webui/styles.css` 的 `.settings-layout`、`.settings-mobile` 和 1023px 媒体查询。
-- [已确认] 总览使用活动主列与 288px 主机辅助列，1279px 及以下顺序排列；指标使用共用读数带。项目配置使用字段区与 224px 摘要，1279px 及以下隐藏辅助摘要。资源表格容器不足 1080px，或窗口不超过 1023px 时，复用同一 DOM 排成带字段名的记录。证据：`docs/webui/app.js` 的 `dashboard`、`projectDetail`、`refreshLayout`；`styles.css` 的 `.overview-layout`、`.project-workspace`、`.metric-strip`、`.table-wrap.records`。
+- [已确认] 总览左侧显示主机概览，右侧显示最近发布和项目状态。1279px 及以下按相同顺序堆叠。项目配置使用字段区与 224px 摘要，1279px 及以下隐藏辅助摘要。资源表格容器不足 1080px，或窗口不超过 1023px 时，复用同一表格并排成带字段名的记录。实现见 `docs/webui/app.js` 的 `dashboard`、`projectDetail`、`refreshLayout` 和 `styles.css` 对应布局。
 
 ## 5. Token 与视觉尺寸
 
-- [已确认] 原型颜色源为 `styles.css` 的 HSL 变量。浅色核心值：`--background` 0 0% 100%，`--foreground` 240 10% 3.9%，`--primary` 240 5.9% 10%，`--border` 240 5.9% 90%、`--input` 240 4% 55%；深色值由 `:root.dark` 对应替换。`--card`/`--popover` 与各自 `-foreground` 成对使用；状态取 `--success`、`--warning`、`--info`、`--destructive-text`（危险按钮背景用 `--destructive`），图表用 `--chart-1` 至 `--chart-4`。证据：`docs/webui/styles.css` 的 `:root`、`:root.dark`。
+- 原型颜色定义集中在 `docs/webui/theme.css`。页面、内容面板、浮层和侧栏分别使用配对的背景与前景变量。主操作采用中性色，状态与风险由语义色表达。通用组件结构在 `components.js`，样式与布局在 `styles.css`。
 - [已确认] 原型字体是 `14px/1.5 Inter, system-ui, sans-serif`，代码/日志用 `JetBrains Mono, ui-monospace, SFMono-Regular, Consolas, monospace`。页标题 24px/600，区块标题默认 18px/600，工作区的 section 标题为 16px/600，三级标题 14px/600，辅助字 12px；未加载独立字体文件，实际显示依赖本机字体。证据：`docs/webui/styles.css` 的 `body`、`h1`–`h3`、`small`、`.mono`，`docs/webui/index.html`。
-- [已确认] 主要间距按语义使用：页面区块 24px、普通堆叠/栅格 16px、卡片头和内容 24px、紧凑卡片 16px、表格单元格上下 12px/左右 16px。半径变量 `--radius: 0.5rem` 用于卡片/导航/弹窗；按钮和输入实际为 6px；边框通常 1px。弹出菜单和 Toast 使用阴影，普通对象用边框分层，连续配置区以间距和分隔线分组。Tabs 用下划线表示选中。证据：`docs/webui/styles.css` 的 `main`、`.stack`、`.grid`、`.card`、`.compact`、`th,td`、`.menu-list`、`.toast`。
-- [合法变体] 交互尺寸随用途变化：普通按钮/输入/Select 最小高 36px，图标按钮固定宽 36px；Tabs 项 40px；主机编辑弹窗内字段压到 28px，是局部紧凑表单。复制该紧凑尺寸到其他页面前需单独确认可用性。证据：`docs/webui/styles.css` 的 `button`、`.icon-btn`、`.tabs button`、`.host-dialog input`。
+- [已确认] 页面区块间隔 24px，普通堆叠 16px。卡片内边距 20px，紧凑卡片 16px。共用表格单元格纵向留白 9px，横向留白 14px。卡片和弹窗用 8px 圆角，按钮和输入框用 6px。弹出菜单和 Toast 使用阴影，连续配置区用间距和分隔线分组。页签用下划线表示选中。
+- [合法变体] 常用按钮、输入框、页签和图标按钮使用共用高度。较宽窗口在鼠标模式下为 36px，窄窗和触摸设备为 44px。顶栏「快速跳转」在鼠标模式下使用 32px 小尺寸，主机弹窗沿用局部表单布局。
 - [合法变体] 状态徽标用 12px 字、8px 圆点、背景为对应状态色 10% 透明度；`muted` 用边框而非状态填充。进度条普通高 6px，顶栏全局发布进度高 2px。证据：`docs/webui/styles.css` 的 `.badge`、`.dot`、`.progress`、`.global-progress`，`docs/webui/app.js` 的 `badge`、`progress`。
 - [已确认] 当前层级的显式值是侧栏 20、顶栏 30、菜单打开时 5/30、Toast 100；模态由原生 `<dialog>.showModal()` 进入浏览器顶层，不以这些数值推断所有浮层排序。证据：`docs/webui/styles.css` 的 `#sidebar`、`#topbar`、`.menu[open]`、`#toasts`，`docs/webui/app.js` 的 `modal`。
 
 ## 6. 公共组件、状态与复用边界
 
-公共 UI 目前是 `app.js` 中的 HTML 渲染函数加 `styles.css` 类，不是 React/Vue 组件包。修改基础表现时检查全部调用页。
+公共 UI 由 `components.js` 的 HTML 渲染函数、`theme.css` 的主题变量和 `styles.css` 的组件样式组成。修改公共组件后检查所有调用页面。
 
 | 组件与证据 | 何时使用、合法变体 | 关键状态与避免的替代写法 |
 | --- | --- | --- |
 | [已确认] `button`/`ib`/`go`；`docs/webui/app.js`，`docs/webui/styles.css` 的 `button`、`.primary`、`.danger`、`.ghost` | 主命令用 `primary`，危险确认用 `danger`，次要操作用默认/`ghost`，链接导航用 `go`；图标命令用 `ib` | 保留 hover、focus-visible、disabled；图标按钮需名称与 title。不要为同一命令另写按钮 HTML 或无名图标。 |
 | [已确认] `field`/`input`/`select`；`docs/webui/app.js`，`docs/webui/styles.css` 的 `.field`、`input`、`select` | 表单字段复用标签、控件、帮助文字；筛选区 Select 可用 `.inline-select`；多行用 `textarea` | 保留可见标签、焦点和禁用说明；不要以 placeholder 替代标签。项目配置提供持续错误汇总及 `aria-invalid`/`aria-describedby` 字段关联；其他表单沿用已有校验。 |
 | [已确认] `card`/`head`；`docs/webui/app.js`，`docs/webui/styles.css` 的 `.card`、`.page-head` | `head` 放页名和操作；`card` 放有独立标题/边界的信息组，`editorSection` 用于无外层边框的配置区，资源表格不强制套边框 | 卡片有边框、8px 半径；不要复制一个局部页头/卡片样式作为新公共能力。 |
-| [已确认] `table`/`row`；`docs/webui/app.js`，`docs/webui/styles.css` 的 `.table-wrap`、`.action-col` | 多列比较与历史记录；紧凑历史列集由 `historyTable(compact)` 选择 | 桌面行 hover、操作列靠右；窄窗口字段分组、操作占整行；空态在表格所属区块呈现。不要把宽表强压成不可读窄列。 |
+| [已确认] `table`/`row`；`docs/webui/app.js`，`docs/webui/styles.css` 的 `.table-wrap`、`.action-col` | 多列比较与历史记录；总览的近期发布使用独立列表 | 桌面行 hover、操作列靠右；窄窗口字段分组、操作占整行；空态在表格所属区块呈现。不要把宽表强压成不可读窄列。 |
 | [已确认] `tabs`；`docs/webui/app.js`，`docs/webui/styles.css` 的 `.tabs` | 同一对象的详情分区、发布执行/历史等互斥视图；选中由 `aria-selected`、字重和底部下划线表示 | 可横滚，当前项自动可见，溢出时提供滚动提示；支持方向键、Home/End 与焦点恢复。 |
 | [已确认] `modal`/`confirmAction`；`docs/webui/app.js`，`docs/webui/index.html` 的 `#dialog`/`#sheet` | 创建、编辑、确认用原生 Dialog；日志/补充内容可用 Sheet；危险操作通过确认函数点明对象与结果 | 标题、关闭、提交/取消与滚动；避免新增自制遮罩和另一个弹窗管理器。 |
 | [已确认] `toast`/`empty`/`badge`/`progress`；`docs/webui/app.js`，`docs/webui/styles.css` 对应类 | 短时操作结果、空/错误说明、状态、进度；错误或未知结果仍需留在页面可见位置 | Toast 普通 8 秒、错误 12 秒后消失，项目编辑时位于保存区上方且不截获指针；状态配文字和色彩；不能仅凭颜色或 Toast 表达需要人工处理的失败。 |
@@ -74,7 +74,7 @@
 ## 9. 响应式策略
 
 - [已确认] 布局媒体查询为 1279、1023、767、700、599px：1279 调整网格列数，1023 切设置分类导航并重排表格行，767 收起全局侧栏并改主区内边距/表单列数，700 调整项目目标绑定表单，599 将 Compose 路径与按钮分行。另有减少动态效果与强制颜色媒体查询；没有容器查询或移动端独立组件目录。证据：`docs/webui/styles.css` 的布局、`prefers-reduced-motion` 与 `forced-colors` 媒体查询，`docs/webui/app.js` 的 `render`。
-- [合法变体] 767px 以下通过顶栏菜单展开全局侧栏，页面操作可换行，发布配置按钮占整行；表格按公共断点改为字段分组。窄窗口的设置导航另以 Select 取代二级导航。证据：`docs/webui/styles.css` 的 767/1023px 媒体查询、`.table-wrap`，`docs/webui/app.js` 的 `settingsPage`。
+- [合法变体] 767px 以下通过顶栏菜单展开全局侧栏，侧栏提供快速跳转。顶栏用勾号或叉号标识 Docker 状态，辅助技术可读取完整状态。页面操作可换行，复核后的发布按钮占整行；表格按公共断点改为字段分组。窄窗口的设置导航另以 Select 取代二级导航。证据：`docs/webui/styles.css` 的 767/1023px 媒体查询、`.table-wrap`，`docs/webui/app.js` 的 `settingsPage`。
 - [已确认] 正式客户端响应式策略已定：从 WebUI 页面布局出发，按客户端可用宽度、输入方式与系统字号逐页测得折叠点，不直接复制媒体查询数值。当前原型在 1440/1024/768/700/390px 的总览、主机、项目构建、发布和外观页检查中未见整页横向溢出。证据：`docs/design/00-overview.md` 第 2 节，`docs/webui/styles.css` 的媒体查询，`docs/webui/tests/review-fixes.spec.cjs` 的视口检查。
 - [待确认] 正式客户端尚无实现，最小窗口宽度、触摸目标尺寸和系统字体放大后的实际折叠点仍需在客户端上测量；这些数值不得从原型或 `DESIGN.md` 默认基线推断。
 
@@ -90,16 +90,16 @@
 - [已确认] 中文/英文界面文案由 `i18n.js`/`i18n-en.js` 与 `I18n.t` 处理；用户输入、主机/项目名、路径和日志保留原文。新增可见字串及无障碍名称要走同一翻译路径，并检查英文长词换行。证据：`docs/webui/i18n.js`、`i18n-en.js`，`docs/webui/app.js` 的 `render`、`field`，`docs/design/00-overview.md` 第 7 节。
 - [已确认] 骨架呼吸与顶栏进度动画为 1.6s；系统偏好减少动态效果时关闭动画。页面交互主要依赖即时状态变化，不能用连续动画替代文字结果。证据：`docs/webui/styles.css` 的 `.skeleton`、`.global-progress`、`@keyframes`、`prefers-reduced-motion`。
 - [已确认] 全局 `focus-visible` 为 2px `--ring` 轮廓、3px offset；原生 Dialog、导航 `aria-current`、进度 `role=progressbar`、Toast `aria-live` 已有局部语义。新增交互保留可见焦点和可读名称。证据：`docs/webui/styles.css` 的 `:focus-visible`，`docs/webui/index.html`，`docs/webui/app.js` 的 `tabs`、`progress`、`modal`、`render`。
-- [已确认] 原型 Tabs 使用 roving `tabindex`：当前项为 0，其他项为 -1；左右方向键循环切换，Home/End 到首末项，路由或备份内容重绘后焦点回到新当前项。正式客户端选型后按同一键盘行为核对组件，不直接复制原型实现。证据：`docs/webui/app.js` 的 `tabs`、`pendingTabFocus`、`keydown`，`docs/design/00-overview.md` 第 5 节。
+- [已确认] 原型 Tabs 使用 roving `tabindex`：当前项为 0，其他项为 -1。页签和对应内容区双向关联，只有当前内容区可见并可聚焦。左右方向键循环切换，Home/End 到首末项，路由或备份内容重绘后焦点回到新当前项。正式客户端选型后按同一键盘行为核对组件，不直接复制原型实现。证据：`docs/webui/app.js` 的 `tabs`、`pendingTabFocus`、`keydown`，`docs/design/00-overview.md` 第 5 节。
 
 ## 12. 技术实现约束
 
-- [已确认] 现有 WebUI 是静态 HTML、原生 JavaScript、单份 CSS 和 hash 路由；`package.json` 的运行时依赖为 `js-yaml`，Playwright 是开发测试依赖。没有 React、Vue、Tailwind、CSS-in-JS、现成 UI 或图标组件库。维护原型先复用 `app.js` 渲染函数、`styles.css` 变量及 `docs/design` 页面约定；不要只因 `DESIGN.md` 提到 shadcn 就添加一套重复能力。证据：`docs/webui/index.html`、`package.json`、`app.js`、`styles.css`，`docs/webui/README.md`“代码结构”。
+- [已确认] WebUI 使用静态 HTML、原生 JavaScript 和 hash 路由。`theme.css` 定义主题，`styles.css` 定义布局和组件样式，`components.js` 提供通用组件。`js-yaml` 用于运行时解析 YAML，Playwright 用于浏览器回归测试。文件职责见 `docs/webui/README.md` 的“代码结构”。
 - [合法变体] 备份和锁屏的业务交互拆在 `backup-ui.js`、`screen-lock.js`，页面基础样式与 Shell 仍共享 `styles.css`；新功能可按职责拆脚本，但公共 Button/Dialog/Toast 的语义继续复用。证据：`docs/webui/index.html`、`docs/webui/backup-ui.js`、`docs/webui/screen-lock.js`。
 
 ## 13. 新页面流程与验收清单
 
-1. 搜索 `app.js` 的 `head`、`card`、`table`、`tabs`、`field`、`button`、`modal`、`empty` 和 `styles.css` 变量；确定最接近的页面路由与 `docs/design` 约定。
+1. 在 `components.js` 查找共用组件，在 `app.js` 查找页面路由和弹窗入口，在 `theme.css` 和 `docs/design` 核对主题及页面约定。
 2. 用页面任务列出入口、主操作、对象身份、结果、权限和阻断状态；新增例外先写清适用条件与证据。
 3. 代码搜索确认新样式没有重定义同义颜色/间距/圆角，新增按钮与状态复用现有函数；检查中文、英文、浅色、深色。
 4. 固定视口截图核对 1440px、1024px、768px、700px、390px：侧栏/设置分类、表单换列、按钮换行、表格字段分组、Dialog 与 Sheet 不遮挡。已有测试入口见 `docs/webui/tests/ui.spec.cjs`。
@@ -126,7 +126,9 @@
 | --- | --- |
 | `docs/webui/README.md`、`package.json`、`index.html` | 原型边界、依赖、入口、Shell |
 | `docs/webui/app.js` | 路由、六组页面、公共渲染函数、主题和预览状态 |
-| `docs/webui/styles.css` | 语义变量、排版、组件状态、断点与层级 |
+| `docs/webui/theme.css` | 深浅主题语义变量、圆角和控件尺寸 |
+| `docs/webui/components.js` | 共用按钮、表单、表格、页签和菜单 |
+| `docs/webui/styles.css` | 排版、组件状态、断点与层级 |
 | `docs/webui/i18n.js`、`i18n-en.js`、`backup-ui.js`、`screen-lock.js` | 多语言、备份/锁屏的复用边界 |
 | `docs/webui/tests/ui.spec.cjs`、`settings-pages.spec.cjs` | 现有视口和页面回归路径，非无障碍合格证明 |
 | `docs/design/00-overview.md` 至 `06-settings.md`、`DESIGN.md` | 已写的页面意图、跨端基线及与原型的差异 |
@@ -138,9 +140,9 @@
 
 ## 17. 页面构图更新（2026-11-27）
 
-- 总览优先展示离线主机及各项目最新发布的异常结果，再显示当前任务、最近发布与主机概览。提醒最多直接显示 4 项；较早失败不覆盖较新成功。
+- 总览优先展示离线主机及各项目最新发布的异常结果，再显示当前任务、主机概览、最近发布与项目状态。提醒最多直接显示 4 项，已由后续成功发布处理的早期失败不再提醒。
 - 项目配置页使用目录与状态摘要、下划线页签、字段区、可选配置摘要和共用底部保存区；保存范围、草稿与目录授权规则不变。字段区上限 800px，名称和 Tag 上限 360px。
-- 发布页的轻底色工具条承载配置，逐主机结果与可展开日志直接排列。日志高 32vh，桌面最低 240px、最高 480px，窄窗口最低 200px。
+- 发布前依次选择项目、配置目标和确认发布。启动后切到执行结果，再按需展开日志。日志高 32vh，桌面最低 240px、最高 480px，窄窗口最低 200px。
 - 主机列表与项目列表的工具条显示记录数量，容器页将主机切换和容器/镜像页签放在同一工具条。完整字段和危险操作确认仍保留。
 - 设置使用无外层边框的限宽分组，内容上限 800px，一般输入上限 640px、选择框上限 320px。导航和辅助摘要以轻微中性色底区分。
 
@@ -148,11 +150,11 @@
 
 ## 18. 高风险操作安全感与演示边界（2026-12-07）
 
-- [已确认] 发布页配置条下方增加可展开的“发布计划复核”（`details.release-plan`，默认展开），列出每台目标的名称、地址与架构（`target-chip`），并说明标签来源。发布标识旁常驻来源说明；进行中与历史态的目标身份仍可见。失败/待核实时，目标表上方显示 `notice.deploy-impact`，集中呈现失败数、具体原因、已成功主机不受影响与“演示结果”提示，并提供“复制诊断/查看日志”。证据：`app.js` 的 `deployPage`、`targetChips`、`deployImpactSummary` 与 `deploy-*` 事件；`styles.css` 的 `.release-plan`、`.target-chip`、`.deploy-impact`。
-- [已确认] 演示边界视觉化：总览与发布执行页顶部常驻 `.demo-banner`（虚线边框 + “演示”角标），说明不连接真实 VPS、不执行发布/SSH/容器操作。演示态不占用成功绿语义。证据：`app.js` 的 `demoBanner` 及两处调用；`styles.css` 的 `.demo-banner`、`.demo-badge`。
+- [已确认] 发布执行按任务状态展示界面。前三步依次核对项目与版本、勾选在线目标、确认发布。第四步将每台失败主机的原因和恢复操作放在一起，诊断与日志按需展开。结束后可从结果页开始下一次发布。见 docs/design/04-deploy.md。
+- [已确认] 演示边界视觉化：总览顶部常驻 `.demo-banner`（带“演示”角标，浅色版取消虚线框），说明不连接真实 VPS、不执行发布/SSH/容器操作。页面或独立浮层说明演示范围，列表状态标签只显示状态。证据：`app.js` 的 `demoBanner` 及总览调用；`styles.css` 的 `.demo-banner`、`.demo-badge`。
 - [已确认] 禁用原因可见：发布页“开始发布”等主操作禁用时，在按钮上方以 `.config-blocked`（role=status）常驻具体原因并给出跳转修复入口，不再只依赖 `title`；其他按钮保留 `title` 供桌面悬停。项目保存区在缺少目录授权时同样于小字中常驻原因。证据：`app.js` 的 `blockedReason`、`config-blocked` 与项目保存区小字；`styles.css` 的 `.config-blocked`。
-- [合法变体] 项目配置页页签采用带序号的 `.tabs.stepped` 步骤条，保留原 `tabs()` 结构、role、data-action 与键盘行为，仅为视觉强调；保存按钮名称保持“保存”以维持可访问名称稳定，范围由保存区小字说明。证据：`app.js` 的 `tabs(..., stepped)` 与 `projectDetail`；`styles.css` 的 `.tabs.stepped`、`.step-no`。
-- 新增中文文案已同步 `i18n-en.js`；用户数据、主机地址、标签与日志仍保留原文。桌面 1440 与窄屏 390 实测无整页横向溢出、无 pageerror。正式客户端是否采用同样步骤条与虚线标识，须在选定技术栈后逐页核对，不直接复制原型数值。
+- [合法变体] 项目配置页页签采用带序号的 `.tabs.stepped` 步骤条，保留原 `tabs()` 结构、role、data-action 与键盘行为，桌面和窄窗口均使用同一组页签。发生溢出时才显示滚动提示。保存范围由保存区小字说明。证据：`app.js` 的 `tabs(..., stepped)` 与 `projectDetail`；`styles.css` 的 `.tabs.stepped`。
+- 新增中文文案已同步 `i18n-en.js`；用户数据、主机地址、标签与日志仍保留原文。桌面 1440 与窄屏 390 实测无整页横向溢出、无 pageerror。正式客户端是否采用同样的步骤条与演示说明，须在选定技术栈后逐页核对，不直接复制原型数值。
 
 ## 19. 次要观察收尾（2026-12-07）
 

@@ -64,6 +64,8 @@ test("import reads YAML and save writes the selected project file", async ({ pag
   await page.getByRole("tab", { name: "基本信息" }).click();
   await page.getByRole("button", { name: "选择目录" }).click();
   await page.getByRole("tab", { name: "构建配置" }).click();
+  await expect(page.locator('[name="manifest-tag"]')).toHaveValue("another-{timestamp}");
+  await page.locator('[data-action="manifest-discard"]').click();
   await expect(page.locator('[name="manifest-tag"]')).toHaveValue("release-{timestamp}");
 });
 
@@ -117,7 +119,7 @@ test("target Save updates only local bindings; Save all writes YAML without targ
   await page.getByRole("button", { name: "添加目标" }).click();
   await page.locator('[name="manifest-group-0"]').fill("myapp-prod");
   await page.locator('[name="manifest-host-0"]').fill("web-2");
-  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await page.getByRole("button", { name: "保存本机绑定", exact: true }).click();
   await page.getByRole("button", { name: "确认保存" }).click();
   await expect.poll(() => page.evaluate(() => projects.find((p) => p.name === "sample").hostIds)).toEqual([2]);
   let saved = await page.evaluate(() => window.testFiles["devingpanel.yaml"]);
@@ -138,7 +140,7 @@ test("target Save works without a YAML directory and leaves the file untouched",
   await page.goto("/#/projects/1/targets");
   await page.locator('[data-action="manifest-target-remove:2"]').click();
   await page.locator('[data-action="manifest-target-remove:1"]').click();
-  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await page.getByRole("button", { name: "保存本机绑定", exact: true }).click();
   await page.getByRole("button", { name: "确认保存" }).click();
   await expect.poll(() => page.evaluate(() => projects[0].hostIds)).toEqual([1]);
   expect(await page.evaluate(() => window.testFiles["devingpanel.yaml"])).toBe(source);

@@ -5,6 +5,8 @@ const files = {
   "/": "index.html",
   "/index.html": "index.html",
   "/styles.css": "styles.css",
+  "/theme.css": "theme.css",
+  "/components.js": "components.js",
   "/app.js": "app.js",
   "/i18n.js": "i18n.js",
   "/i18n-en.js": "i18n-en.js",

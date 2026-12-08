@@ -1,3 +1,4 @@
+const { advanceRelease } = require("./release-wizard.cjs");
 const { test, expect } = require("@playwright/test");
 const sections = [
   ["retention", "发布保留策略", '[name="retention"]'],
@@ -189,6 +190,7 @@ test("registry configuration can be removed and returns the release mode to SSH"
   await expect(page.locator('[name="registry-user"]')).toHaveValue("");
   await expect(page.locator('[name="registry-enabled"]')).toBeDisabled();
   await page.goto("/#/deploy");
+  await advanceRelease(page);
   await page.getByRole("button", { name: "开始发布", exact: true }).click();
   await expect(page.locator("#build-log")).toContainText("SSH save / SFTP / load");
 });
@@ -200,11 +202,11 @@ test("retention preview uses release history and only marks eligible demo materi
     id: 99, time: "2026-10-20 09:00", projectId: 1, project: "myapp", tag: "old-release", result: "成功", tone: "success", duration: "1m", targets: [1],
     rows: [{ id: 1, name: "web-1", arch: "amd64", image: "myapp:old-release-amd64", status: "成功", tone: "success", phase: "完成", elapsed: "1m", materials: true }],
   }));
-  await page.getByRole("button", { name: "立即清理托管的历史镜像" }).click();
+  await page.getByRole("button", { name: "预览可清理的历史镜像" }).click();
   await expect(page.getByRole("dialog")).toContainText("old-release");
   await expect(page.getByRole("dialog")).not.toContainText("20261020-093000");
   await page.getByRole("dialog").getByRole("button", { name: "确认清理" }).click();
   expect(await page.evaluate(() => history.find((record) => record.id === 99).rows[0].materials)).toBe(false);
-  await page.getByRole("button", { name: "立即清理托管的历史镜像" }).click();
+  await page.getByRole("button", { name: "预览可清理的历史镜像" }).click();
   await expect(page.getByRole("dialog")).toContainText("当前没有超出保留数的已完成版本");
 });

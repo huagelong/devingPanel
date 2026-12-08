@@ -1,3 +1,4 @@
+const { advanceRelease } = require("./release-wizard.cjs");
 const { test, expect } = require("@playwright/test");
 const PASSWORD = "test-screen-lock-2026!";
 
@@ -170,6 +171,7 @@ test("locking the UI does not terminate an already-running deployment", async ({
   await page.clock.pauseAt(new Date("2026-10-25T04:00:01Z"));
   await setup(page);
   await page.goto("/#/deploy");
+  await advanceRelease(page);
   await page.locator('[data-action="deploy-start"]').click();
   await page.locator('[data-action="screen-lock"]').first().click();
   await expect(page.locator("#screen-lock")).toBeVisible();

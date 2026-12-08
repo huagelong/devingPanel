@@ -118,7 +118,7 @@ test("narrow windows show selected tabs and every table action without horizonta
   const strip = await page.locator('.tabs').boundingBox(), selected = await active.boundingBox();
   expect(selected.x).toBeGreaterThanOrEqual(strip.x);
   expect(selected.x + selected.width).toBeLessThanOrEqual(strip.x + strip.width + 1);
-  await expect(page.locator('.tab-scroll-hint')).toBeVisible();
+  await expect(page.locator('.tab-scroll-hint')).toBeHidden();
   for (const route of ["dashboard", "hosts", "projects", "deploy/0/history", "containers/1/containers", "containers/1/images"]) {
     await page.goto(`/#/${route}`);
     const layout = await page.evaluate(() => ({

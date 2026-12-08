@@ -1,3 +1,4 @@
+const { advanceRelease } = require("./release-wizard.cjs");
 const { test, expect } = require("@playwright/test");
 const { installProjectDirectory, connectProjectDirectory } = require("./project-directory.cjs");
 
@@ -25,6 +26,8 @@ test("resource actions stay in view when desktop navigation reduces the table wi
   await page.setViewportSize({ width: 1024, height: 900 });
   for (const route of ["hosts", "projects", "containers/1", "deploy/0/history"]) {
     await page.goto(`/#/${route}`);
+    await expect(page.locator(".resource-table .table-wrap").first()).toHaveClass(/compact-table/);
+    await expect(page.locator(".resource-table thead").first()).toBeInViewport();
     const actions = page.locator(".resource-table .action-col .actions").first();
     await expect(actions).toBeVisible();
     const box = await actions.boundingBox();
@@ -34,6 +37,93 @@ test("resource actions stay in view when desktop navigation reduces the table wi
   }
   await page.setViewportSize({ width: 1440, height: 900 });
   await expect(page.locator("thead")).toBeInViewport();
+});
+
+test("narrow resource rows keep names and actions visible with extra fields on demand", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const [route, name, detail, value] of [
+    ["hosts", "web-1", "更多主机信息", "42%"],
+    ["projects", "myapp", "更多项目信息", "本地路径"],
+    ["containers/1", "", "更多容器信息", "端口"],
+    ["deploy/0/history", "", "更多发布信息", "耗时"],
+  ]) {
+    await page.goto(`/#/${route}`);
+    const row = page.locator(".resource-table tbody tr").first();
+    await expect(row.locator(".actions")).toBeVisible();
+    expect((await row.boundingBox()).height).toBeLessThan(175);
+    if (name) {
+      const link = row.getByRole("link", { name, exact: true });
+      expect((await link.boundingBox()).height).toBeGreaterThanOrEqual(44);
+    }
+    await row.getByText(detail, { exact: true }).press("Enter");
+    await expect(row.locator(".resource-details").getByText(value, { exact: true })).toBeVisible();
+  }
+  await page.goto("/#/hosts");
+  await page.getByRole("searchbox", { name: "过滤主机" }).fill("no-match");
+  await page.getByRole("button", { name: "清除筛选" }).click();
+  await expect(page.getByRole("searchbox", { name: "过滤主机" })).toBeFocused();
+  await expect(page.getByRole("link", { name: "web-1", exact: true })).toBeVisible();
+});
+
+test("project row menu is visible only inside the viewport", async ({ page }) => {
+  for (const width of [1366, 390]) {
+    await page.setViewportSize({ width, height: 768 });
+    await page.goto("about:blank");
+    await page.goto("/#/projects");
+    const table = page.locator(".project-list .table-wrap");
+    await expect(table).toHaveClass(width === 390 ? /records/ : /compact-table/);
+    const trigger = page.locator(".project-list .menu > summary").first();
+    await trigger.press("Enter");
+    const menu = page.locator(".project-list .menu[open] .menu-list").first();
+    await expect(menu).toBeVisible();
+    const box = await menu.boundingBox();
+    expect(box.x).toBeGreaterThanOrEqual(8);
+    expect(box.x + box.width).toBeLessThanOrEqual(width - 8);
+    expect(box.y + box.height).toBeLessThanOrEqual(760);
+    await trigger.press("Escape");
+    await expect(trigger).toBeFocused();
+  }
+});
+
+test("long release tags fit narrow history tables", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 740 });
+  await page.goto("/#/deploy/0/history");
+  const tag = "release-" + "a".repeat(95);
+  await page.evaluate((tag) => { history[0].tag = tag; render(); }, tag);
+  for (const route of ["deploy/0/history", "projects/1/history"]) {
+    await page.goto(`/#/${route}`);
+    const historyTable = page.locator(".history-list .table-wrap");
+    await expect(historyTable.getByText(tag, { exact: true })).toBeVisible();
+    expect(await historyTable.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  }
+});
+
+test("container cleanup previews and confirms the same selected host", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/#/containers/1");
+  await page.locator('[name="container-host"]').selectOption("2");
+  await page.locator('[data-action="prune:2"]').click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.locator(".cleanup-target")).toContainText("web-2");
+  await expect(dialog).toContainText("不清理卷");
+  await dialog.locator('[data-action="prune-confirm-dialog:2"]').click();
+  await expect(dialog.locator(".cleanup-target")).toContainText("web-2");
+  await dialog.locator('[data-action="prune-confirm:2"]').click();
+  await expect(page.locator("#toasts")).toContainText("web-2");
+});
+
+test("detail controls and English status labels fit their own containers", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("devingpanel-language", "en"));
+  for (const [width, route, selector] of [
+    [320, "projects/1/targets", ".project-workspace"],
+    [320, "containers/1/images", ".resource-table .table-wrap"],
+    [1024, "hosts/1", ".resource-section .table-wrap"],
+  ]) {
+    await page.setViewportSize({ width, height: 880 });
+    await page.goto("/#/" + route);
+    await expect(page.locator(selector)).toBeVisible();
+    expect(await page.locator(selector).evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
+  }
 });
 
 test("persistent project save controls stay usable below long drafts and notifications", async ({ page }) => {
@@ -65,11 +155,12 @@ test("dashboard task clears on completion while the overview stays open", async 
   await page.goto("/#/deploy");
   await page.clock.install();
   await page.clock.pauseAt(new Date());
+  await advanceRelease(page);
   await page.getByRole("button", { name: "开始发布", exact: true }).click();
   await page.locator('#sidebar a[href="#/dashboard"]').click();
   await expect(page.locator("#dashboard-task")).toContainText("进行中");
   await page.clock.runFor(12600);
   await expect(page.locator("#dashboard-task")).toHaveCount(0);
-  await expect(page.locator(".activity-section tbody tr").first()).toContainText("a1b2c3d");
-  await expect(page.locator(".activity-section tbody tr").first()).toContainText("成功");
+  await expect(page.locator(".release-activity > li").first()).toContainText("a1b2c3d");
+  await expect(page.locator(".release-activity > li").first()).toContainText("成功");
 });

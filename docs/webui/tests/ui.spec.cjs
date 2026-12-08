@@ -1,3 +1,4 @@
+const { advanceRelease } = require("./release-wizard.cjs");
 const { test, expect } = require("@playwright/test");
 const { installProjectDirectory, connectProjectDirectory } = require("./project-directory.cjs");
 test.beforeEach(async ({ page }) => {
@@ -38,38 +39,20 @@ test("brand and global controls share a full-width header above navigation", asy
   await expect(page.locator("html")).toHaveClass(/dark/);
   await page.screenshot({ path: "test-results/deploy-full-header-mobile-dark.png" });
 });
-test("theme values match both documented base palettes", async ({ page }) => {
-  const fs = require("node:fs");
-  const path = require("node:path");
-  const doc = fs.readFileSync(
-    path.join(__dirname, "../../design/00-overview.md"),
-    "utf8",
-  );
+test("theme switch applies the neutral palette to the page, sidebar and primary action", async ({ page }) => {
   await page.goto("/");
-  for (const [heading, theme] of [
-    ["### 3.1", "light"],
-    ["### 3.2", "dark"],
-  ]) {
-    const block = doc
-      .slice(doc.indexOf(heading))
-      .match(/```css\s*([\s\S]*?)```/)[1];
-    if (
-      Boolean((await page.locator("html").getAttribute("class"))?.includes("dark")) !==
-      (theme === "dark")
-    )
-      await page.locator('[data-action="theme"]').click();
-    for (const [, name, value] of block.matchAll(/(--[\w-]+):\s*([^;]+);/g)) {
-      expect(
-        await page.evaluate(
-          (name) =>
-            getComputedStyle(document.documentElement)
-              .getPropertyValue(name)
-              .trim(),
-          name,
-        ),
-      ).toBe(value.trim());
-    }
-  }
+  const primary = page.locator("#content .primary").first();
+  await expect(page.locator("body")).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  await expect(page.locator("#sidebar")).toHaveCSS("background-color", "rgb(250, 250, 250)");
+  await expect(primary).toHaveCSS("background-color", "rgb(24, 24, 27)");
+  await expect(primary).toHaveCSS("color", "rgb(250, 250, 250)");
+
+  await page.locator('[data-action="theme"]').click();
+  await expect(page.locator("html")).toHaveClass(/dark/);
+  await expect(page.locator("body")).toHaveCSS("background-color", "rgb(9, 9, 11)");
+  await expect(page.locator("#sidebar")).toHaveCSS("background-color", "rgb(24, 24, 27)");
+  await expect(primary).toHaveCSS("background-color", "rgb(250, 250, 250)");
+  await expect(primary).toHaveCSS("color", "rgb(24, 24, 27)");
 });
 test("Registry push has separate progress and multi-host health preflight runs after build", async ({
   page,
@@ -80,6 +63,7 @@ test("Registry push has separate progress and multi-host health preflight runs a
   await page.getByRole("button", { name: "保存配置（演示）" }).click();
   await page.locator('[name="registry-enabled"]').check();
   await page.locator('nav a[href="#/deploy"]').click();
+  await advanceRelease(page);
   await page.getByRole("button", { name: "开始发布", exact: true }).click();
   await expect(page.locator("#build-log")).toContainText("本地各架构 push 100%", { timeout: 10000 });
   await expect(page.locator("tbody")).toContainText("拉取镜像");
@@ -88,6 +72,7 @@ test("Registry push has separate progress and multi-host health preflight runs a
   await page.getByRole("button", { name: "原型预览选项" }).click();
   await page.locator('[name="preview-scenario"]').selectOption("unverified");
   await page.getByRole("button", { name: "应用", exact: true }).click();
+  await advanceRelease(page);
   await page.getByRole("button", { name: "开始发布", exact: true }).click();
   await expect(page.locator("#build-log")).toContainText("目标平台：linux/amd64");
   await expect(page.getByText("构建后预检失败", { exact: true })).toBeVisible();
@@ -149,7 +134,8 @@ test("platform mismatch and invalid Compose ordering block deployment", async ({
   await page.getByRole("button", { name: "保存", exact: true }).click();
   await expect.poll(() => page.evaluate(() => window.testFiles["devingpanel.yaml"])).toContain("linux/arm64");
   await page.locator('nav a[href="#/deploy"]').click();
-  await page.getByRole("button", { name: "开始发布", exact: true }).click();
+  await advanceRelease(page);
+  await expect(page.getByRole("button", { name: "开始发布", exact: true })).toBeDisabled();
   await expect(
     page.getByText("目标平台与所选主机架构不匹配，未开始构建或传输。"),
   ).toBeVisible();
@@ -475,7 +461,7 @@ test("changing the SSH route after fingerprint confirmation requires a new test"
 test("host menu duplicates configuration without trust or credentials and opens the in-app terminal", async ({ page }) => {
   await page.goto("/#/hosts");
   const source = page.getByRole("row").filter({ hasText: "web-1" });
-  await source.locator("summary").click();
+  await source.locator(".menu > summary").click();
   const menuItems = source.locator(".menu-list > *");
   await expect(menuItems).toHaveCount(5);
   for (const item of await menuItems.all()) await expect(item.locator("svg.icon")).toHaveCount(1);
@@ -503,7 +489,7 @@ test("host menu duplicates configuration without trust or credentials and opens 
   await expect(page.locator(".ssh-terminal-prompt > span:first-child")).toHaveText("deploy@web-1:~$ ");
   await expect(page.locator(".terminal-cursor")).toBeVisible();
   await page.locator('#dialog .dialog-head [data-action="close"]').click();
-  await source.locator("summary").click();
+  await source.locator(".menu > summary").click();
   await source.locator('[data-action="host-copy:1"]').click();
   const form = page.locator("#host-form");
   await expect(page.locator("#dialog-title")).toHaveText("复制主机");
@@ -589,7 +575,7 @@ test("SSH terminal follows the application theme", async ({ page }) => {
   await page.goto("/#/hosts");
   const openTerminal = async () => {
     const host = page.getByRole("row").filter({ hasText: "web-1" });
-    await host.locator("summary").click();
+    await host.locator(".menu > summary").click();
     await host.locator('[data-action="host-connect:1"]').click();
   };
   const colors = () => page.evaluate(() => {
@@ -613,9 +599,9 @@ test("SSH terminal follows the application theme", async ({ page }) => {
   const dark = await colors();
   await page.screenshot({ path: "test-results/host-terminal-dark.png" });
   expect(light.background).not.toBe(dark.background);
+  expect(light.background).not.toBe(light.pageBackground);
   expect(light.text).not.toBe(dark.text);
   for (const palette of [light, dark]) {
-    expect(palette.background).toBe(palette.pageBackground);
     expect(palette.dialog).toBe(palette.background);
     expect(palette.text).toBe(palette.pageText);
     expect(palette.close).toBe(palette.text);
@@ -625,10 +611,11 @@ test("SSH terminal follows the application theme", async ({ page }) => {
 });
 test("deployment succeeds and records history", async ({ page }) => {
   await page.goto("/#/deploy");
+  await advanceRelease(page);
   const tag = await page.locator("#release-tag").textContent();
   await expect(page.locator('[name="release-tag"]')).toHaveCount(0);
   await page.getByRole("button", { name: "开始发布", exact: true }).click();
-  await expect(page.locator('[name="deploy-project"]')).toBeDisabled();
+  await expect(page.locator('[name="deploy-project"]')).toHaveCount(0);
   await expect(
     page.locator(".release-message").filter({ hasText: /成功 · 2\/2 健康成功/ }),
   ).toBeVisible({ timeout: 25000 });
@@ -679,6 +666,7 @@ test("unknown outcome cannot be retried or skipped before verification", async (
   await page.getByRole("button", { name: "原型预览选项" }).click();
   await page.locator('[name="preview-scenario"]').selectOption("unknown");
   await page.getByRole("button", { name: "应用", exact: true }).click();
+  await advanceRelease(page);
   await page.getByRole("button", { name: "开始发布", exact: true }).click();
   await expect(page.getByRole("button", { name: "重新核实状态" })).toBeVisible({
     timeout: 12000,
@@ -687,7 +675,7 @@ test("unknown outcome cannot be retried or skipped before verification", async (
   await expect(page.getByRole("button", { name: "跳过此台继续" })).toHaveCount(
     0,
   );
-  await expect(page.locator('[name="deploy-project"]')).toBeDisabled();
+  await expect(page.locator('[name="deploy-project"]')).toHaveCount(0);
   await page.getByRole("tab", { name: "历史", exact: true }).click();
   await page.locator('[data-action="rollback:1"]').click();
   await expect(
@@ -711,6 +699,7 @@ test("terminating a paused release removes retry and cancels pending hosts", asy
   await page.getByRole("button", { name: "原型预览选项" }).click();
   await page.locator('[name="preview-scenario"]').selectOption("failure");
   await page.getByRole("button", { name: "应用", exact: true }).click();
+  await advanceRelease(page);
   await page.getByRole("button", { name: "开始发布", exact: true }).click();
   await expect(page.getByRole("button", { name: "重试该主机" })).toBeVisible({
     timeout: 12000,
@@ -736,6 +725,7 @@ test("partial release history preserves individual results and configured image"
   await page.getByRole("button", { name: "原型预览选项" }).click();
   await page.locator('[name="preview-scenario"]').selectOption("failure");
   await page.getByRole("button", { name: "应用", exact: true }).click();
+  await advanceRelease(page);
   await page.getByRole("button", { name: "开始发布", exact: true }).click();
   await expect(page.getByRole("button", { name: "跳过此台继续" })).toBeVisible({
     timeout: 12000,

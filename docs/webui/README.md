@@ -60,8 +60,10 @@ npm start
 ## 代码结构
 
 - `index.html`：App Shell 与原生 Dialog / Sheet 容器。
-- `styles.css`：文档 HSL Token、共用组件、桌面和窄屏布局。
-- `app.js`：统一图标、表单/表格/卡片渲染函数、六组页面、演示状态及交互。
+- `theme.css` 定义浅深主题、状态颜色和控件尺寸。
+- `styles.css` 定义共用组件样式以及桌面和窄屏布局。
+- `components.js` 渲染图标、按钮、状态徽标、表单、表格、卡片、页签和菜单。
+- `app.js` 负责六组页面的渲染、演示状态和交互。
 - `i18n.js` / `i18n-en.js`：中文/英文界面翻译与本机语言偏好，无第三方运行时依赖。
 - `backup.js`：共享的备份格式、白名单导出与导入校验，不依赖 UI。
 - `backup-ui.js`：本地 JSON 文件交互、恢复预览和 S3 演示记录；复用原有 UI 组件。

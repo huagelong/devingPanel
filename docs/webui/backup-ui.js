@@ -30,7 +30,7 @@ const BackupUI = (() => {
     const locked = deployLocked();
     const content =
       tab === "local"
-        ? I18n.html`<div class="stack"><h3>本地配置备份</h3><p class="muted">导出当前主机、项目索引及非秘密设置为密码加密的 JSON；导入时预览并整体替换本次会话中的配置。外部 devingpanel.yaml 文件及多构建内容不在备份内，恢复后须重新读取项目文件。</p><div class="row wrap">${badge(I18n.msg`${hosts.length} 台主机`)}${badge(I18n.msg`${projects.length} 个项目`)}${badge("加密 JSON · AES-256-GCM")}</div><div class="actions">${button(icon("download") + "导出配置", "backup-export", "primary")}${button(icon("upload") + "选择文件导入", "backup-import", "", locked ? I18n.t('disabled title="发布未结束，暂不能导入"') : "")}</div><input id="backup-file" type="file" accept=".json,application/json" aria-label="选择本地备份 JSON 文件" hidden><small>最大 5 MB · 先输入密码解密校验，再预览确认；不接受明文文件。</small></div>`
+        ? I18n.html`<div class="stack"><h3>本地配置备份</h3><p class="muted">导出当前主机、项目索引及非秘密设置为密码加密的 JSON；导入时预览并整体替换本次会话中的配置。外部 devingpanel.yaml 文件及多构建内容不在备份内，恢复后须重新读取项目文件。</p><div class="row wrap">${badge(I18n.msg`${hosts.length} 台主机`)}${badge(I18n.msg`${projects.length} 个项目`)}${badge("加密 JSON · AES-256-GCM")}</div><div class="actions">${button(icon("download") + "导出配置", "backup-export", "primary", encryptionPassword ? "" : 'disabled aria-describedby="backup-password-state"')}${button(icon("upload") + "选择文件导入", "backup-import", "", locked ? I18n.t('disabled title="发布未结束，暂不能导入"') : "")}</div><input id="backup-file" type="file" accept=".json,application/json" aria-label="选择本地备份 JSON 文件" hidden><small>最大 5 MB · 先输入密码解密校验，再预览确认；不接受明文文件。</small></div>`
         : I18n.html`<div class="stack"><div class="notice info">S3 页面为交互演示：不会连接云端或上传数据，备份记录仅保留在当前浏览器会话中，刷新后消失。请勿填写真实凭据。</div><form id="s3-form" class="stack"><div class="form-grid">${field("Endpoint", input("s3-endpoint", state.s3.endpoint, 'type="url" required placeholder="https://s3.amazonaws.com" class="mono"'))}${field("Region", input("s3-region", state.s3.region, 'required placeholder="us-east-1" class="mono"'))}${field("Bucket", input("s3-bucket", state.s3.bucket, 'required placeholder="my-devingpanel-backups" class="mono"'))}${field("Prefix（可选）", input("s3-prefix", state.s3.prefix, 'placeholder="devingpanel/" class="mono"'))}${field("Access Key ID", input("s3-access-key", "", 'autocomplete="off" placeholder="演示中无需真实凭据"'))}${field("Secret Access Key", input("s3-secret-key", "", 'type="password" autocomplete="off" placeholder="不保存、不导出"'))}</div><label class="row"><input name="s3-path-style" type="checkbox" ${state.s3.pathStyle ? "checked" : ""}>使用 Path-style 寻址（S3 兼容服务）</label><div class="actions">${button("测试连接（演示）", "backup-s3-test")}${button(icon("cloud") + "创建备份（演示）", "backup-s3-create", "primary", testedTarget === targetKey() ? "" : I18n.t('disabled title="请先完成演示连接测试"'))}</div><small>非秘密配置即改即存于当前会话。凭据仅作为输入展示，测试后立即清空。</small></form><div class="row between wrap"><h3>S3 备份记录</h3><small>本地模拟记录，不是云端对象列表</small></div>${
             records.length
               ? table(
@@ -56,14 +56,14 @@ const BackupUI = (() => {
     return card(
       "备份与恢复",
       "只备份客户端配置，不包含 VPS 上的业务数据。",
-      I18n.html`<div class="stack"><div class="notice"><div class="row between wrap"><div><h3>备份加密密码</h3><p>${encryptionPassword ? badge("已设置 · 仅本次会话", "success") : badge("未设置，无法创建备份", "warning")}</p></div><div class="actions">${button(encryptionPassword ? I18n.t("更改加密密码") : I18n.t("设置加密密码"), "backup-password")}${encryptionPassword ? button("清除密码", "backup-password-clear", "ghost") : ""}</div></div><p class="muted">密码不持久化，刷新后需重新设置。更改密码仅用于新备份，旧备份仍需旧密码；忘记密码无法找回。</p></div>${tabs(
+      I18n.html`<div class="stack"><div class="notice"><div class="row between wrap"><div><h3>备份加密密码</h3><p id="backup-password-state">${encryptionPassword ? badge("已设置 · 仅本次会话", "success") : badge("未设置，无法创建备份", "warning")}</p></div><div class="actions">${button(encryptionPassword ? I18n.t("更改加密密码") : I18n.t("设置加密密码"), "backup-password", encryptionPassword ? "" : "primary")}${encryptionPassword ? button("清除密码", "backup-password-clear", "ghost") : ""}</div></div><p class="muted">密码不持久化，刷新后需重新设置。更改密码仅用于新备份，旧备份仍需旧密码；忘记密码无法找回。</p></div>${tabs(
         [
           ["local", "本地备份"],
           ["s3", "S3 备份"],
         ],
         tab,
         "backup-tab",
-      )}${content}${locked ? I18n.t('<div class="notice warning">发布运行中、暂停或待核实时，禁止导入和恢复；仍可导出配置。</div>') : ""}<div class="notice muted">${I18n.t(warning)}</div>${message ? I18n.html`<div class="notice ${message.tone}" role="status">${esc(I18n.t(message.text))}</div>` : ""}</div>`,
+      )}${tabPanel(tab, content, "backup-tab")}${locked ? I18n.t('<div class="notice warning">发布运行中、暂停或待核实时，禁止导入和恢复；仍可导出配置。</div>') : ""}<div class="notice muted">${I18n.t(warning)}</div>${message ? I18n.html`<div class="notice ${message.tone}" role="status">${esc(I18n.t(message.text))}</div>` : ""}</div>`,
     );
   }
   function download(data) {
