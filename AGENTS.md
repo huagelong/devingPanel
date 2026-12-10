@@ -6,6 +6,7 @@
 
 - `docs/webui` 是可运行的 WebUI 原型，`docs/design` 记录各页面的设计约定。
 - 在仓库根目录运行 `npm --prefix docs/webui start` 启动原型，运行 `npm --prefix docs/webui test` 执行 Playwright 浏览器测试。
+- 功能验收用可重复执行的测试用例，覆盖主流程及受影响的失败场景。桌面端可运行 `go test ./...`，涉及实际远端操作时用隔离的测试环境运行对应集成用例。
 
 ## 前端与界面
 

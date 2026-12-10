@@ -1,0 +1,268 @@
+package desktop
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/huagelong/devingPanel/internal/hostcheck"
+	"github.com/huagelong/devingPanel/internal/localstate"
+	"github.com/huagelong/devingPanel/internal/projectconfig"
+)
+
+type releaseCheck struct {
+	phase       string
+	status      hostcheck.Status
+	platform    string
+	images      []string
+	reused      map[string]string
+	services    []string
+	sources     []projectconfig.ComposeSource
+	dockerID    string
+	environment map[string]string
+	jumpHosts   []localstate.Host
+}
+
+func (check releaseCheck) targetMatches(ctx context.Context, store *localstate.Store, host localstate.Host) bool {
+	hosts, err := store.Hosts(ctx)
+	if err != nil || !slices.Contains(hosts, host) {
+		return false
+	}
+	chain, ok := orderedJumpHosts(host, hosts)
+	return ok && slices.Equal(chain, check.jumpHosts)
+}
+
+func checkReleaseTags(ctx context.Context, store *localstate.Store, host localstate.Host, check *releaseCheck) string {
+	if check.phase != "ready" {
+		return check.phase
+	}
+	if !check.targetMatches(ctx, store, host) {
+		return "host-changed"
+	}
+	auth, err := hostAuth(host, "", hostKey{})
+	if err != nil {
+		return "credentials"
+	}
+	client, disconnect, _, err := connectSSHRoute(ctx, host, host.Fingerprint, auth, check.jumpHosts)
+	var fingerprint *hostcheck.FingerprintRequired
+	if errors.As(err, &fingerprint) {
+		return "fingerprint"
+	}
+	if err != nil || client == nil {
+		return "remote-tag-check"
+	}
+	defer disconnect()
+	if !matchesReleaseDocker(client, *check) {
+		return "docker-changed"
+	}
+	check.reused = make(map[string]string)
+	for _, image := range check.images {
+		found, err := dockerOutput(ctx, "", imageTagQuery(image)...)
+		if err != nil {
+			return "docker"
+		}
+		if id := strings.TrimSpace(string(found)); id != "" {
+			metadata, err := dockerOutput(ctx, "", "image", "inspect", "--format", "{{.Id}} {{.Os}}/{{.Architecture}}", "--", image)
+			if err != nil || strings.TrimSpace(string(metadata)) != id+" "+check.platform {
+				return "local-image-platform"
+			}
+			check.reused[image] = id
+		}
+	}
+	conflict, err := remoteImageConflict(client, check.images, func(image, id string) bool { return check.reused[image] == id })
+	if err != nil {
+		return "remote-tag-check"
+	}
+	if conflict {
+		return "remote-image"
+	}
+	if len(check.reused) < len(check.images) && !builderSupports(ctx, check.platform) {
+		return "builder"
+	}
+	return "ready"
+}
+
+func checkRelease(ctx context.Context, store *localstate.Store, project localstate.Project, manifest projectconfig.Manifest, host localstate.Host, tag string, mixed bool) releaseCheck {
+	if detectDocker(ctx).version == "" {
+		return releaseCheck{phase: "docker"}
+	}
+	if host.Fingerprint == "" {
+		return releaseCheck{phase: "fingerprint"}
+	}
+	auth, err := hostAuth(host, "", hostKey{})
+	if err != nil {
+		return releaseCheck{phase: "credentials"}
+	}
+	chain, ok := readJumpHosts(ctx, store, host)
+	if !ok {
+		return releaseCheck{phase: "remote", status: hostcheck.JumpUnavailable}
+	}
+	remote, err := checkSSHRoute(ctx, host, auth, "", chain)
+	if err != nil {
+		return releaseCheck{phase: "fingerprint"}
+	}
+	if remote.Status != hostcheck.Ready {
+		return releaseCheck{phase: "remote", status: remote.Status}
+	}
+	platform := releasePlatform(remote.Architecture)
+	if platform == "" {
+		return releaseCheck{phase: "platform"}
+	}
+	for _, build := range manifest.Builds {
+		if build.Platform != "auto" && build.Platform != platform {
+			return releaseCheck{phase: "platform", platform: platform}
+		}
+	}
+	sources, err := manifest.ComposeSources(project.Directory)
+	if err != nil {
+		return releaseCheck{phase: "compose", platform: platform}
+	}
+	if mixed {
+		tag, err = projectconfig.PlatformTag(tag, platform)
+		if err != nil {
+			return releaseCheck{phase: "tag", platform: platform}
+		}
+	}
+	environment, err := effectiveProjectEnvironment(ctx, store, project.ID, host.ID)
+	if err != nil {
+		return releaseCheck{phase: "environment", platform: platform}
+	}
+	images, services, err := inspectCompose(ctx, manifest, sources, tag, environment)
+	if err != nil {
+		return releaseCheck{phase: "compose", platform: platform}
+	}
+	return releaseCheck{phase: "ready", platform: platform, images: images, services: services, sources: sources, dockerID: remote.DockerID, environment: environment, jumpHosts: chain}
+}
+
+func releasePlatform(architecture string) string {
+	switch architecture {
+	case "x86_64", "amd64":
+		return "linux/amd64"
+	case "aarch64", "arm64":
+		return "linux/arm64"
+	default:
+		return ""
+	}
+}
+
+func builderSupports(ctx context.Context, platform string) bool {
+	command := exec.CommandContext(ctx, "docker", "buildx", "ls", "--format", "{{json .}}")
+	configureBackgroundCommand(command)
+	data, err := command.Output()
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		var builder struct {
+			Current bool
+			Nodes   []struct {
+				Platforms []string
+				Status    string
+			}
+		}
+		if json.Unmarshal([]byte(line), &builder) != nil || !builder.Current {
+			continue
+		}
+		for _, node := range builder.Nodes {
+			if node.Status == "running" && slices.Contains(node.Platforms, platform) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func inspectCompose(ctx context.Context, manifest projectconfig.Manifest, sources []projectconfig.ComposeSource, tag string, environment map[string]string) (images, services []string, err error) {
+	directory, err := os.MkdirTemp("", "devingpanel-preflight-")
+	if err != nil {
+		return nil, nil, err
+	}
+	defer os.RemoveAll(directory)
+	envFile := filepath.Join(directory, ".env")
+	if err := os.WriteFile(envFile, nil, 0600); err != nil {
+		return nil, nil, err
+	}
+	args := []string{"compose", "--project-directory", directory, "--project-name", "devingpanel-preflight", "--env-file", envFile}
+	for _, source := range sources {
+		destination := filepath.Join(directory, filepath.FromSlash(source.Path))
+		if err := os.MkdirAll(filepath.Dir(destination), 0700); err != nil {
+			return nil, nil, err
+		}
+		if err := os.WriteFile(destination, source.Data, 0600); err != nil {
+			return nil, nil, err
+		}
+		args = append(args, "-f", destination)
+	}
+	args = append(args, "config", "--format", "json", "--no-env-resolution", "--no-path-resolution")
+	command := exec.CommandContext(ctx, "docker", args...)
+	configureBackgroundCommand(command)
+	command.Dir = directory
+	for _, key := range []string{
+		"PATH", "SystemRoot", "WINDIR", "ProgramFiles", "ProgramData",
+		"USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA",
+		"XDG_CONFIG_HOME", "DOCKER_CONFIG", "DOCKER_CLI_PLUGIN_EXTRA_DIRS",
+	} {
+		if value, ok := os.LookupEnv(key); ok {
+			command.Env = append(command.Env, key+"="+value)
+		}
+	}
+	for key, value := range environment {
+		command.Env = append(command.Env, key+"="+value)
+	}
+	images = make([]string, 0, len(manifest.Builds))
+	for _, build := range manifest.Builds {
+		reference := build.Image + ":" + tag
+		images = append(images, reference)
+		command.Env = append(command.Env, projectconfig.ImageVariable(build.Service)+"="+reference)
+	}
+	var diagnostic strings.Builder
+	command.Stderr = &diagnostic
+	data, err := command.Output()
+	if err != nil || strings.Contains(strings.ToLower(diagnostic.String()), "variable is not set") {
+		return nil, nil, fmt.Errorf("compose configuration failed")
+	}
+	services, err = checkComposeModel(data, manifest, images)
+	if err != nil {
+		return nil, nil, err
+	}
+	return images, services, nil
+}
+
+func checkComposeModel(data []byte, manifest projectconfig.Manifest, images []string) ([]string, error) {
+	var model struct {
+		Services map[string]struct {
+			Image   string
+			Build   json.RawMessage
+			Volumes []struct {
+				Type   string
+				Source string
+			}
+		}
+	}
+	if err := json.Unmarshal(data, &model); err != nil {
+		return nil, fmt.Errorf("invalid Compose model")
+	}
+	for _, service := range model.Services {
+		if len(service.Build) != 0 {
+			return nil, fmt.Errorf("Compose includes a remote build")
+		}
+		for _, mount := range service.Volumes {
+			if mount.Type == "bind" && !strings.HasPrefix(mount.Source, "/") {
+				return nil, fmt.Errorf("Compose bind mount requires a remote absolute path")
+			}
+		}
+	}
+	for index, build := range manifest.Builds {
+		if model.Services[build.Service].Image != images[index] {
+			return nil, fmt.Errorf("Compose image does not match the release")
+		}
+	}
+	return slices.Sorted(maps.Keys(model.Services)), nil
+}

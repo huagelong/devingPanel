@@ -1,0 +1,435 @@
+package desktop
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"github.com/huagelong/devingPanel/internal/hostcheck"
+	"github.com/huagelong/devingPanel/internal/localstate"
+)
+
+type dockerContainer struct {
+	ID, Names, Image, Status, State, Ports string
+}
+
+type dockerContainerUsage struct {
+	ID, CPUPerc, MemUsage string
+}
+
+type dockerImage struct {
+	ID, Repository, Tag, Size, CreatedAt string
+}
+
+type containerInventory struct {
+	containers      []dockerContainer
+	images          []dockerImage
+	imageProtection map[string]bool
+	usedImages      map[string]bool
+	usage           map[string]dockerContainerUsage
+	status          hostcheck.Status
+	err             string
+}
+
+func readContainerInventory(ctx context.Context, store *localstate.Store, host localstate.Host) containerInventory {
+	if host.Fingerprint == "" {
+		return containerInventory{err: "fingerprint"}
+	}
+	auth, err := hostAuth(host, "", hostKey{})
+	if err != nil {
+		return containerInventory{err: hostCredentialError(host.Auth)}
+	}
+	client, closeClient, status, err := connectSSHHost(ctx, store, host, host.Fingerprint, auth)
+	if err != nil {
+		return containerInventory{err: "fingerprint"}
+	}
+	if client == nil {
+		return containerInventory{status: status}
+	}
+	defer closeClient()
+	containers, err := remoteCommand(client, "docker", "container", "ls", "--all", "--no-trunc", "--format", "{{json .}}")
+	if err != nil {
+		return containerInventory{err: "inventory"}
+	}
+	images, err := remoteCommand(client, "docker", "image", "ls", "--no-trunc", "--format", "{{json .}}")
+	if err != nil {
+		return containerInventory{err: "inventory"}
+	}
+	var inventory containerInventory
+	if !decodeDockerRows(containers, &inventory.containers) || !decodeDockerRows(images, &inventory.images) {
+		return containerInventory{err: "inventory"}
+	}
+	inventory.imageProtection, _ = store.ProtectedImageReferences(ctx)
+	inventory.usedImages = readUsedImages(client, inventory.containers)
+	if len(inventory.containers) > 0 {
+		data, err := remoteCommand(client, "docker", "stats", "--no-stream", "--no-trunc", "--format", "{{json .}}")
+		var usage []dockerContainerUsage
+		if err == nil && decodeDockerRows(data, &usage) {
+			inventory.usage = make(map[string]dockerContainerUsage, len(usage))
+			for _, sample := range usage {
+				inventory.usage[sample.ID] = sample
+			}
+		}
+	}
+	return inventory
+}
+
+func decodeDockerRows[T any](output []byte, rows *[]T) bool {
+	for line := range bytes.SplitSeq(bytes.TrimSpace(output), []byte("\n")) {
+		if len(line) == 0 {
+			continue
+		}
+		var row T
+		if err := json.Unmarshal(line, &row); err != nil {
+			return false
+		}
+		*rows = append(*rows, row)
+	}
+	return true
+}
+
+func (a *App) containersPage() {
+	ui.Dynamic(func() {
+		hosts := a.hosts.entries.Get()
+		if len(hosts) == 0 {
+			a.containerHeading(nil)
+			switch a.dataStatus.Get() {
+			case "loading":
+				a.notice("正在读取主机", "Loading hosts")
+			case "error":
+				a.notice("无法读取主机", "Could not read hosts")
+			default:
+				a.notice("当前没有容器或镜像", "No containers or images to show")
+			}
+			return
+		}
+		a.containerInventoryPanel(hosts)
+	})
+}
+
+func (a *App) containerHeading(cleanup func()) {
+	ui.Row().Style(s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
+		ui.Text(func() string { return a.t("容器", "Containers") }).Style(title, s.Grow(1))
+		if cleanup != nil {
+			ui.Button(func() string { return a.t("清理所选主机磁盘", "Clean up selected host") }).
+				Disabled(func() bool { return a.containerBusy.Get() || a.releaseWorkInProgress() }).OnClick(cleanup)
+		}
+	})
+}
+
+func (a *App) containerInventoryPanel(hosts []localstate.Host) {
+	labels := make([]string, len(hosts))
+	for i, host := range hosts {
+		labels[i] = host.Name + " · " + host.User + "@" + host.NetworkAddress()
+	}
+	selectedIndex := max(0, slices.IndexFunc(hosts, func(host localstate.Host) bool { return host.ID == a.containerHost.Peek() }))
+	selected := ui.NewSignal(labels[selectedIndex])
+	refresh := ui.NewSignal(0)
+	selectedHost := func() localstate.Host {
+		if index := slices.Index(labels, selected.Get()); index >= 0 {
+			return hosts[index]
+		}
+		return localstate.Host{}
+	}
+	result := a.watchContainerInventory(func() localstate.Host {
+		refresh.Get()
+		return selectedHost()
+	})
+	a.containerHeading(func() { a.requestDiskCleanup(selectedHost()) })
+	a.containerInventoryView(selectedHost, result, func() { refresh.Set(refresh.Get() + 1) }, func() {
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			label := func() string { return a.t("主机", "Host") }
+			ui.Text(label)
+			ui.Select(selected, labels).Label(label).Style(s.MaxWidth(184)).OnChange(func() {
+				a.containerHost.Set(selectedHost().ID)
+			})
+		})
+	})
+}
+
+func (a *App) containerInventoryView(selectedHost func() localstate.Host, result *ui.Signal[*containerInventory], refresh, hostControl func()) {
+	query := ui.NewSignal("")
+	ui.Row().Style(s.Gap(16), s.Wrap(true), s.Align(s.Center), s.Padding(0, 0, 8),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border)).Children(func() {
+		hostControl()
+		underlineTab(func() string { return a.t("容器", "Containers") }, func() bool { return !a.containerImages.Get() }, func() { a.containerImages.Set(false) })
+		underlineTab(func() string { return a.t("镜像", "Images") }, a.containerImages.Get, func() { a.containerImages.Set(true) })
+		ui.Box().Style(s.Grow(1))
+		ghost(func() string { return a.t("刷新", "Refresh") }).Disabled(func() bool { return result.Get() == nil }).OnClick(refresh)
+	})
+	a.containerOperationFeedback()
+	ui.Dynamic(func() {
+		inventory := result.Get()
+		if inventory != nil && inventory.status != "" {
+			ui.Column().Style(panel, s.Align(s.Center)).Children(func() {
+				ui.Text(func() string { return a.hostStatusLabel(inventory.status) }).Style(s.TextColor(s.Palette.Danger))
+				ui.Button(func() string { return a.t("重试", "Retry") }).OnClick(refresh)
+			})
+			return
+		}
+		a.renderContainerInventory(inventory, func() {
+			host := selectedHost()
+			if a.containerImages.Get() {
+				a.containerInventoryRows(inventory, true, host, false)
+			} else if len(inventory.containers) == 0 {
+				a.notice("此主机暂无容器", "No containers on this host")
+			} else {
+				a.filteredContainerList(inventory, host, query)
+			}
+		})
+	})
+}
+
+func filterContainers(containers []dockerContainer, query string) []dockerContainer {
+	term := strings.ToLower(strings.TrimSpace(query))
+	if term == "" {
+		return containers
+	}
+	var matches []dockerContainer
+	for _, container := range containers {
+		for _, field := range []string{container.Names, container.Image, container.Ports} {
+			if strings.Contains(strings.ToLower(field), term) {
+				matches = append(matches, container)
+				break
+			}
+		}
+	}
+	return matches
+}
+
+func (a *App) filteredContainerList(inventory *containerInventory, host localstate.Host, query *ui.Signal[string]) {
+	filtered := ui.NewMemoFunc(func() []dockerContainer {
+		return filterContainers(inventory.containers, query.Get())
+	}, slices.Equal)
+	var input ui.Element
+	ui.Row().Style(s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
+		input = ui.TextInput(query).Placeholder(func() string {
+			return a.t("过滤容器名、镜像或端口…", "Filter by name, image, or port…")
+		}).Label(func() string { return a.t("过滤容器", "Filter containers") }).Style(s.Width(220), s.MaxWidth(s.Fill), s.Height(36))
+		ui.Box().Style(s.Grow(1))
+		ui.Text(func() string {
+			return fmt.Sprintf(a.t("容器 · %d 项", "Containers · %d items"), len(filtered.Get()))
+		}).Style(muted, s.FontSize(13))
+	})
+	ui.Dynamic(func() {
+		matches := filtered.Get()
+		if len(matches) == 0 {
+			ui.Column().Style(panel, s.Align(s.Center), s.Padding(32, 16)).Children(func() {
+				ui.Text(func() string { return a.t("没有匹配项", "No matches") }).Style(section)
+				ui.PrimaryButton(func() string { return a.t("清除筛选", "Clear filter") }).OnClick(func() {
+					query.Set("")
+					input.Focus()
+				})
+			})
+			return
+		}
+		visible := *inventory
+		visible.containers = matches
+		a.containerInventoryRows(&visible, false, host, false)
+	})
+}
+
+func (a *App) watchContainerInventory(selected func() localstate.Host) *ui.Signal[*containerInventory] {
+	result := ui.NewSignal[*containerInventory](nil)
+	ui.Effect(func() {
+		host, store := selected(), a.store
+		a.containerUpdate.Get()
+		if host.ID == 0 || store == nil {
+			return
+		}
+		result.Set(nil)
+		ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+		ui.OnCleanup(cancel)
+		go func() {
+			inventory := readContainerInventory(ctx, store, host)
+			mygo.RunOnMain(func() {
+				if ctx.Err() == context.Canceled {
+					return
+				}
+				if ctx.Err() == context.DeadlineExceeded && (inventory.err != "" || inventory.status != "") {
+					inventory = containerInventory{err: "timeout"}
+				}
+				result.Set(&inventory)
+			})
+		}()
+	})
+	return result
+}
+
+func (a *App) renderContainerInventory(inventory *containerInventory, content func()) {
+	switch {
+	case inventory == nil:
+		a.notice("正在读取所选主机", "Reading selected host")
+	case inventory.status != "":
+		ui.Text(func() string { return a.hostStatusLabel(inventory.status) }).Style(s.TextColor(s.Palette.Danger))
+	case inventory.err == "inventory":
+		a.notice("无法读取 Docker 列表。请检查所选主机的 Docker 服务和权限后刷新。", "Could not read Docker inventory. Check Docker and its permissions on the selected host, then refresh.")
+	case inventory.err == "timeout":
+		a.notice("读取超时，请刷新重试。", "The request timed out. Refresh to retry.")
+	case inventory.err == "fingerprint":
+		a.notice("请在主机详情测试连接并核对 SSH 指纹。", "Test the connection and verify the SSH fingerprint in host details.")
+	case inventory.err != "":
+		ui.Text(func() string { return a.hostErrorLabel(inventory.err) }).Style(s.TextColor(s.Palette.Danger))
+	default:
+		content()
+	}
+}
+
+func (a *App) containerInventoryRows(inventory *containerInventory, images bool, host localstate.Host, summary bool) {
+	labels := []string{a.t("名称", "Name"), a.t("状态", "Status"), a.t("镜像", "Image"), a.t("端口", "Ports"), "CPU", a.t("内存", "Memory")}
+	list := inventory.containers
+	if summary {
+		labels = slices.Delete(labels, 3, 4)
+		labels[1], labels[2] = labels[2], labels[1]
+		list = slices.DeleteFunc(slices.Clone(list), func(container dockerContainer) bool { return container.State != "running" })
+	}
+	var rows [][]string
+	if images {
+		labels = []string{a.t("仓库名与标签", "Repository and tag"), a.t("大小", "Size"), a.t("创建时间", "Created")}
+		for _, image := range inventory.images {
+			rows = append(rows, []string{image.Repository + ":" + image.Tag, image.Size, image.CreatedAt})
+		}
+	} else {
+		for _, container := range list {
+			cpu, memory := "—", "—"
+			if sample, ok := inventory.usage[container.ID]; ok && sample.CPUPerc != "" && sample.MemUsage != "" {
+				cpu, memory = sample.CPUPerc, sample.MemUsage
+			}
+			row := []string{container.Names, container.Status, container.Image, container.Ports, cpu, memory}
+			if summary {
+				row[1] = a.t("运行中", "Running")
+				row[1], row[2] = row[2], row[1]
+				row = slices.Delete(row, 3, 4)
+			}
+			rows = append(rows, row)
+		}
+	}
+	if len(rows) == 0 {
+		if summary {
+			a.notice("没有运行的容器", "No running containers")
+		} else {
+			a.notice("当前没有容器或镜像", "No containers or images to show")
+		}
+		return
+	}
+	wide := a.wide.Get() && (!summary || !a.monitorWide.Get())
+	nameLink := func(name string) {
+		ui.Button(name).Style(s.AlignSelf(s.Start)).OnClick(func() { a.openHostContainers(host, false) })
+	}
+	ui.Column().Style(panel, s.Gap(0)).Children(func() {
+		if wide {
+			ui.Row().Style(s.Gap(12), s.Padding(8, 0)).Children(func() {
+				for _, label := range labels {
+					ui.Text(label).Style(muted, s.Grow(1), s.Basis(0), s.MinWidth(0))
+				}
+				ui.Text(func() string { return a.t("操作", "Actions") }).Style(muted, s.Width(156))
+			})
+		}
+		for i, row := range rows {
+			style := s.Of(s.Padding(8, 0), s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border))
+			openLogs := func() { a.containerLog.Set(&containerLogTarget{host, list[i]}) }
+			status := func() {
+				tone := "muted"
+				switch list[i].State {
+				case "running":
+					tone = "success"
+				case "exited", "dead":
+					tone = "danger"
+				case "paused", "restarting":
+					tone = "warning"
+				}
+				a.historyResultBadge(row[1], tone)
+			}
+			actions := func() {
+				if images {
+					a.imageRowActions(host, inventory.images[i], inventory)
+					return
+				}
+				container := list[i]
+				target := containerLogTarget{host, container}
+				ui.Row().Style(s.Width(156), s.Gap(6), s.Wrap(true)).Children(func() {
+					ui.Button(func() string { return a.t("日志", "Logs") }).
+						Label(func() string { return a.t("日志", "Logs") + " · " + container.Names }).
+						OnClick(openLogs)
+					ui.Button(func() string { return a.t("更多操作", "More") }).
+						Label(func() string { return a.t("更多操作", "More actions") + " · " + container.Names }).
+						Disabled(a.containerBusy).PopoverMenuButton(func(menu *ui.Menu) {
+						for _, action := range []containerAction{containerStart, containerStop, containerRestart} {
+							menu.Item(a.containerActionLabel(action)).
+								Disabled(action == containerStart && container.State == "running" || action == containerStop && container.State != "running").
+								OnClick(func() { a.requestContainerAction(target, action) })
+						}
+						deleteLabel := a.containerActionLabel(containerDelete)
+						deletable := canDeleteContainer(container.State)
+						if !deletable {
+							deleteLabel = a.t("删除（请先停止容器）", "Delete (stop the container first)")
+						}
+						menu.Item(deleteLabel).Danger().Disabled(!deletable).
+							OnClick(func() { a.requestContainerAction(target, containerDelete) })
+					})
+				})
+			}
+			if wide {
+				ui.Row().Style(style, s.Gap(12)).Children(func() {
+					for index, value := range row {
+						ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
+							if summary && index == 0 {
+								nameLink(value)
+							} else if !images && index == 0 {
+								ghost(func() string { return value }).Style(s.AlignSelf(s.Start), s.Height(s.Auto), s.Padding(4, 0)).OnClick(openLogs)
+							} else if !images && !summary && index == 1 {
+								status()
+							} else {
+								ui.Text(value)
+							}
+						})
+					}
+					actions()
+				})
+			} else {
+				ui.Column().Style(style, s.Gap(4)).Children(func() {
+					if summary {
+						nameLink(row[0])
+					} else if images {
+						ui.Text(row[0]).Style(section)
+					} else {
+						ui.Row().Style(s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
+							ghost(func() string { return row[0] }).Style(s.Height(s.Auto), s.Padding(4, 0), s.Grow(1), s.Justify(s.Start)).OnClick(openLogs)
+							status()
+						})
+						ui.Text(row[2]).Style(s.Font("monospace"))
+					}
+					if !summary && !images {
+						expanded := ui.NewSignal(false)
+						ui.Row().Style(s.Gap(4), s.Wrap(true), s.Justify(s.SpaceBetween), s.Align(s.Center),
+							s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border), s.Padding(6, 0, 0)).Children(func() {
+							actions()
+							ghost(func() string { return a.t("更多容器信息", "More container details") }).
+								OnClick(func() { expanded.Set(!expanded.Get()) })
+						})
+						ui.Show(expanded, func() {
+							for index := 3; index < len(row); index++ {
+								ui.Text(labels[index] + " · " + row[index]).Style(muted)
+							}
+						})
+						return
+					}
+					actions()
+					for index, value := range row[1:] {
+						if value != "" {
+							ui.Text(labels[index+1] + " · " + value).Style(muted)
+						}
+					}
+				})
+			}
+		}
+	})
+}

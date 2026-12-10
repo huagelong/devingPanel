@@ -1,0 +1,144 @@
+package localstate
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strconv"
+	"time"
+
+	"github.com/egoist/mygo/plugins/sqlite"
+)
+
+const DefaultHostCollectionSeconds = 60
+
+func (s *Store) HostCollectionSeconds(ctx context.Context) (int, error) {
+	rows, err := s.db.Query(ctx, "SELECT value FROM settings WHERE key='host-collection-seconds'")
+	if err != nil || len(rows.Values) == 0 {
+		return DefaultHostCollectionSeconds, err
+	}
+	seconds, err := strconv.Atoi(rows.Values[0][0].(string))
+	if err != nil || seconds < 10 || seconds > 3600 {
+		return DefaultHostCollectionSeconds, errors.New("invalid host collection interval")
+	}
+	return seconds, nil
+}
+
+func (s *Store) SetHostCollectionSeconds(ctx context.Context, seconds int) error {
+	if seconds < 10 || seconds > 3600 {
+		return errors.New("invalid host collection interval")
+	}
+	_, err := s.db.Execute(ctx, `INSERT INTO settings (key,value) VALUES ('host-collection-seconds',?)
+		ON CONFLICT(key) DO UPDATE SET value=excluded.value`, strconv.Itoa(seconds))
+	return err
+}
+
+type HostResourceSample struct {
+	RunningContainers                             *int `json:",omitempty"`
+	CollectedAt                                   time.Time
+	CPUPercent, MemoryPercent, RootDiskPercent    float64
+	MemoryUsedKiB, MemoryTotalKiB                 float64
+	ReceiveBytesPerSecond, TransmitBytesPerSecond float64
+}
+
+type HostCPUPoint struct {
+	CollectedAt time.Time
+	Run         string
+	Sequence    int64
+	Percent     float64
+}
+
+func (s *Store) SaveHostResourceSample(ctx context.Context, hostID int64, source, run string, sequence int64, sample HostResourceSample) error {
+	data, err := json.Marshal(sample)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Transaction(ctx, []sqlite.Statement{
+		{SQL: `INSERT INTO host_resource_samples(host_id,source,sample)
+			SELECT id,?,? FROM hosts WHERE id=?
+			ON CONFLICT(host_id) DO UPDATE SET source=excluded.source,sample=CASE WHEN source=excluded.source AND json_extract(excluded.sample,'$.RunningContainers') IS NULL
+            AND json_extract(sample,'$.RunningContainers') IS NOT NULL THEN json_set(excluded.sample,'$.RunningContainers',json_extract(sample,'$.RunningContainers'))
+            ELSE excluded.sample END`, Args: []any{source, string(data), hostID}},
+		{SQL: `INSERT OR REPLACE INTO host_resource_history(host_id,source,collected_ms,run,sequence,cpu)
+			SELECT id,?,?,?,?,? FROM hosts WHERE id=?`, Args: []any{source, sample.CollectedAt.UnixMilli(), run, sequence, sample.CPUPercent, hostID}},
+		{SQL: "DELETE FROM host_resource_history WHERE host_id=? AND collected_ms<?",
+			Args: []any{hostID, sample.CollectedAt.Add(-24 * time.Hour).UnixMilli()}},
+	})
+	return err
+}
+
+func (s *Store) HostCPUHistory(ctx context.Context, hostID int64, source string, from, until time.Time) ([]HostCPUPoint, error) {
+	rows, err := s.db.Query(ctx, `SELECT collected_ms,run,sequence,CAST(cpu AS REAL) FROM host_resource_history
+		WHERE host_id=? AND source=? AND collected_ms BETWEEN ? AND ? ORDER BY collected_ms`,
+		hostID, source, from.UnixMilli(), until.UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	points := make([]HostCPUPoint, 0, len(rows.Values))
+	for _, row := range rows.Values {
+		points = append(points, HostCPUPoint{
+			CollectedAt: time.UnixMilli(row[0].(int64)), Run: row[1].(string),
+			Sequence: row[2].(int64), Percent: row[3].(float64),
+		})
+	}
+	return points, nil
+}
+
+func (s *Store) HostResourceSample(ctx context.Context, hostID int64, source string) (HostResourceSample, bool, error) {
+	var sample HostResourceSample
+	rows, err := s.db.Query(ctx, "SELECT sample FROM host_resource_samples WHERE host_id=? AND source=?", hostID, source)
+	if err != nil || len(rows.Values) == 0 {
+		return sample, false, err
+	}
+	err = json.Unmarshal([]byte(rows.Values[0][0].(string)), &sample)
+	return sample, err == nil, err
+}
+
+type HostSnapshot struct {
+	HostResourceSample
+	Status      string
+	ConnectedAt time.Time
+}
+
+func (s *Store) SaveHostCheck(ctx context.Context, id int64, source, status string, at time.Time, connected bool) error {
+	last := int64(0)
+	if connected {
+		last = at.UnixMilli()
+	}
+	_, err := s.db.Execute(ctx, `INSERT INTO host_checks(host_id,source,status,checked_ms,connected_ms)
+        SELECT id,?,?,?,? FROM hosts WHERE id=?
+        ON CONFLICT(host_id) DO UPDATE SET
+        status=CASE WHEN source!=excluded.source OR excluded.checked_ms>=checked_ms THEN excluded.status ELSE status END,
+        checked_ms=CASE WHEN source!=excluded.source THEN excluded.checked_ms ELSE max(checked_ms,excluded.checked_ms) END,
+        connected_ms=CASE WHEN source!=excluded.source THEN excluded.connected_ms ELSE max(connected_ms,excluded.connected_ms) END,
+        source=excluded.source`, source, status, at.UnixMilli(), last, id)
+	return err
+}
+
+func (s *Store) HostSnapshot(ctx context.Context, id int64, source string) (HostSnapshot, error) {
+	var snapshot HostSnapshot
+	rows, err := s.db.Query(ctx, `SELECT r.sample,c.status,c.checked_ms,c.connected_ms FROM hosts h
+        LEFT JOIN host_resource_samples r ON r.host_id=h.id AND r.source=?
+        LEFT JOIN host_checks c ON c.host_id=h.id AND c.source=?
+        WHERE h.id=?`, source, source, id)
+	if err != nil || len(rows.Values) == 0 {
+		return snapshot, err
+	}
+	row := rows.Values[0]
+	if data, ok := row[0].(string); ok {
+		if err := json.Unmarshal([]byte(data), &snapshot.HostResourceSample); err != nil {
+			return snapshot, err
+		}
+		snapshot.ConnectedAt = snapshot.CollectedAt
+		snapshot.Status = "online"
+	}
+	if status, ok := row[1].(string); ok {
+		if row[2].(int64) >= snapshot.CollectedAt.UnixMilli() {
+			snapshot.Status = status
+		}
+		if ms := row[3].(int64); ms > 0 && ms > snapshot.ConnectedAt.UnixMilli() {
+			snapshot.ConnectedAt = time.UnixMilli(ms)
+		}
+	}
+	return snapshot, nil
+}

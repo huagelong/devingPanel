@@ -1,0 +1,241 @@
+package desktop
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/huagelong/devingPanel/internal/hostcheck"
+	"github.com/huagelong/devingPanel/internal/localstate"
+	"golang.org/x/crypto/ssh"
+	"maps"
+	"slices"
+)
+
+// Both readings use the same SSH session and the remote monotonic uptime.
+const hostResourceCommand = `set -e
+snapshot() {
+  awk 'NR == 1 { print $1 }' /proc/uptime
+  awk '$1 == "cpu" {
+    printf "%.0f %.0f\n", $2+$3+$4+$5+$6+$7+$8+$9, $5+$6
+    exit
+  }' /proc/stat
+  awk -F: 'NR > 2 {
+    name=$1; gsub(/[[:space:]]/, "", name)
+    if (name != "lo") {
+      fields=$2; sub(/^[[:space:]]+/, "", fields)
+      split(fields, n, /[[:space:]]+/); rx+=n[1]; tx+=n[9]
+    }
+  } END { printf "%.0f %.0f\n", rx, tx }' /proc/net/dev
+}
+snapshot
+sleep 1
+snapshot
+awk '/^MemTotal:/ {total=$2} /^MemAvailable:/ {available=$2} END {
+  if (!total || available == "") exit 1
+  print total, available
+}' /proc/meminfo
+LC_ALL=C df -Pk / | awk 'NR == 2 {sub(/%$/, "", $5); print $5}'
+`
+
+func collectHostResources(ctx context.Context, store *localstate.Store, seconds int, updates <-chan int, scanComplete func()) {
+	ticker := time.NewTicker(time.Duration(seconds) * time.Second)
+	defer ticker.Stop()
+	run := rand.Text()
+	for sequence := int64(0); ctx.Err() == nil; sequence++ {
+		readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		hosts, err := store.Hosts(readCtx)
+		cancel()
+		if err == nil {
+			var workers sync.WaitGroup
+			slots := make(chan struct{}, 4)
+			for _, host := range hosts {
+				if host.Fingerprint == "" || ctx.Err() != nil {
+					continue
+				}
+				slots <- struct{}{}
+				workers.Go(func() {
+					defer func() { <-slots }()
+					request, cancel := context.WithTimeout(ctx, 10*time.Second)
+					defer cancel()
+					sample, err := readHostResources(request, ctx, store, host)
+					if err == nil {
+						_ = store.SaveHostResourceSample(request, host.ID, hostResourceSource(host), run, sequence, sample)
+					}
+				})
+			}
+			workers.Wait()
+		}
+		if scanComplete != nil && ctx.Err() == nil {
+			scanComplete()
+		}
+	wait:
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case seconds := <-updates:
+				ticker.Reset(time.Duration(seconds) * time.Second)
+				run = rand.Text()
+			case <-ticker.C:
+				break wait
+			}
+		}
+	}
+}
+
+func hostResourceSource(host localstate.Host) string {
+	data, _ := json.Marshal(host)
+	return fmt.Sprintf("%x", sha256.Sum256(data))
+}
+
+func readHostResources(ctx, scanCtx context.Context, store *localstate.Store, host localstate.Host) (localstate.HostResourceSample, error) {
+	auth, err := hostAuth(host, "", hostKey{})
+	if err != nil {
+		return localstate.HostResourceSample{}, err
+	}
+	client, disconnect, status, err := connectSSHHost(ctx, store, host, host.Fingerprint, auth)
+	if err != nil || client == nil {
+		saveObservation(scanCtx, store, host, status, time.Now())
+		return localstate.HostResourceSample{}, errors.New("host resource connection unavailable")
+	}
+	defer disconnect()
+	sample, err := sampleSSHResources(client)
+	if err != nil {
+		saveObservation(scanCtx, store, host, hostcheck.Ready, time.Now())
+	}
+	return sample, err
+}
+
+func sampleSSHResources(client *ssh.Client) (localstate.HostResourceSample, error) {
+	output, err := remoteCommand(client, "sh", "-c", hostResourceCommand)
+	if err != nil {
+		return localstate.HostResourceSample{}, err
+	}
+	sample, err := parseHostResources(string(output))
+	if err == nil {
+		if data, e := remoteCommand(client, "docker", "info", "--format", "{{.ContainersRunning}}"); e == nil {
+			if count, e := strconv.Atoi(strings.TrimSpace(string(data))); e == nil && count >= 0 {
+				sample.RunningContainers = &count
+			}
+		}
+	}
+	return sample, err
+}
+
+func parseHostResources(output string) (localstate.HostResourceSample, error) {
+	fields := strings.Fields(output)
+	if len(fields) != 13 {
+		return localstate.HostResourceSample{}, errors.New("invalid host resource output")
+	}
+	var values [13]float64
+	for i, field := range fields {
+		number, err := strconv.ParseFloat(field, 64)
+		if err != nil || math.IsNaN(number) || math.IsInf(number, 0) || number < 0 {
+			return localstate.HostResourceSample{}, errors.New("invalid host resource value")
+		}
+		values[i] = number
+	}
+	elapsed := values[5] - values[0]
+	totalCPU, idleCPU := values[6]-values[1], values[7]-values[2]
+	rx, tx := values[8]-values[3], values[9]-values[4]
+	if elapsed <= 0 || totalCPU <= 0 || idleCPU < 0 || idleCPU > totalCPU || rx < 0 || tx < 0 ||
+		values[10] == 0 || values[11] > values[10] {
+		return localstate.HostResourceSample{}, errors.New("inconsistent host resource counters")
+	}
+	return localstate.HostResourceSample{
+		CollectedAt: time.Now(), CPUPercent: 100 * (1 - idleCPU/totalCPU),
+		MemoryPercent: 100 * (1 - values[11]/values[10]), RootDiskPercent: values[12],
+		MemoryUsedKiB: values[10] - values[11], MemoryTotalKiB: values[10],
+		ReceiveBytesPerSecond: rx / elapsed, TransmitBytesPerSecond: tx / elapsed,
+	}, nil
+}
+
+// 列表刷新复用同一条已验证的 SSH 连接，完成后只更新对应主机。
+func (a *App) refreshHostRow(host localstate.Host) {
+	if a.store == nil || a.hosts.refreshing.Peek()[host.ID] {
+		return
+	}
+	busy := maps.Clone(a.hosts.refreshing.Peek())
+	busy[host.ID] = true
+	a.hosts.refreshing.Set(busy)
+	store := a.store
+	go func() {
+		ctx, cancel := context.WithTimeout(a.ctx, 20*time.Second)
+		defer cancel()
+		observation := hostObservation{host: host}
+		auth, err := hostAuth(host, "", hostKey{})
+		if err != nil {
+			observation.message = hostCredentialError(host.Auth)
+		} else {
+			client, disconnect, status, err := connectSSHHost(ctx, store, host, host.Fingerprint, auth)
+			observation.result.Status = status
+			if err != nil {
+				var fingerprint *hostcheck.FingerprintRequired
+				observation.fingerprint = errors.As(err, &fingerprint)
+				if !observation.fingerprint {
+					observation.message = "connection"
+				}
+			} else if client != nil {
+				defer disconnect()
+				observation.result = hostcheck.InspectDocker(client)
+				sample, err := sampleSSHResources(client)
+				if err == nil {
+					err = store.SaveHostResourceSample(ctx, host.ID, hostResourceSource(host), rand.Text(), 0, sample)
+				}
+				if err != nil {
+					observation.message = "sample-failed"
+				}
+			}
+		}
+		observation.checkedAt = time.Now()
+		saveObservation(a.ctx, store, host, observation.result.Status, observation.checkedAt)
+		mygo.RunOnMain(func() {
+			busy := maps.Clone(a.hosts.refreshing.Peek())
+			delete(busy, host.ID)
+			a.hosts.refreshing.Set(busy)
+			if !slices.Contains(a.hosts.entries.Peek(), host) {
+				return
+			}
+			checks := maps.Clone(a.hosts.checks.Peek())
+			checks[host.ID] = observation
+			a.hosts.checks.Set(checks)
+			a.resourceScanGeneration.Set(a.resourceScanGeneration.Peek() + 1)
+		})
+	}()
+}
+
+func saveObservation(ctx context.Context, store *localstate.Store, host localstate.Host, status hostcheck.Status, at time.Time) {
+	if status == "" {
+		status = hostcheck.SSHFailed
+	}
+	_ = store.SaveHostCheck(ctx, host.ID, hostResourceSource(host), string(status), at, hostSSHReady(status))
+}
+
+func snapshotOnline(sample localstate.HostSnapshot) bool {
+	return sample.Status == "online" || hostSSHReady(hostcheck.Status(sample.Status))
+}
+
+func (a *App) snapshotBadge(sample localstate.HostSnapshot) {
+	label, color := a.t("尚未检测", "Not checked"), s.Palette.Text
+	switch {
+	case sample.Status == string(hostcheck.DockerMissing):
+		label, color = a.t("Docker 未安装", "Docker not installed"), s.Palette.Warning
+	case snapshotOnline(sample):
+		label, color = a.t("在线", "Online"), s.Palette.Success
+	case sample.Status != "":
+		label, color = a.t("连接失败", "Connection failed"), s.Palette.Danger
+	}
+	ui.Text(label).Style(s.TextColor(color))
+}

@@ -4,13 +4,15 @@
 
 正式桌面客户端采用 Go 和 [MyGo](https://github.com/egoist/mygo) 的原生 UI 模式。界面、发布流程和本地数据都在客户端进程内；VPS 只需 SSH、Docker Engine 和 Docker Compose，不部署本产品的服务或 agent，也不在 VPS 构建镜像。`docs/webui` 是独立的 HTML 交互原型，不连接真实 SSH/Docker，也不使用 SQLite；它的 npm 依赖不属于桌面客户端。
 
-按 MyGo 当前文档，原生模板可用以下命令初始化；正式落地前需固定经过验证的 MyGo 版本，并完成目标平台的运行和打包验证：
+桌面骨架固定使用 MyGo `v1.0.0-beta.6` 和 Go 1.27.3 或更新版本。Windows 开发时从仓库根目录启动：
 
 ```sh
-go run github.com/egoist/mygo/cmd/mygo@latest init -template native devingPanel
+go tool mygo dev
 ```
 
-MyGo 原生 UI 仅使用 Go，不需要浏览器、WebView、Bun 或前端框架。项目尚无 Go 源码和 `go.mod`；下表是按现有功能文档拟定的直接依赖，版本以初始化后的兼容性验证结果为准。
+Windows 可用 `go tool mygo build -platform windows/amd64 -skip-installer` 生成图形版。运行 `build/windows-amd64/devingPanel.exe` 时保留旁边的 SQLite 运行库。直接双击普通 `go build` 生成的 Windows 调试程序会同时打开控制台。图形版执行 Docker 检测时在后台启动命令。
+
+MyGo 原生 UI 使用 Go。客户端申请单实例锁后打开窗口和数据库。重复启动会恢复并聚焦已有窗口，第二个进程随即退出。关闭客户端后可以重新启动。下表包含后续按功能接入的依赖。
 
 ## 依赖与功能
 
@@ -28,7 +30,7 @@ MyGo 原生 UI 仅使用 Go，不需要浏览器、WebView、Bun 或前端框架
 
 Go 标准库负责本地进程调用、JSON、文件操作、日志、并发及 AES-GCM 加密；备份和锁屏的 PBKDF2 可复用 `golang.org/x/crypto/pbkdf2`。本地 Docker/Buildx/Compose 通过 `os/exec` 调用已安装的 CLI，远端 Docker/Compose 通过 SSH 调用；这些 CLI 是运行环境前提，不是 Go 依赖。镜像构建、导出、上传、加载及回滚不需要额外引入 Docker SDK 或 VPS agent。
 
-`{timestamp}` 是默认 Tag 规则，不要求 Git。选择 `{git-sha}` 时，先在项目目录查找所属仓库并读取当前 `HEAD` 提交；普通仓库和 Git worktree 都需验证。非 Git 目录或尚无提交时明确报错，引导改用 `{timestamp}`，不得静默替换规则。提交哈希不包含未提交的工作区改动，发布前应提示这一含义。WebUI 原型仍使用示例值，不执行真实 Git 读取。
+`{timestamp}` 是默认 Tag 规则。选择 `{git-sha}` 时，桌面端在项目目录及其父目录查找所属仓库，读取当前 `HEAD` 的完整提交哈希，支持普通仓库和 Git worktree。非 Git 目录或尚无提交时提示提交项目或改用 `{timestamp}`。确认页提示未提交改动不会改变哈希。开始发布前再次读取 `HEAD`，提交变化时要求重新预检。WebUI 原型展示示例值。
 
 MyGo `Secrets` 用于 SSH、代理、Registry、S3 凭据和敏感环境变量。它的单项上限为 2560 字节；超过上限的敏感材料不能截断或明文落盘，应加密保存为本地文件，只把随机生成的加密密钥存入 `Secrets`，SQLite 仅记录不含秘密的引用。系统凭据存储不可用时阻止保存敏感数据，不回退到明文。首次 SSH 连接须显示 SHA256 主机指纹供独立核对；指纹变化时阻断连接，不能自动信任。
 
@@ -45,5 +47,7 @@ MyGo `Secrets` 用于 SSH、代理、Registry、S3 凭据和敏感环境变量�
 桌面客户端展示的持久化数据统一从本地 SQLite 加载。页面打开时读取，后台采集先写入 SQLite，此后每 1 分钟重新读取并刷新显示；页面不直接轮询 SSH、Docker 等外部数据源。由当前客户端发起的保存、发布和容器操作，在状态写入 SQLite 后应立即刷新相关视图和进度，不能让用户等待下一次分钟刷新。分钟刷新也不能覆盖未提交的表单输入。
 
 主机数据的后台采集写入周期由“设置 → 本地环境”配置，默认 60 秒，可选 10 / 30 / 60 / 300 秒或自定义 10–3600 秒整数，仅在客户端运行期间执行。采集写入周期与上面的 SQLite 重读周期分别控制；调整采集周期不延迟用户主动操作后的即时刷新。`docs/webui` 只演示该设置，不执行采集或 SQLite 写入。
+
+主机资源采集复用已信任的 SSH 连接。CPU 使用率取两次 `/proc/stat` 的差值，内存根据 `MemAvailable` 计算，磁盘读取根文件系统，网络速率汇总除回环设备外的接口，并按远端实际采样时差计算。SQLite 按主机保存最近一次有效读数和采集时间，读取时匹配当时的主机配置。采集失败时保留最近一次有效样本。
 
 MyGo SQLite 和 terminal 插件包含随应用打包的原生模块；跨 Windows、macOS、Linux 目标的模块获取、签名、离线启动，以及 SQLite 的事务和迁移需要在选型验证时实际检查。`docs/webui` 不遵守本节的数据源规则。

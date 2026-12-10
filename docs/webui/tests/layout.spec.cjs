@@ -2,6 +2,61 @@ const { advanceRelease } = require("./release-wizard.cjs");
 const { test, expect } = require("@playwright/test");
 const { installProjectDirectory, connectProjectDirectory } = require("./project-directory.cjs");
 
+test("tag pattern explains when each rule applies", async ({ page }) => {
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/#/projects/1/build");
+    const field = page.getByRole("textbox", { name: "Tag 规则" });
+    await expect(field).toHaveAccessibleDescription(/默认规则.*可复用同名本机镜像.*重新构建同一提交/);
+    const help = page.locator("#manifest-tag-help");
+    await expect(help).toBeVisible();
+    expect(await help.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  }
+});
+
+test("release confirmation aligns version facts and host rows at both widths", async ({ page }) => {
+  for (const width of [1200, 390]) {
+    await page.setViewportSize({ width, height: 1080 });
+    await page.goto("/#/deploy");
+    await page.reload();
+    await page.getByRole("button", { name: "下一步", exact: true }).click();
+    const version = await page.locator(".release-review-summary").boundingBox();
+    const targets = await page.locator(".release-plan").boundingBox();
+    if (width === 1200) {
+      expect(version.y).toBe(targets.y);
+      expect(targets.x).toBeGreaterThan(version.x);
+    } else {
+      expect(version.x).toBe(targets.x);
+      expect(targets.y).toBeGreaterThan(version.y);
+    }
+    await expect(page.locator(".release-plan .target-name")).toHaveText(["1. web-1", "2. web-2", "3. web-3"]);
+    await expect(page.getByRole("button", { name: "开始发布", exact: true })).toBeDisabled();
+    expect(await page.locator(".release-review").evaluate((review) => review.scrollWidth <= review.clientWidth)).toBe(true);
+    if (process.env.PANEL_LAYOUT_CAPTURE) {
+      await page.screenshot({ path: `${process.env.PANEL_LAYOUT_CAPTURE}/release-confirm-web-${width}.png` });
+    }
+  }
+});
+
+test("release result uses one summary, one ordered host table and one build log at both widths", async ({ page }) => {
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/#/deploy");
+    await page.reload();
+    await advanceRelease(page);
+    await page.getByRole("button", { name: "开始发布" }).click();
+    const result = page.locator(".release-targets");
+    await expect(result.locator(".release-run-summary")).toHaveCount(1);
+    await expect(result.locator("tbody tr strong")).toHaveText(["web-1", "web-2"]);
+    await expect(result.locator(".release-log")).toHaveCount(1);
+    await expect(result.locator(".release-log")).not.toHaveAttribute("open", "");
+    expect(await result.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+    if (process.env.PANEL_LAYOUT_CAPTURE) {
+      await page.screenshot({ path: `${process.env.PANEL_LAYOUT_CAPTURE}/release-result-web-${width}.png` });
+    }
+  }
+});
+
 test("dashboard attention uses each project's latest release and limits visible reminders", async ({ page }) => {
   await page.goto("/#/dashboard");
   await expect(page.locator(".attention-list")).toContainText("web-3");

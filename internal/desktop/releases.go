@@ -1,0 +1,654 @@
+package desktop
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"github.com/huagelong/devingPanel/internal/localstate"
+	"github.com/huagelong/devingPanel/internal/projectconfig"
+)
+
+const (
+	releaseProjectStep = iota + 1
+	releaseConfirmStep
+	releaseResultStep
+)
+
+type releasePageState struct {
+	step             *ui.Signal[int]
+	project          *ui.Signal[projectSummary]
+	targets          *ui.Signal[[]localstate.Host]
+	host             *ui.Signal[localstate.Host]
+	batchHosts       *ui.Signal[[]localstate.Host]
+	adjustingTargets *ui.Signal[bool]
+	parallelism      *ui.Signal[string]
+	review           *ui.Signal[*releaseReview]
+	message          *ui.Signal[string]
+	busy             *ui.Signal[bool]
+	history          *ui.Signal[bool]
+	historyDetails   *ui.Signal[int64]
+	openReleaseLog   *ui.Signal[int64]
+	uploadProgress   *ui.Signal[map[int64]int]
+	tasks            *ui.Signal[[]localstate.ReleaseTask]
+	active           *ui.Signal[*localstate.ReleaseTask]
+	verifying        *ui.Signal[int64]
+	verifiedTask     *ui.Signal[int64]
+	verifyFeedback   *ui.Signal[string]
+	rollbackMessage  *ui.Signal[string]
+	stoppingBatch    *ui.Signal[bool]
+	batchWaiting     *ui.Signal[string]
+	batchVerifying   *ui.Signal[string]
+	batchRetry       *ui.Signal[chan localstate.ReleaseTask]
+	batchRetrying    *ui.Signal[bool]
+	batchClock       *ui.Signal[int64]
+}
+
+type releaseReview struct {
+	projectName  string
+	tag          string
+	commit       string
+	host         localstate.Host
+	check        releaseCheck
+	source       []byte
+	batch        []batchTarget
+	parallelism  int
+	mixed        bool
+	boundIDs     []int64
+	omittedHosts []string
+	registry     localstate.RegistrySettings
+}
+
+func newReleasePageState() releasePageState {
+	return releasePageState{
+		step:             ui.NewSignal(releaseProjectStep),
+		project:          ui.NewSignal(projectSummary{}),
+		targets:          ui.NewSignalFunc([]localstate.Host{}, slices.Equal),
+		host:             ui.NewSignal(localstate.Host{}),
+		batchHosts:       ui.NewSignalFunc([]localstate.Host{}, slices.Equal),
+		adjustingTargets: ui.NewSignal(false),
+		parallelism:      ui.NewSignal("1"),
+		review:           ui.NewSignal[*releaseReview](nil),
+		message:          ui.NewSignal(""),
+		busy:             ui.NewSignal(false),
+		history:          ui.NewSignal(false),
+		historyDetails:   ui.NewSignal(int64(0)),
+		openReleaseLog:   ui.NewSignal(int64(0)),
+		uploadProgress:   ui.NewSignalFunc(map[int64]int{}, nil),
+		tasks:            ui.NewSignalFunc([]localstate.ReleaseTask{}, nil),
+		active:           ui.NewSignal[*localstate.ReleaseTask](nil),
+		verifying:        ui.NewSignal(int64(0)),
+		verifiedTask:     ui.NewSignal(int64(0)),
+		verifyFeedback:   ui.NewSignal(""),
+		rollbackMessage:  ui.NewSignal(""),
+		stoppingBatch:    ui.NewSignal(false),
+		batchWaiting:     ui.NewSignal(""),
+		batchVerifying:   ui.NewSignal(""),
+		batchRetry:       ui.NewSignal[chan localstate.ReleaseTask](nil),
+		batchRetrying:    ui.NewSignal(false),
+		batchClock:       ui.NewSignal(int64(0)),
+	}
+}
+
+func (a *App) releasePage() {
+	ui.Row().Style(s.Gap(16), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border)).Children(func() {
+		for i, label := range [][2]string{{"执行", "Execution"}, {"历史", "History"}} {
+			history := i == 1
+			text := func() string { return a.t(label[0], label[1]) }
+			underlineTab(text, func() bool { return a.release.history.Get() == history }, func() {
+				if history {
+					a.release.historyDetails.Set(0)
+				}
+				a.release.history.Set(history)
+			})
+		}
+	})
+	ui.Show(a.release.history, a.releaseHistory, a.releaseExecution)
+}
+
+func (a *App) releaseExecution() {
+	ui.Column().Style(s.Width(s.Fill), s.MaxWidth(872), s.Gap(20)).Children(func() {
+		ui.Show(func() bool {
+			return a.release.step.Get() != releaseProjectStep || len(a.projects.entries.Get()) > 0
+		}, a.releaseSteps)
+		ui.DynamicOn(a.release.step.Get, func(step int) {
+			switch step {
+			case releaseProjectStep:
+				a.releaseProjects()
+			case releaseConfirmStep:
+				a.releaseWorkspace("确认发布", "Review release", a.releaseConfirmation)
+			case releaseResultStep:
+				a.releaseResult()
+			}
+		})
+		ui.Show(func() bool { return a.release.busy.Get() && a.release.step.Get() < releaseResultStep }, func() {
+			ui.Text(func() string { return a.t("正在检查项目与主机", "Checking project and host") }).Style(muted)
+		})
+		ui.Show(func() bool { return a.release.message.Get() != "" }, func() {
+			ui.Text(func() string { return a.releaseError(a.release.message.Get()) }).Style(s.TextColor(s.Palette.Danger))
+		})
+	})
+}
+
+func (a *App) releaseSteps() {
+	ui.DynamicOn(a.compact.Get, func(compact bool) {
+		ui.Row().Style(s.Gap(12), s.Padding(8, 0), s.Align(s.Center)).Children(func() {
+			for i, label := range [][2]string{{"选择项目", "Select project"}, {"确认发布", "Review"}, {"执行结果", "Result"}} {
+				current := func() bool { return a.release.step.Get() == i+1 }
+				color := func() s.Color {
+					if current() {
+						return s.Palette.Text
+					}
+					return s.Palette.TextMuted
+				}
+				layout := s.Of(s.Align(s.Center), s.Gap(8))
+				if compact {
+					layout = s.Of(layout, s.Direction(s.Vertical), s.Grow(1), s.Basis(0), s.MinWidth(0))
+				}
+				ui.Row().Style(layout).Children(func() {
+					ui.Row().Style(s.Width(26), s.Height(26), s.Radius(13), s.Align(s.Center), s.Justify(s.Center),
+						s.Background(func() s.Color {
+							if current() {
+								return s.Palette.Text
+							}
+							return s.Palette.Surface
+						})).Children(func() {
+						ui.Text(strconv.Itoa(i+1)).Style(s.FontSize(12), s.TextColor(func() s.Color {
+							if current() {
+								return s.Palette.Background
+							}
+							return s.Palette.TextMuted
+						}))
+					})
+					ui.Text(func() string { return a.t(label[0], label[1]) }).Style(s.TextColor(color))
+				})
+				if !compact && i+1 < releaseResultStep {
+					ui.Row().Style(s.Height(1), s.Grow(1), s.Background(s.Palette.Border))
+				}
+			}
+		})
+	})
+}
+
+func (a *App) releaseWorkspace(zh, en string, content func()) {
+	ui.Column().Style(panel, s.Gap(16), s.Dynamic(func() s.Attr {
+		if a.compact.Get() {
+			return s.Padding(16)
+		}
+		return s.Padding(24)
+	})).Children(func() {
+		ui.Text(func() string { return a.t(zh, en) }).Style(section, s.FontSize(20))
+		content()
+	})
+}
+
+var releaseActionBar = s.Of(s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border), s.Padding(16, 0, 0, 0), s.MarginTop(8), s.Justify(s.End), s.Wrap(true), s.Gap(8))
+
+func (a *App) releaseProjects() {
+	ui.Dynamic(func() {
+		entries := a.projects.entries.Get()
+		if len(entries) == 0 {
+			a.releaseWorkspace("还没有可发布的项目", "No projects to release yet", func() {
+				ui.Button(func() string { return a.t("查看项目", "View projects") }).
+					Style(s.AlignSelf(s.Start)).OnClick(func() { a.navigate(projects) })
+			})
+			return
+		}
+		options := make([]string, len(entries))
+		names := make(map[string]int, len(entries))
+		initial := 0
+		for index, entry := range entries {
+			name := entry.name
+			if name == "" {
+				name = filepath.Base(entry.Directory)
+			}
+			options[index] = name
+			names[name]++
+			if entry.ID == a.release.project.Peek().ID {
+				initial = index
+			}
+		}
+		for index, entry := range entries {
+			if names[options[index]] > 1 {
+				options[index] += " · " + entry.Directory
+			}
+		}
+		selected := ui.NewSignal(options[initial])
+		project := func() projectSummary { return entries[max(0, slices.Index(options, selected.Get()))] }
+		a.releaseWorkspace("项目与版本", "Project and version", func() {
+			columnWidth := s.Dynamic(func() s.Attr {
+				if a.compact.Get() {
+					return s.Width(s.Fill)
+				}
+				return s.Of(s.Grow(1), s.Basis(0))
+			})
+
+			ui.Row().Style(s.Gap(20), s.Align(s.Start), s.Dynamic(func() s.Attr {
+				if a.compact.Get() {
+					return s.Of(s.Direction(s.Vertical), s.Align(s.Stretch))
+				}
+				return s.Direction(s.Horizontal)
+			})).Children(func() {
+				ui.Column().Style(columnWidth, s.MinWidth(0), s.Gap(8)).Children(func() {
+					label := func() string { return a.t("项目", "Project") }
+					ui.Text(label)
+					ui.Select(selected, options).Label(label).Disabled(a.release.busy).Style(a.projectFieldStyle())
+				})
+				ui.Column().Style(columnWidth, s.MinWidth(0)).Children(func() {
+					ui.Column().Style(s.Gap(4), s.Padding(8, 12), s.Radius(6), s.Background(s.Palette.Surface)).Children(func() {
+						ui.Text(func() string { return a.t("发布标识", "Release tag") })
+						ui.DynamicOn(project, func(entry projectSummary) {
+							tag := "—"
+							if manifest, _, err := projectconfig.Load(entry.Directory); err == nil {
+								if generated, _, err := manifest.ReleaseTag(entry.Directory, time.Now()); err == nil {
+									tag = generated
+								}
+							}
+							ui.Text(tag).Style(section)
+						})
+						ui.Text(func() string {
+							return a.t("由项目版本标签模板生成", "Generated from the project tag template")
+						}).Style(muted, s.FontSize(12))
+					})
+				})
+			})
+			ui.Row().Style(releaseActionBar).Children(func() {
+				ui.PrimaryButton(func() string { return a.t("下一步", "Next") }).Disabled(a.release.busy).
+					Style(s.Width(104), s.Height(36)).OnClick(func() { a.selectReleaseProject(project()) })
+			})
+		})
+	})
+}
+
+func (a *App) selectReleaseProject(project projectSummary) {
+	if a.release.busy.Get() || a.store == nil {
+		return
+	}
+	if a.releaseProjectDirty(project.ID) {
+		a.release.message.Set("draft")
+		return
+	}
+	a.release.busy.Set(true)
+	a.release.message.Set("")
+	store := a.store
+	hosts := slices.Clone(a.hosts.entries.Get())
+	go func() {
+		ctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
+		defer cancel()
+		ids, err := store.ProjectTargets(ctx, project.ID)
+		targets := make([]localstate.Host, 0, len(ids))
+		for _, id := range ids {
+			index := slices.IndexFunc(hosts, func(host localstate.Host) bool { return host.ID == id })
+			if index >= 0 {
+				targets = append(targets, hosts[index])
+			}
+		}
+		mygo.RunOnMain(func() {
+			a.release.busy.Set(false)
+			if err != nil {
+				a.release.message.Set("database")
+				return
+			}
+			a.prepareReleaseTargets(project, targets)
+			a.reviewRelease()
+		})
+	}()
+}
+
+func (a *App) prepareReleaseTargets(project projectSummary, targets []localstate.Host) {
+	a.release.project.Set(project)
+	a.release.targets.Set(targets)
+	a.release.parallelism.Set("1")
+	a.release.adjustingTargets.Set(false)
+	a.setReleaseBatchTargets(targets)
+}
+
+func (a *App) releaseTargets() {
+	ui.Dynamic(func() {
+		targets := a.release.targets.Get()
+		for _, target := range targets {
+			checked := ui.NewSignal(false)
+			ui.Effect(func() { checked.Set(slices.Contains(a.release.batchHosts.Get(), target)) })
+			ui.Checkbox(checked, target.Name+" · "+target.NetworkAddress()).
+				Disabled(a.release.busy).OnChange(func() {
+				selection := a.release.batchHosts.Get()
+				ordered := make([]localstate.Host, 0, len(selection)+1)
+				for _, host := range targets {
+					if host.ID == target.ID {
+						if checked.Get() {
+							ordered = append(ordered, host)
+						}
+					} else if slices.Contains(selection, host) {
+						ordered = append(ordered, host)
+					}
+				}
+				a.setReleaseBatchTargets(ordered)
+			})
+		}
+		if len(targets) == 0 {
+			a.notice("请在项目的「目标主机」中保存绑定。", "Save a host under the project's Target hosts tab.")
+		}
+		ui.Text(func() string {
+			count := strconv.Itoa(len(a.release.batchHosts.Get()))
+			return a.t("已选 "+count+" 台", count+" selected")
+		}).Style(muted)
+		if len(targets) > 1 {
+			ui.Button(func() string { return a.t("按绑定顺序选择全部主机", "Select all hosts in binding order") }).
+				Disabled(a.release.busy).Style(s.AlignSelf(s.Start)).OnClick(func() {
+				a.setReleaseBatchTargets(slices.Clone(targets))
+			})
+			ui.Dynamic(func() {
+				selection := a.release.batchHosts.Get()
+				if len(selection) < 2 {
+					return
+				}
+				ui.Text(func() string { return a.t("并行度", "Parallelism") })
+				options := make([]string, len(selection))
+				for index := range options {
+					options[index] = strconv.Itoa(index + 1)
+				}
+				ui.Select(a.release.parallelism, options).Label(func() string { return a.t("并行度", "Parallelism") }).
+					Disabled(a.release.busy).Style(s.MaxWidth(120))
+			})
+		}
+		ui.Dynamic(func() {
+			selected := a.release.host.Get()
+			if selected.ID == 0 {
+				return
+			}
+			batch := a.release.batchHosts.Get()
+			ids := make([]int64, len(targets))
+			for i, target := range targets {
+				ids[i] = target.ID
+			}
+			a.releaseScopeNotice(max(1, len(batch)), omittedReleaseHosts(ids, targets, selected, batch))
+		})
+	})
+}
+
+func (a *App) setReleaseBatchTargets(selection []localstate.Host) {
+	first := localstate.Host{}
+	if len(selection) > 0 {
+		first = selection[0]
+	}
+	parallelism, _ := strconv.Atoi(a.release.parallelism.Get())
+	a.release.parallelism.Set(strconv.Itoa(max(1, min(parallelism, len(selection)))))
+	a.release.batchHosts.Set(selection)
+	a.release.host.Set(first)
+}
+
+func (a *App) releaseProjectDirty(projectID int64) bool {
+	editor := a.projects.editor.Get()
+	return a.projects.busy.Get() || (editor != nil && editor.record.ID == projectID && editor.dirty())
+}
+
+func (a *App) reviewRelease() {
+	if a.release.busy.Get() {
+		return
+	}
+	a.release.review.Set(nil)
+	a.release.step.Set(releaseConfirmStep)
+	project := a.release.project.Get()
+	if a.releaseProjectDirty(project.ID) {
+		a.release.message.Set("draft")
+		return
+	}
+	hostID := a.release.host.Get().ID
+	if hostID == 0 {
+		if len(a.release.targets.Get()) == 0 {
+			a.release.message.Set("no-bound-targets")
+		} else {
+			a.release.message.Set("no-selected-targets")
+		}
+		return
+	}
+	hosts := a.hosts.entries.Get()
+	index := slices.IndexFunc(hosts, func(host localstate.Host) bool { return host.ID == hostID })
+	if index < 0 {
+		a.release.message.Set("target")
+		return
+	}
+	host := hosts[index]
+	selectedBatch := slices.Clone(a.release.batchHosts.Get())
+	parallelism, _ := strconv.Atoi(a.release.parallelism.Get())
+	parallelism = max(1, min(parallelism, len(selectedBatch)))
+	a.release.busy.Set(true)
+	a.release.message.Set("")
+	store := a.store
+	go func() {
+		ctx, cancel := context.WithTimeout(a.ctx, 40*time.Second)
+		defer cancel()
+		if needsReview, err := store.ProjectNeedsReview(ctx, project.ID); err != nil || needsReview {
+			a.finishReleaseReview(nil, "backup-review")
+			return
+		}
+		targets, err := store.ProjectTargets(ctx, project.ID)
+		if err != nil || !slices.Contains(targets, host.ID) {
+			a.finishReleaseReview(nil, "target")
+			return
+		}
+		manifest, source, err := projectconfig.Load(project.Directory)
+		if err != nil {
+			a.finishReleaseReview(nil, "manifest")
+			return
+		}
+		tag, commit, err := manifest.ReleaseTag(project.Directory, time.Now())
+		if err != nil {
+			reason := "tag"
+			if errors.Is(err, projectconfig.ErrGitHead) {
+				reason = "git-head"
+			}
+			a.finishReleaseReview(nil, reason)
+			return
+		}
+		check := checkRelease(ctx, store, project.Project, manifest, host, tag, false)
+		registry, err := store.RegistrySettings(ctx)
+		if err != nil {
+			a.finishReleaseReview(nil, "registry-settings")
+			return
+		}
+		if registry.Enabled && !registryMatchesImages(registry, check.images) {
+			a.finishReleaseReview(nil, "registry-image")
+			return
+		}
+		if !registry.Enabled {
+			registry = localstate.RegistrySettings{}
+		}
+		review := &releaseReview{projectName: manifest.Name, tag: tag, commit: commit, host: host, check: check, source: source, parallelism: parallelism, registry: registry}
+		review.boundIDs = targets
+		review.omittedHosts = omittedReleaseHosts(targets, hosts, host, selectedBatch)
+		if len(selectedBatch) > 1 {
+			review.batch = append(review.batch, batchTarget{Host: host, Check: check})
+			for _, target := range selectedBatch[1:] {
+				if !slices.Contains(targets, target.ID) || !slices.Contains(hosts, target) {
+					a.finishReleaseReview(nil, "target")
+					return
+				}
+				targetCheck := checkRelease(ctx, store, project.Project, manifest, target, tag, false)
+				review.batch = append(review.batch, batchTarget{Host: target, Check: targetCheck})
+			}
+			review.mixed = slices.ContainsFunc(review.batch, func(target batchTarget) bool {
+				return target.Check.phase == "ready" && target.Check.platform != check.platform
+			})
+			if review.mixed {
+				for index, target := range review.batch {
+					if target.Check.phase == "ready" {
+						review.batch[index].Check = checkRelease(ctx, store, project.Project, manifest, target.Host, tag, true)
+					}
+				}
+			}
+			for index := range review.batch {
+				target := &review.batch[index]
+				target.Check.phase = checkReleaseTags(ctx, store, target.Host, &target.Check)
+			}
+			review.check = review.batch[0].Check
+		} else {
+			review.check.phase = checkReleaseTags(ctx, store, review.host, &review.check)
+		}
+		a.finishReleaseReview(review, "")
+	}()
+}
+
+func (a *App) finishReleaseReview(review *releaseReview, message string) {
+	mygo.RunOnMain(func() {
+		a.release.review.Set(review)
+		a.release.message.Set(message)
+		a.release.busy.Set(false)
+	})
+}
+
+func (a *App) releaseConfirmation() {
+	ui.Show(a.release.adjustingTargets, a.releaseTargets, a.releaseConfirmationSummary)
+	actions := ui.Row().Style(releaseActionBar, s.Dynamic(func() s.Attr {
+		if a.compact.Get() {
+			return s.Of(s.Columns(s.Tracks(s.FitContent(), s.Fr(1).Min(0))), s.Padding(12, 0, 0, 0))
+		}
+		return s.Of()
+	}))
+	actions.Children(func() {
+		ghost(func() string { return a.t("上一步", "Back") }).Disabled(a.release.busy).OnClick(func() {
+			a.release.message.Set("")
+			a.release.step.Set(releaseProjectStep)
+		})
+		ui.Show(func() bool { return len(a.release.targets.Get()) > 0 }, func() {
+			ghost(func() string {
+				if a.release.adjustingTargets.Get() {
+					return a.t("完成调整", "Done")
+				}
+				return a.t("调整目标", "Adjust targets")
+			}).Disabled(a.release.busy).OnClick(func() {
+				adjusting := !a.release.adjustingTargets.Get()
+				a.release.adjustingTargets.Set(adjusting)
+				if adjusting {
+					a.release.message.Set("")
+					a.release.review.Set(nil)
+				} else {
+					a.reviewRelease()
+				}
+			})
+		})
+		ui.Show(func() bool { return !a.release.adjustingTargets.Get() }, func() {
+			ui.PrimaryButton(func() string { return a.t("开始发布", "Start release") }).
+				Style(s.MinWidth(104), s.Height(36), s.Dynamic(func() s.Attr {
+					if a.compact.Get() {
+						return s.Of(s.ColumnSpan(2), s.Width(s.Fill))
+					}
+					return s.Of()
+				})).
+				Disabled(func() bool {
+					return a.release.busy.Get() || !reviewReady(a.release.review.Get())
+				}).OnClick(a.startLocalBuild)
+		})
+	})
+}
+
+func omittedReleaseHosts(bound []int64, hosts []localstate.Host, selected localstate.Host, batch []localstate.Host) []string {
+	var omitted []string
+	for _, id := range bound {
+		if id == selected.ID || slices.ContainsFunc(batch, func(host localstate.Host) bool { return host.ID == id }) {
+			continue
+		}
+		index := slices.IndexFunc(hosts, func(host localstate.Host) bool { return host.ID == id })
+		if index >= 0 {
+			omitted = append(omitted, hosts[index].Name)
+		}
+	}
+	return omitted
+}
+
+func (a *App) releaseScopeNotice(selected int, omitted []string) {
+	if len(omitted) == 0 {
+		return
+	}
+	ui.Column().Style(panel, s.Gap(4)).Children(func() {
+		count := strconv.Itoa(selected) + "/" + strconv.Itoa(selected+len(omitted))
+		ui.Text(func() string { return a.t("本次发布范围 "+count+" 台", "Release scope "+count+" hosts") }).Style(section)
+		for _, host := range omitted {
+			ui.Text(func() string { return host + " · " + a.t("本次未选 · 未发布", "Not selected · not deployed") })
+		}
+	})
+}
+
+func (a *App) releaseError(phase string) string {
+	switch phase {
+	case "no-bound-targets":
+		return a.t("请在项目的「目标主机」中保存绑定。", "Save a host under the project's Target hosts tab.")
+	case "no-selected-targets":
+		return a.t("请至少选择一台目标主机。", "Select at least one target host.")
+	case "batch-inputs-changed":
+		return a.t("批次发布配置已变化或无法核对，请重新预检。", "Batch release settings changed or could not be verified. Run preflight again.")
+	case "archive-changed":
+		return a.t("镜像归档无法读取，或与本次发布记录不符。", "The image archive is unreadable or does not match this release.")
+	case "retry-version":
+		return a.t("无法确认目标仍使用本次发布的版本。", "Could not confirm that the host still uses this release version.")
+	case "ready":
+		return a.t("预检通过。", "Preflight passed.")
+	case "draft":
+		return a.t("请先保存或放弃该项目的草稿。", "Save or discard the project's draft first.")
+	case "backup-review":
+		return a.t("请先在项目页确认已复核恢复的项目。", "Confirm the restored project review before releasing.")
+	case "registry-settings":
+		return a.t("镜像仓库配置已变更或不可用，请重新确认发布。", "Registry settings changed or are unavailable. Review the release again.")
+	case "registry-image":
+		return a.t("所有发布镜像必须以已配置的仓库地址开头。", "All release images must begin with the configured registry address.")
+	case "registry-tag":
+		return a.t("仓库标签已存在或无法确认，请核对仓库并使用新版本标签。", "The registry tag exists or could not be checked. Check the registry and use a new tag.")
+	case "registry-push":
+		return a.t("仓库推送结果待核实，请检查仓库标签。", "Registry push outcome is unknown. Check the registry tags.")
+	case "registry-pull":
+		return a.t("仓库拉取结果待核实。若连接中断，请核对远端临时认证目录并轮换令牌。", "Registry pull outcome is unknown. If SSH was interrupted, check the temporary authentication directory and rotate the token.")
+	case "target":
+		return a.t("目标主机不在当前绑定中，请重新选择项目。", "The host is no longer bound. Select the project again.")
+	case "host-changed":
+		return a.t("目标主机设置已修改，请重新预检。", "The target host settings changed. Run preflight again.")
+	case "manifest":
+		return a.t("无法读取或校验项目配置，请返回项目页检查。", "Could not validate the project configuration. Check the Projects page.")
+	case "manifest-changed":
+		return a.t("项目配置已变化，请重新预检。", "Project configuration changed. Run preflight again.")
+	case "local-image-platform":
+		return a.t("同名本机镜像的架构不匹配或无法核对。请检查镜像后重新预检。", "The local image platform differs or could not be verified. Check the image and run preflight again.")
+	case "local-image-changed":
+		return a.t("本机镜像在预检后发生变化，请重新预检。", "A local image changed after preflight. Run preflight again.")
+	case "remote-image":
+		return a.t("目标主机的同名标签指向不同或无法核对的镜像。请使用新的发布标识。", "The target tag points to a different or unverified image. Use a new release tag.")
+	case "remote-tag-check":
+		return a.t("无法检查目标主机的镜像标签。请检查连接和 Docker 状态，再运行预检。", "Could not check image tags on the target host. Check the connection and Docker status, then run preflight again.")
+	case "docker-changed":
+		return a.t("无法确认目标主机的 Docker 实例和架构。请重新预检。", "Could not confirm the target Docker instance and architecture. Run preflight again.")
+	case "rollback-materials":
+		return a.t("无法回滚。本机归档、远端版本文件或镜像缺失、已变化或不可读取。", "Rollback is unavailable. The archive, remote version files, or images are missing, changed, or unreadable.")
+	case "rollback-pending":
+		return a.t("该主机有结果待核实，先核实再回滚。", "Verify the pending result on this host before rolling back.")
+	case "tag":
+		return a.t("发布标识无效，请检查项目的标签规则。", "The release tag is invalid. Check the project's tag rule.")
+	case "git-head":
+		return a.t("找不到 Git 当前提交。请提交项目，或把标签规则改为 {timestamp}。", "No current Git commit was found. Make a commit or use {timestamp} in the tag rule.")
+	case "git-head-changed":
+		return a.t("Git 当前提交已变化，请重新预检。", "The current Git commit changed. Run preflight again.")
+	case "docker":
+		return a.t("本机 Docker 不可用。", "Local Docker is unavailable.")
+	case "credentials":
+		return a.t("无法读取目标主机的 SSH 凭据。", "Could not read the host's SSH credentials.")
+	case "environment":
+		return a.t("无法读取环境变量，请在项目页检查该主机的变量和凭据。", "Could not read the environment variables. Check the host's variables and credentials on the Projects page.")
+	case "environment-changed":
+		return a.t("环境变量已变化，请重新预检。", "Environment variables changed. Run preflight again.")
+	case "fingerprint":
+		return a.t("请在主机页核对并确认 SSH 指纹。", "Verify the SSH fingerprint on the Hosts page.")
+	case "platform":
+		return a.t("目标架构与项目的构建平台不匹配。", "The host architecture does not match the build platform.")
+	case "builder":
+		return a.t("当前 Docker 构建器不支持目标平台。", "The current Docker builder does not support the target platform.")
+	case "compose":
+		return a.t("Compose 校验失败。请检查镜像引用、环境变量和文件路径。", "Compose validation failed. Check image references, environment variables, and paths.")
+	default:
+		return a.t("无法读取本机发布配置。", "Could not load local release configuration.")
+	}
+}

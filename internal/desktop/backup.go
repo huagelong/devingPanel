@@ -1,0 +1,485 @@
+package desktop
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"github.com/huagelong/devingPanel/internal/localstate"
+	"github.com/huagelong/devingPanel/internal/projectconfig"
+)
+
+func (a *App) backupSettings() {
+	ctx, cancel := context.WithCancel(a.ctx)
+	ui.OnCleanup(cancel)
+	dialog := ui.NewSignal("")
+	message := a.backupNotice
+	password, repeated := ui.NewSignal(""), ui.NewSignal("")
+	busy, overwrite, cloud := ui.NewSignal(false), ui.NewSignal(false), ui.NewSignal(false)
+	var preview localstate.BackupConfig
+	var envelope localstate.BackupEnvelope
+	var source string
+	disabled := func() bool { return busy.Get() || a.settingsLocked() }
+	open := func(kind string) {
+		password.Set("")
+		repeated.Set("")
+		overwrite.Set(false)
+		message.Set("")
+		dialog.Set(kind)
+	}
+	run := func(work func() error, finish func(error)) {
+		busy.Set(true)
+		go func() {
+			err := work()
+			mygo.RunOnMain(func() {
+				if ctx.Err() == nil {
+					busy.Set(false)
+					finish(err)
+				}
+			})
+		}()
+	}
+	submit := func() {
+		if disabled() {
+			return
+		}
+		store := a.store
+		if store == nil && dialog.Peek() != "password" {
+			return
+		}
+		switch dialog.Peek() {
+		case "password":
+			value := password.Peek()
+			if value != repeated.Peek() || utf8.RuneCountInString(value) < 8 || utf8.RuneCountInString(value) > 1024 {
+				message.Set("password-length")
+				return
+			}
+			a.backupPassword.Set(value)
+			open("")
+		case "export":
+			value := a.backupPassword.Peek()
+			if value == "" {
+				return
+			}
+			open("")
+			options := mygo.SaveDialogOptions{Parent: a.window, Title: a.t("导出配置", "Export configuration"),
+				DefaultPath: "devingpanel-" + time.Now().Format("20060102-150405") + ".json"}
+			var path string
+			run(func() error {
+				var err error
+				path, err = mygo.Dialog.Save(options)
+				if err != nil || path == "" || ctx.Err() != nil {
+					return err
+				}
+				data, err := encryptCurrentBackup(ctx, store, value)
+				if err != nil || ctx.Err() != nil {
+					return err
+				}
+				return writeNewBackup(path, data)
+			}, func(err error) {
+				switch {
+				case errors.Is(err, os.ErrExist):
+					message.Set("exists")
+				case err != nil:
+					message.Set("export-error")
+				case path != "":
+					message.Set("exported")
+				}
+			})
+		case "decrypt":
+			value := password.Peek()
+			selected := envelope
+			password.Set("")
+			var result localstate.BackupConfig
+			run(func() error {
+				var err error
+				result, err = selected.Decrypt(value)
+				return err
+			}, func(err error) {
+				if dialog.Peek() != "decrypt" {
+					return
+				}
+				if err != nil {
+					message.Set("decrypt-error")
+					return
+				}
+				preview = result
+				open("restore")
+			})
+		case "restore":
+			if overwrite.Peek() && !a.backupRestoreLocked() {
+				a.restoreBackup(store, preview)
+			}
+		}
+	}
+	choose := func() {
+		if disabled() || a.store == nil || a.backupRestoreLocked() {
+			return
+		}
+		store := a.store
+		options := mygo.OpenDialogOptions{Parent: a.window, Title: a.t("选择文件导入", "Choose backup file")}
+		var path string
+		var selected localstate.BackupEnvelope
+		run(func() error {
+			blocked, err := store.RestoreBlocked(ctx)
+			if err != nil {
+				return err
+			}
+			if blocked {
+				return localstate.ErrRestoreBusy
+			}
+			paths, err := mygo.Dialog.Open(options)
+			if err != nil || len(paths) != 1 || ctx.Err() != nil {
+				return err
+			}
+			path = paths[0]
+			file, err := os.Open(path)
+			if err != nil {
+				return err
+			}
+			defer file.Close()
+			info, err := file.Stat()
+			if err != nil || !info.Mode().IsRegular() || info.Size() > localstate.MaxBackupSize {
+				return localstate.ErrBackupInvalid
+			}
+			data, err := io.ReadAll(io.LimitReader(file, localstate.MaxBackupSize+1))
+			if err != nil {
+				return err
+			}
+			selected, err = localstate.ParseBackup(data)
+			return err
+		}, func(err error) {
+			switch {
+			case errors.Is(err, localstate.ErrRestoreBusy):
+				message.Set("blocked")
+			case err != nil:
+				message.Set("invalid")
+			case path != "":
+				source = filepath.Base(path)
+				envelope = selected
+				open("decrypt")
+			}
+		})
+	}
+	ui.Column().Style(panel, s.Gap(12)).Children(func() {
+		ui.Text(func() string { return a.t("备份与恢复", "Backup and restore") }).Style(section)
+		ui.Text(func() string {
+			return a.t("备份保存在本机，包含主机、项目和非敏感设置。", "Backups include hosts, projects, and non-secret settings.")
+		}).Style(muted)
+		ui.Column().Style(s.Gap(8), s.Padding(12), s.Radius(6), s.Background(s.Palette.Surface)).Children(func() {
+			ui.Text(func() string { return a.t("备份加密密码", "Backup encryption password") }).Style(s.FontWeight(s.Semibold))
+			ui.Text(func() string {
+				if a.backupPassword.Get() == "" {
+					return a.t("未设置，无法创建备份", "Set a password to create backups")
+				}
+				return a.t("已设置 · 仅本次会话", "Set for this session")
+			}).Style(muted)
+			ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
+				ui.Show(func() bool { return a.backupPassword.Get() == "" }, func() {
+					ui.PrimaryButton(func() string { return a.t("设置加密密码", "Set backup password") }).
+						Disabled(disabled).OnClick(func() { open("password") })
+				}, func() {
+					ui.Button(func() string { return a.t("更改加密密码", "Change backup password") }).
+						Disabled(disabled).OnClick(func() { open("password") })
+					ghost(func() string { return a.t("清除密码", "Clear password") }).Disabled(disabled).
+						OnClick(func() { a.backupPassword.Set("") })
+				})
+			})
+		})
+		ui.Row().Style(s.Gap(16), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border)).Children(func() {
+			underlineTab(func() string { return a.t("本地备份", "Local backup") }, func() bool { return !cloud.Get() }, func() { cloud.Set(false) })
+			underlineTab(func() string { return a.t("S3 备份", "S3 backup") }, cloud.Get, func() { cloud.Set(true) })
+		})
+		ui.Show(cloud, func() {
+			a.s3BackupSettings(func(data []byte, name string) error {
+				selected, err := localstate.ParseBackup(data)
+				if err == nil {
+					envelope, source = selected, name
+					open("decrypt")
+				}
+				return err
+			})
+		}, func() {
+			ui.Text(func() string { return a.t("本地配置备份", "Local configuration backup") }).Style(s.FontWeight(s.Semibold))
+			ui.Text(func() string { return a.backupCounts(len(a.hosts.entries.Get()), len(a.projects.entries.Get())) }).Style(muted)
+			ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
+				ui.PrimaryButton(func() string { return a.t("导出配置", "Export configuration") }).Disabled(func() bool {
+					return disabled() || a.backupPassword.Get() == ""
+				}).OnClick(func() { open("export") })
+				ui.Button(func() string { return a.t("选择文件导入", "Choose file to import") }).
+					Disabled(func() bool { return disabled() || a.backupRestoreLocked() }).OnClick(choose)
+			})
+		})
+		ui.Text(func() string {
+			return a.t("请保管加密密码。备份排除凭据、变量值、发布历史和 VPS 数据。", "Keep your password safe. Backups exclude credentials, variable values, release history, and server data.")
+		}).Style(muted)
+		ui.Show(func() bool { return dialog.Get() == "" && message.Get() != "" }, func() {
+			ui.Text(func() string { return a.backupMessage(message.Get()) }).Style(muted)
+		})
+	})
+	ui.DialogFor(dialog, func(kind string, body ui.Element) {
+		ui.OnCleanup(func() { password.Set(""); repeated.Set("") })
+		body.Style(panel, s.Width(s.Fill), s.MaxWidth(500)).Children(func() {
+			ui.Text(func() string { return a.backupDialogTitle(kind) }).Style(section)
+			switch kind {
+			case "password":
+				a.backupPasswordField(password, func() string { return a.t("加密密码", "Backup password") }, nil)
+				a.backupPasswordField(repeated, func() string { return a.t("确认密码", "Confirm password") }, submit)
+			case "export":
+				ui.Text(func() string { return a.backupCounts(len(a.hosts.entries.Get()), len(a.projects.entries.Get())) })
+			case "decrypt":
+				ui.Text(source).Style(muted)
+				a.backupPasswordField(password, func() string { return a.t("备份文件密码", "Backup file password") }, submit)
+			case "restore":
+				ui.Text(source).Style(muted)
+				ui.Text(envelope.CreatedAt.Local().Format(time.DateTime)).Style(muted)
+				ui.Text(func() string { return a.backupCounts(len(preview.Hosts), len(preview.Projects)) })
+				ui.Text(func() string {
+					return a.t("恢复会替换本机主机、项目和备份中的设置，并清空本机发布历史。", "Restore replaces local hosts, projects, and backed-up settings and clears local release history.")
+				})
+				ui.DynamicOn(a.english.Get, func(bool) {
+					ui.Checkbox(overwrite, a.t("我确认覆盖本机配置", "I confirm replacing local configuration"))
+				})
+			}
+			ui.Show(func() bool { return message.Get() != "" }, func() {
+				ui.Text(func() string { return a.backupMessage(message.Get()) }).Style(s.TextColor(s.Palette.Danger))
+			})
+			ui.Row().Style(s.Gap(8), s.Wrap(true), s.Justify(s.End)).Children(func() {
+				ghost(func() string { return a.t("取消", "Cancel") }).OnClick(func() { open("") })
+				ui.PrimaryButton(func() string { return a.backupDialogTitle(kind) }).Disabled(func() bool {
+					return disabled() || kind == "restore" && (!overwrite.Get() || a.backupRestoreLocked())
+				}).OnClick(submit)
+			})
+		})
+	})
+}
+
+func (a *App) backupPasswordField(value *ui.Signal[string], label func() string, submit func()) {
+	ui.Text(label)
+	ui.TextInput(value).Password(true).MaxLength(1024).OnSubmit(submit).Label(label).Style(s.Width(s.Fill))
+}
+
+func (a *App) backupCounts(hosts, projects int) string {
+	return fmt.Sprintf(a.t("%d 台主机 · %d 个项目", "%d hosts · %d projects"), hosts, projects)
+}
+
+func (a *App) restoredProjectReview(editor *projectEditor) {
+	confirm := ui.NewSignal(false)
+	ui.Column().Style(panel).Children(func() {
+		ui.Text(func() string {
+			return a.t("请核对项目路径、构建参数、环境变量，并重新确认目标主机指纹。", "Review the project path, build arguments, and environment. Verify each target host fingerprint.")
+		}).Style(muted)
+		ui.Button(func() string { return a.t("确认已复核项目", "Confirm project review") }).
+			Disabled(func() bool {
+				targets, hosts := editor.targets.Get(), a.hosts.entries.Get()
+				return editor.baseline == nil || editor.dirty() || len(targets) == 0 || a.projectChangesBlocked() ||
+					slices.ContainsFunc(targets, func(id int64) bool {
+						return !slices.ContainsFunc(hosts, func(host localstate.Host) bool { return host.ID == id && host.Fingerprint != "" })
+					})
+			}).OnClick(func() { confirm.Set(true) })
+	})
+	ui.Dialog(confirm, func(body ui.Element) {
+		body.Style(panel, s.Width(s.Fill), s.MaxWidth(440)).Children(func() {
+			ui.Text(func() string {
+				return a.t("确认已核对项目配置并可重新发布？", "Confirm that the project is ready to release again?")
+			})
+			ui.PrimaryButton(func() string { return a.t("确认已复核", "Confirm review") }).OnClick(func() {
+				confirm.Set(false)
+				store := a.store
+				a.projects.busy.Set(true)
+				go func() {
+					ctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
+					defer cancel()
+					err := store.ConfirmRestoredProject(ctx, editor.record.ID)
+					mygo.RunOnMain(func() {
+						a.projects.busy.Set(false)
+						if err == nil {
+							editor.needsReview.Set(false)
+						} else {
+							a.projects.message.Set(projectDatabaseError)
+						}
+					})
+				}()
+			})
+		})
+	})
+}
+
+func (a *App) backupDialogTitle(kind string) string {
+	switch kind {
+	case "password":
+		return a.t("保存加密密码", "Save backup password")
+	case "export":
+		return a.t("导出配置", "Export configuration")
+	case "decrypt":
+		return a.t("解密并预览", "Decrypt and preview")
+	default:
+		return a.t("确认恢复", "Confirm restore")
+	}
+}
+
+func (a *App) backupMessage(code string) string {
+	switch code {
+	case "password-length":
+		return a.t("请输入两次相同的密码，长度为 8 至 1024 个字符。", "Enter the same 8 to 1024 character password twice.")
+	case "decrypt-error":
+		return a.t("密码错误或备份文件已损坏。", "The password is incorrect or the backup is damaged.")
+	case "invalid":
+		return a.t("请选择受支持的桌面加密备份文件。", "Choose a supported encrypted desktop backup file.")
+	case "exists":
+		return a.t("该文件已存在，请选择新文件名。", "This file already exists. Choose a new filename.")
+	case "exported":
+		return a.t("加密配置已导出。", "Encrypted configuration exported.")
+	case "restored":
+		return a.t("配置已恢复。请重新确认主机指纹并复核项目。", "Configuration restored. Verify host fingerprints and review projects.")
+	case "blocked":
+		return a.t("请先结束发布或核对未确认的任务。", "Finish or verify pending release work first.")
+	case "export-error":
+		return a.t("导出失败，请检查文件位置和权限。", "Export failed. Check the file location and permissions.")
+	default:
+		return a.t("恢复失败，原有配置仍可使用。", "Restore failed. Your existing configuration is still available.")
+	}
+}
+
+func (a *App) backupRestoreLocked() bool {
+	return a.releaseWorkInProgress() || a.projects.busy.Get() || a.containerBusy.Get() ||
+		a.hosts.form.Get() != nil || a.hosts.groupDialog.Get() != nil
+}
+
+func (a *App) restoreBackup(store *localstate.Store, backup localstate.BackupConfig) {
+	a.backupRestoring.Set(true)
+	go func() {
+		ctx, cancel := context.WithTimeout(a.ctx, 20*time.Second)
+		defer cancel()
+		err := store.RestoreBackup(ctx, backup)
+		if err != nil {
+			code := "restore-error"
+			if errors.Is(err, localstate.ErrRestoreBusy) {
+				code = "blocked"
+			}
+			mygo.RunOnMain(func() { a.backupNotice.Set(code); a.backupRestoring.Set(false) })
+			return
+		}
+		hosts, hostErr := store.Hosts(ctx)
+		projects, projectErr := store.Projects(ctx)
+		groups, groupErr := store.HostGroups(ctx)
+		summaries := readProjectSummaries(projects)
+		schedule, _ := store.CleanupSchedule(ctx)
+		mygo.RunOnMain(func() {
+			a.hosts.entries.Set(hosts)
+			a.hosts.groups.Set(groups)
+			a.hosts.checks.Set(map[int64]hostObservation{})
+			a.hosts.detailID.Set(0)
+			a.hosts.groupFilter.Set(nil)
+			if terminal := a.hosts.terminalDock.Peek(); terminal != nil {
+				terminal.close()
+				a.hosts.terminalDock.Set(nil)
+			}
+			a.hosts.loadFailed.Set(hostErr != nil || groupErr != nil)
+			a.projects.editor.Set(nil)
+			a.projects.creationName.Set(nil)
+			a.projects.entries.Set(summaries)
+			if projectErr != nil {
+				a.projects.message.Set(projectDatabaseError)
+			}
+			a.release.step.Set(releaseProjectStep)
+			a.release.project.Set(projectSummary{})
+			a.release.targets.Set(nil)
+			a.release.host.Set(localstate.Host{})
+			a.release.batchHosts.Set(nil)
+			a.release.review.Set(nil)
+			a.release.tasks.Set(nil)
+			a.release.active.Set(nil)
+			a.release.historyDetails.Set(0)
+			a.release.openReleaseLog.Set(0)
+			a.release.message.Set("")
+			a.release.history.Set(false)
+			a.release.batchWaiting.Set("")
+			a.release.batchVerifying.Set("")
+			a.containerHost.Set(0)
+			a.containerLog.Set(nil)
+			a.containerFeedback.Set("")
+			a.retention.count.Set(strconv.Itoa(backup.Keep))
+			a.retention.schedule.Set(schedule)
+			a.retention.automatic.Set(schedule.Enabled)
+			a.themeMode.Set(backup.Theme)
+			a.updateTheme()
+			a.resourceInterval.Set(backup.CollectionSeconds)
+			select {
+			case <-a.resourceIntervalUpdates:
+			default:
+			}
+			a.resourceIntervalUpdates <- backup.CollectionSeconds
+			a.resourceScanGeneration.Set(a.resourceScanGeneration.Peek() + 1)
+			a.backupNotice.Set("restored")
+			a.backupRestoring.Set(false)
+		})
+		removeQueuedHostCredentials(ctx, store, removeHostCredential)
+		if dir, err := mygo.App.Path(mygo.PathUserData); err == nil {
+			removeBackupArchives(ctx, store, dir)
+		}
+	}()
+}
+
+func writeNewBackup(path string, data []byte) error {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	_, writeErr := file.Write(data)
+	closeErr := file.Close()
+	if err := errors.Join(writeErr, closeErr); err != nil {
+		_ = os.Remove(path)
+		return err
+	}
+	return nil
+}
+
+func removeBackupArchives(ctx context.Context, store *localstate.Store, directory string) {
+	paths, err := store.BackupArchivesToRemove(ctx)
+	if err != nil {
+		return
+	}
+	for _, path := range paths {
+		relative, err := filepath.Rel(directory, path)
+		if err != nil || relative != filepath.Base(relative) || !strings.HasPrefix(relative, "release-") || filepath.Ext(relative) != ".tar" {
+			continue
+		}
+		if err := os.Remove(path); err == nil || errors.Is(err, os.ErrNotExist) {
+			_ = store.FinishBackupArchiveRemoval(ctx, path)
+		}
+	}
+}
+
+func encryptCurrentBackup(ctx context.Context, store *localstate.Store, value string) ([]byte, error) {
+	backup, err := store.BackupSnapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range backup.Projects {
+		project := &backup.Projects[i]
+		if manifest, _, err := projectconfig.Load(project.Directory); err == nil {
+			for _, build := range manifest.Builds {
+				for key := range build.Args {
+					project.BuildArgs = append(project.BuildArgs, key)
+				}
+			}
+			sort.Strings(project.BuildArgs)
+			project.BuildArgs = slices.Compact(project.BuildArgs)
+		}
+	}
+	return localstate.EncryptBackup(backup, value)
+}

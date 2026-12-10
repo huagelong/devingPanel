@@ -184,13 +184,17 @@ test("new untrusted host is offline until fingerprint confirmation", async ({
     .getByRole("button", { name: "创建", exact: true })
     .click();
   const host = page.getByRole("row").filter({ hasText: "new-untrusted" });
-  await expect(host).toContainText("离线");
-  await host.getByRole("button", { name: "测试连接", exact: true }).click();
+  await expect(host).toContainText("尚未检测");
+  await host.getByRole("button", { name: "刷新主机数据" }).click();
+  await expect(page.locator("#dialog")).not.toBeVisible();
+  await host.getByRole("link", { name: "new-untrusted" }).click();
+  await page.getByRole("button", { name: "测试连接", exact: true }).click();
   await expect(page.getByText("首次连接：确认主机指纹")).toBeVisible();
   await page.getByRole("button", { name: "确认演示指纹" }).click();
+  await page.goto("/#/hosts");
   await expect(host).toContainText("在线");
 });
-test("host list shows resource usage only for available hosts", async ({ page }) => {
+test("host list retains the last sample and successful connection", async ({ page }) => {
   await page.goto("/#/hosts");
   const headers = page.locator("thead th");
   await expect(headers).toContainText(["状态", "别名", "地址", "用户", "分组", "容器数", "CPU", "内存", "磁盘", "最近连接", "操作"]);
@@ -198,11 +202,14 @@ test("host list shows resource usage only for available hosts", async ({ page })
   await expect(firstHost).toContainText("42%");
   await expect(firstHost).toContainText("61%");
   await expect(firstHost).toContainText("38%");
-  await expect(page.getByRole("row").filter({ hasText: "web-3" }).locator("td").nth(6)).toHaveText("--");
+  await expect(page.getByRole("row").filter({ hasText: "web-3" }).locator("td").nth(6)).toHaveText("0%");
+  const offline = page.getByRole("row").filter({ hasText: "web-3" });
+  await offline.getByRole("button", {name:"刷新主机数据"}).click();
+  await expect(offline).toContainText("12-10 13:48");
   await page.getByRole("button", { name: "原型预览选项" }).click();
   await page.locator('[name="preview-host-docker-missing"]').check();
   await page.getByRole("button", { name: "应用", exact: true }).click();
-  await expect(page.getByRole("row").filter({ hasText: "web-1" }).locator("td").nth(6)).toHaveText("--");
+  await expect(page.getByRole("row").filter({ hasText: "web-1" }).locator("td").nth(6)).toHaveText("42%");
 });
 test("fingerprint confirmation is bound to the tested endpoint", async ({
   page,
@@ -220,7 +227,7 @@ test("fingerprint confirmation is bound to the tested endpoint", async ({
   await page.locator('[data-action="host-save"]').click();
   await expect(
     page.getByRole("row").filter({ hasText: "changed-target" }),
-  ).toContainText("离线");
+  ).toContainText("尚未检测");
 });
 test("preview loading empty error and P0/P2 views", async ({ page }) => {
   await page.goto("/");
@@ -456,7 +463,7 @@ test("changing the SSH route after fingerprint confirmation requires a new test"
   await form.locator('[name="proxy-address"]').fill("127.0.0.1");
   await form.locator('[name="proxy-port"]').fill("8080");
   await page.locator('[data-action="host-save"]').click();
-  await expect(page.getByRole("row").filter({ hasText: "192.0.2.51" })).toContainText("离线");
+  await expect(page.getByRole("row").filter({ hasText: "192.0.2.51" })).toContainText("尚未检测");
 });
 test("host menu duplicates configuration without trust or credentials and opens the in-app terminal", async ({ page }) => {
   await page.goto("/#/hosts");
@@ -498,11 +505,29 @@ test("host menu duplicates configuration without trust or credentials and opens 
   await expect(form.locator('[name="credential"]')).toBeEmpty();
   await expect(form).toHaveAttribute("data-id", "0");
   await page.locator('[data-action="host-save"]').click();
-  await expect(page.getByRole("row").filter({ hasText: "web-1 副本" })).toContainText("离线");
+  await expect(page.getByText("已有相同的 SSH 连接。请修改地址、端口或用户名。")).toBeVisible();
+  await form.locator('[name="port"]').fill("2222");
+  await page.locator('[data-action="host-save"]').click();
+  await expect(page.getByRole("row").filter({ hasText: "web-1 副本" })).toContainText("尚未检测");
   await expect(source.first()).toContainText("在线");
   await page.goto("/#/hosts/1");
   await page.getByRole("button", { name: "连接", exact: true }).click();
   await expect(page.locator(".ssh-terminal-prompt > span:first-child")).toHaveText("deploy@web-1:~$ ");
+});
+test("deleting a host unlinks projects and preserves its release history", async ({ page }) => {
+  await page.goto("/#/hosts");
+  const source = page.getByRole("row").filter({ hasText: "web-1" });
+  await source.locator(".menu > summary").click();
+  await source.locator('[data-action="host-delete:1"]').click();
+  const dialog = page.getByRole("dialog", { name: "删除主机？" });
+  await expect(dialog).toContainText("解除 1 个项目的绑定");
+  await dialog.getByRole("button", { name: "删除", exact: true }).click();
+  await expect(source).toHaveCount(0);
+  expect(await page.evaluate(() => projects.some((project) => project.hostIds.includes(1)))).toBe(false);
+  await page.goto("/#/deploy");
+  await page.getByRole("tab", { name: "历史" }).click();
+  await page.locator('[data-action^="history:"]').first().click();
+  await expect(page.getByRole("dialog", { name: "发布详情" })).toContainText("原主机已删除。");
 });
 test("host groups can be created, renamed, and removed when empty", async ({ page }) => {
   await page.goto("/#/hosts");
@@ -632,6 +657,10 @@ test("history explains success and failure evidence", async ({ page }) => {
   await page.goto("/#/deploy/0/history");
   await page.getByRole("button", { name: "详情", exact: true }).first().click();
   await expect(page.locator("#sheet .history-log")).toContainText("web-1 HEALTHCHECK healthy");
+  const technical = page.locator("#sheet .history-host details").first();
+  await expect(technical).not.toHaveAttribute("open", "");
+  await technical.getByText("技术信息", { exact: true }).click();
+  await expect(technical.locator(".history-tech")).toBeVisible();
   await page.locator('#sheet [data-action="close"]').click();
   await page.getByRole("button", { name: "详情", exact: true }).nth(1).click();
   await expect(page.locator("#sheet .history-host").first()).toContainText("健康检查超过 120s 仍未就绪；具体根因未记录");
@@ -658,6 +687,9 @@ test("many history hosts keep the saved log accessible", async ({ page }) => {
   await expect(page.locator("#sheet .history-host")).toHaveCount(24);
   expect(await page.locator("#sheet .history-host-list").evaluate((list) => list.scrollHeight > list.clientHeight)).toBe(true);
   expect(await page.evaluate(() => document.querySelector("#sheet").scrollWidth <= document.querySelector("#sheet").clientWidth)).toBe(true);
+  await targets.locator("summary").first().click();
+  await expect(targets).not.toHaveAttribute("open", "");
+  await expect(page.locator("#sheet .history-log")).toBeVisible();
 });
 test("unknown outcome cannot be retried or skipped before verification", async ({
   page,
@@ -690,7 +722,46 @@ test("unknown outcome cannot be retried or skipped before verification", async (
     .click();
   await page.getByRole("tab", { name: "执行", exact: true }).click();
   await page.getByRole("button", { name: "重新核实状态" }).click();
+  await expect(page.getByText("容器已启动，但健康检查未通过。").first()).toBeVisible();
   await expect(page.getByRole("button", { name: "重试该主机" })).toBeVisible();
+});
+test("verified health releases the next queued host", async ({ page }) => {
+  await page.goto("/#/deploy");
+  await page.getByRole("button", { name: "原型预览选项" }).click();
+  await page.locator('[name="preview-scenario"]').selectOption("unknown-healthy");
+  await page.getByRole("button", { name: "应用", exact: true }).click();
+  await advanceRelease(page);
+  await page.getByRole("button", { name: "开始发布", exact: true }).click();
+  const verify = page.getByRole("button", { name: "重新核实状态" });
+  await expect(verify).toBeVisible({ timeout: 12000 });
+  await expect(page.locator("tbody .badge")).toHaveText(["待核实", "等待"]);
+  await page.setViewportSize({ width: 430, height: 860 });
+  await page.getByRole("tab", { name: "历史", exact: true }).click();
+  await page.locator('.history-list [data-action^="history:"]').first().click();
+  await page.getByRole("button", { name: "继续批次" }).click();
+  await expect(verify).toBeVisible();
+  await verify.click();
+  await expect(verify).toHaveCount(0);
+  await expect(page.locator("tbody .badge")).toHaveText(["成功", "成功"], { timeout: 12000 });
+});
+for (const [scenario, message] of [
+  ["upload-unknown", "上传中断。已核实该版本未启动容器。"],
+  ["load-unknown", "镜像加载中断。已核实该版本未启动容器。"],
+]) test(`${scenario} can be verified at desktop and narrow widths`, async ({ page }) => {
+  await page.goto("/#/deploy");
+  await page.getByRole("button", { name: "原型预览选项" }).click();
+  await page.locator('[name="preview-scenario"]').selectOption(scenario);
+  await page.getByRole("button", { name: "应用", exact: true }).click();
+  await advanceRelease(page);
+  await page.getByRole("button", { name: "开始发布", exact: true }).click();
+  const verify = page.getByRole("button", { name: "重新核实状态" });
+  await expect(verify).toBeVisible({ timeout: 12000 });
+  await expect(page.getByRole("button", { name: "重试该主机" })).toHaveCount(0);
+  await page.setViewportSize({ width: 430, height: 860 });
+  await expect(verify).toBeVisible();
+  await verify.click();
+  await expect(page.getByText(message).first()).toBeVisible();
+  await expect(verify).toHaveCount(0);
 });
 test("terminating a paused release removes retry and cancels pending hosts", async ({
   page,

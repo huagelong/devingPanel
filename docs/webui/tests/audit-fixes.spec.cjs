@@ -153,6 +153,16 @@ test("host info agrees with missing Docker and CPU trend includes readable numbe
   await page.evaluate(() => { state.previewDockerMissing = false; state.stage = 'p2'; location.hash = '#/hosts/1/monitor'; });
   await expect(page.locator('.chart')).toContainText("100%");
   await expect(page.locator('.chart')).toHaveAttribute('aria-label', /当前 42%.*峰值 78%/);
+  await expect(page.getByRole("tab", { name: "资源监控" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator(".metric-strip .metric-reading")).toHaveCount(4);
+  await expect(page.getByRole("link", { name: "镜像管理" })).toHaveAttribute("href", "#/containers/1/images");
+  await page.setViewportSize({ width: 470, height: 800 });
+  const bounds = await page.locator(".metric-strip .metric-reading").evaluateAll((items) =>
+    items.map((item) => item.getBoundingClientRect().top),
+  );
+  expect(bounds[0]).toBe(bounds[1]);
+  expect(bounds[2]).toBe(bounds[3]);
+  expect(bounds[2]).toBeGreaterThan(bounds[0]);
 });
 
 test("Save all keeps environment values when another tab has a validation error", async ({ page }) => {

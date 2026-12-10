@@ -1,0 +1,64 @@
+package desktop
+
+import (
+	"context"
+	"slices"
+	"time"
+
+	"github.com/egoist/mygo"
+)
+
+func (a *App) requestProjectDeletion(project projectSummary, name string) {
+	if a.projectChangesBlocked() || a.store == nil {
+		return
+	}
+	a.projects.busy.Set(true)
+	a.projects.message.Set(projectNoMessage)
+	store := a.store
+	options := mygo.MessageOptions{
+		Parent: a.window, Title: a.t("删除项目？", "Delete project?"),
+		Message:       name + "\n" + project.Directory,
+		Detail:        a.t("将移除本机项目记录、目标主机绑定和环境变量。项目文件、发布历史及远端服务会保留。", "This removes the local project entry, target bindings and environment variables. Project files, release history and remote services are kept."),
+		Buttons:       []string{a.t("取消", "Cancel"), a.t("删除", "Delete")},
+		DefaultButton: 0, CancelButton: 0, DestructiveButtons: []int{1},
+	}
+	go func() {
+		message := projectNoMessage
+		defer func() {
+			mygo.RunOnMain(func() {
+				if message == projectDeleted || message == projectDeletePending {
+					a.projects.entries.Set(slices.DeleteFunc(slices.Clone(a.projects.entries.Get()), func(entry projectSummary) bool {
+						return entry.ID == project.ID
+					}))
+					if a.release.project.Get().ID == project.ID && a.release.step.Get() < releaseResultStep {
+						a.release.review.Set(nil)
+						a.release.targets.Set(nil)
+						a.release.project.Set(projectSummary{})
+						a.release.message.Set("")
+						a.release.step.Set(1)
+					}
+				}
+				a.projects.message.Set(message)
+				a.projects.busy.Set(false)
+			})
+		}()
+		reply, err := mygo.Dialog.Message(options)
+		if err != nil {
+			message = projectDeleteFailed
+			return
+		}
+		if reply.Button != 1 || a.ctx.Err() != nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(a.ctx, 10*time.Second)
+		defer cancel()
+		if err := store.DeleteProject(ctx, project.ID); err != nil {
+			message = projectDeleteFailed
+			return
+		}
+		message = projectDeleted
+		if !removeQueuedHostCredentials(ctx, store, removeHostCredential) {
+			message = projectDeletePending
+		}
+	}()
+}

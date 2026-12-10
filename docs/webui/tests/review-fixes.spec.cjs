@@ -29,11 +29,9 @@ test("authorizing an existing project preserves edits and uses the file as the s
 test("partial deployment names excluded hosts through execution and history", async ({ page }) => {
   await freeze(page);
   await page.goto("/#/deploy");
-  await page.locator('[data-action="deploy-step:2"]').click();
+  await advanceRelease(page);
   const scope = page.locator(".release-scope");
   await expect(scope).toContainText("本次发布范围 2/3 台");
-  await expect(scope).toContainText("web-3 · 离线 · 未发布");
-  await page.locator('[data-action="deploy-step:3"]').click();
   await expect(scope).toContainText("web-3 · 离线 · 未发布");
   await page.getByRole("button", { name: "开始发布" }).click();
   await page.clock.runFor(12600);
@@ -151,7 +149,7 @@ test("release review precedes the start button on desktop and narrow windows", a
     await page.getByRole("button", { name: "上一步" }).click();
     await expect(start).toHaveCount(0);
     await expect(page.locator("#release-step-title")).toBeFocused();
-    await page.locator('[data-action="deploy-step:3"]').click();
+    await advanceRelease(page);
     await expect(start).toBeEnabled();
   }
 });
@@ -172,19 +170,51 @@ test("narrow navigation shows its drawer state and uses a single project tab str
   await expect(page.locator(".tab-scroll-hint")).toBeHidden();
 });
 
-test("offline targets must be removed before the release can be reviewed", async ({ page }) => {
+test("confirmation defaults to all bindings and blocks release until offline targets are removed", async ({ page }) => {
   await page.goto("/#/projects");
   await page.locator('[data-action="project-deploy:1"]').click();
   await page.getByRole("button", { name: "下一步", exact: true }).click();
+  await expect(page.locator("#release-step-title")).toHaveText("确认发布");
+  await expect(page.locator(".target-name")).toHaveText(["1. web-1", "2. web-2", "3. web-3"]);
+  const start = page.getByRole("button", { name: "开始发布", exact: true });
+  await expect(start).toBeDisabled();
+  await expect(page.locator("#release-issue")).toContainText("有目标主机离线");
+  await page.getByRole("button", { name: "调整目标", exact: true }).click();
   const offline = page.getByRole("checkbox", { name: "web-3" });
-  const next = page.getByRole("button", { name: "下一步", exact: true });
   await expect(offline).toBeChecked();
-  await expect(next).toBeDisabled();
   await offline.uncheck();
-  await expect(offline).toBeDisabled();
-  await next.click();
+  await page.getByRole("button", { name: "完成调整", exact: true }).click();
+  await expect(start).toBeEnabled();
   await expect(page.locator(".release-plan .target-chip")).toHaveCount(2);
   await expect(page.locator(".release-plan")).toContainText("在线");
+  await expect(page.locator(".release-scope")).toContainText("web-3 · 离线 · 未发布");
+  await page.getByRole("button", { name: "上一步" }).click();
+  await page.getByRole("button", { name: "下一步", exact: true }).click();
+  await expect(page.locator(".release-plan .target-chip")).toHaveCount(3);
+  await expect(start).toBeDisabled();
+});
+
+test("normal mode can release every same-architecture binding", async ({ page }) => {
+  await page.goto("/#/deploy");
+  await freeze(page);
+  await page.evaluate(() => {
+    state.stage = "p0";
+    const third = hosts.find((host) => host.id === 3);
+    third.online = true;
+    third.arch = "arm64";
+    render();
+  });
+  await page.getByRole("button", { name: "下一步", exact: true }).click();
+  const start = page.getByRole("button", { name: "开始发布", exact: true });
+  await expect(page.locator("#release-issue")).toContainText("混合架构发布仍在验收");
+  await expect(start).toBeDisabled();
+  await page.evaluate(() => {
+    hosts.find((host) => host.id === 3).arch = hosts[0].arch;
+    render();
+  });
+  await expect(start).toBeEnabled();
+  await start.click();
+  await expect(page.locator("tbody tr td:nth-child(2) strong")).toHaveText(["web-1", "web-2", "web-3"]);
 });
 
 test("undoing a skipped host restores the paused message and recovery controls", async ({ page }) => {
@@ -219,9 +249,10 @@ test("verification during stop waits for other active batch members", async ({
   await page.getByRole("button", { name: "原型预览选项" }).click();
   await page.locator('[name="preview-scenario"]').selectOption("unknown");
   await page.getByRole("button", { name: "应用", exact: true }).click();
-  await page.locator('[data-action="deploy-step:2"]').click();
+  await advanceRelease(page);
+  await page.getByRole("button", { name: "调整目标", exact: true }).click();
   await page.locator('[name="parallel"]').selectOption("2");
-  await page.locator('[data-action="deploy-step:3"]').click();
+  await page.getByRole("button", { name: "完成调整", exact: true }).click();
   await page.getByRole("button", { name: "开始发布", exact: true }).click();
   await page.clock.runFor(6300);
   await expect(page.locator("tbody .badge")).toHaveText([
@@ -259,24 +290,37 @@ test("next release target count matches execution after binding changes", async 
   await expect(page.locator(".release-message")).toContainText("成功 · 2/2 健康成功");
   await page.locator('[data-action="deploy-new"]').click();
   await page.locator('[data-action="deploy-step:2"]').click();
+  await page.getByRole("button", { name: "调整目标", exact: true }).click();
   await expect(page.getByText("已选 1 台", { exact: true })).toBeVisible();
   await expect(page.locator('[name="parallel"] option')).toHaveCount(1);
-  await page.locator('[data-action="deploy-step:3"]').click();
+  await page.getByRole("button", { name: "完成调整", exact: true }).click();
   await expect(page.locator("#release-tag")).toHaveText("a1b2c3d");
   await expect(page.locator('[name="release-tag"]')).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "开始发布", exact: true })).toBeDisabled();
-  await expect(page.getByText("发布标识已存在，不允许覆盖历史版本。")).toBeVisible();
+  const start = page.getByRole("button", { name: "开始发布", exact: true });
+  await expect(start).toBeEnabled();
+  await expect(page.getByText("复用本机镜像，跳过构建", { exact: true })).toBeVisible();
   await expect(page.locator(".release-targets")).toHaveCount(0);
+  await start.click();
+  await page.locator(".release-log summary").click();
+  await expect(page.locator("#build-log")).toContainText("复用本机镜像，跳过构建");
+  await expect(page.locator("#build-log")).not.toContainText("本地 Docker build 启动");
+  await page.clock.runFor(12600);
+  await expect(page.locator("tbody .badge")).toHaveText(["成功"]);
+  await page.getByRole("tab", { name: "历史" }).click();
+  expect(await page.evaluate(() => new Set(history.filter((record) => record.tag === "a1b2c3d").slice(0, 2).map((record) => record.id)).size)).toBe(2);
 });
 
 test("release review keeps configured host order and shows the image that will be used", async ({ page }) => {
   await page.goto("/#/deploy");
   await page.locator('[data-action="deploy-step:2"]').click();
+  await page.getByRole("button", { name: "调整目标", exact: true }).click();
   const first = page.getByRole("checkbox", { name: "web-1" });
   await first.uncheck();
   await expect(page.locator(".target-chip strong")).toHaveText(["web-1", "web-2", "web-3"]);
+  await expect(page.locator(".release-scope")).toContainText("web-1 · 本次未选 · 未发布");
   await first.check();
-  await page.locator('[data-action="deploy-step:3"]').click();
+  await page.getByRole("checkbox", { name: "web-3" }).uncheck();
+  await page.getByRole("button", { name: "完成调整", exact: true }).click();
   await expect(page.locator(".target-name")).toHaveText(["1. web-1", "2. web-2"]);
   await expect(page.locator(".release-review")).toContainText("SSH save / SFTP / load");
   await expect(page.locator(".release-review")).toContainText("部署服务");
@@ -293,7 +337,6 @@ test("release ticks keep the focused log and rendered rows with twenty hosts", a
     ids.forEach((id) => hosts.push({ ...hosts[0], id, name: "demo-" + id }));
     projects[0].hostIds = ids;
     projects[0].targetDraft = targetRowsFor(projects[0]);
-    state.selectedHosts = [...ids];
     render();
   });
   await advanceRelease(page);
@@ -339,8 +382,8 @@ test("all-offline targets link to hosts and a removed project returns to project
   await page.goto("/#/deploy");
   await page.evaluate(() => { hosts.forEach((host) => { host.online = false; }); });
   await page.locator('[data-action="deploy-step:2"]').click();
-  await expect(page.getByRole("status")).toContainText("当前没有在线的目标主机");
-  await expect(page.locator('[data-action="deploy-step:3"]')).toBeDisabled();
+  await expect(page.locator("#release-issue")).toContainText("当前没有在线的目标主机");
+  await expect(page.locator('[data-action="deploy-start"]')).toBeDisabled();
   await page.getByRole("link", { name: "查看主机", exact: true }).click();
   await expect(page).toHaveURL(/#\/hosts$/);
   await page.evaluate(() => { projects.push({ ...projects[0], id: 99, name: "Replacement" }); projects.shift(); });

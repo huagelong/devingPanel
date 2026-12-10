@@ -1,0 +1,137 @@
+package desktop
+
+import (
+	"context"
+	"encoding/hex"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+)
+
+type containerAction string
+
+const (
+	containerStart   containerAction = "start"
+	containerStop    containerAction = "stop"
+	containerRestart containerAction = "restart"
+	containerDelete  containerAction = "rm"
+)
+
+func canDeleteContainer(state string) bool {
+	return state == "exited" || state == "created" || state == "dead"
+}
+
+func (a *App) containerActionLabel(action containerAction) string {
+	switch action {
+	case containerStart:
+		return a.t("启动", "Start")
+	case containerStop:
+		return a.t("停止", "Stop")
+	case containerDelete:
+		return a.t("删除", "Delete")
+	default:
+		return a.t("重启", "Restart")
+	}
+}
+
+func (a *App) containerOperationFeedback() {
+	ui.Show(a.containerBusy, func() {
+		ui.Text(func() string { return a.t("正在处理容器操作…", "Processing container operation…") }).Style(muted)
+	})
+	ui.Show(func() bool { return a.containerFeedback.Get() != "" }, func() {
+		ui.Text(a.containerFeedback).Style(muted)
+	})
+}
+
+func (a *App) requestContainerAction(target containerLogTarget, action containerAction) {
+	id := target.container.ID
+	if _, err := hex.DecodeString(id); err != nil || len(id) != 64 || target.host.Fingerprint == "" {
+		return
+	}
+	if a.containerBusy.Get() || a.releaseWorkInProgress() || a.store == nil {
+		return
+	}
+	a.containerBusy.Set(true)
+	a.containerFeedback.Set("")
+	verb := a.containerActionLabel(action)
+	detail := a.t("启动后，容器配置的服务将开始运行。", "The configured services will begin running.")
+	if action != containerStart {
+		detail = a.t("此操作会中断该容器提供的服务。", "This operation interrupts services provided by this container.")
+	}
+	options := mygo.MessageOptions{
+		Parent:  a.window,
+		Title:   a.t("确认操作", "Confirm operation"),
+		Message: verb + " · " + target.container.Names + "\n" + target.host.Name + " · " + target.host.NetworkAddress(),
+		Detail:  detail,
+		Buttons: []string{a.t("取消", "Cancel"), verb}, DefaultButton: 0, CancelButton: 0,
+	}
+	if action == containerDelete {
+		options.Detail = a.t("将删除已停止的容器及其可写层。镜像和卷会保留。", "Deletes the stopped container and its writable layer. The image and volumes are kept.")
+		options.DestructiveButtons = []int{1}
+	}
+	store := a.store
+	go func() {
+		result := ""
+		attempted := false
+		defer func() {
+			mygo.RunOnMain(func() {
+				if attempted {
+					a.containerUpdate.Set(a.containerUpdate.Get() + 1)
+				}
+				a.containerBusy.Set(false)
+				switch result {
+				case "success":
+					if active := a.containerLog.Get(); action == containerDelete && active != nil &&
+						active.host.ID == target.host.ID && active.container.ID == id {
+						a.containerLog.Set(nil)
+					}
+					a.containerFeedback.Set(verb + " · " + target.container.Names + " · " + a.t("操作完成。", "Completed."))
+				case "active":
+					a.containerFeedback.Set(a.t("请先停止容器，再执行删除。", "Stop the container before deleting it."))
+				case "unavailable":
+					a.containerFeedback.Set(a.t("无法确认原主机连接配置，请刷新列表后重试。", "Could not confirm the original host connection. Refresh the list and try again."))
+				case "uncertain":
+					a.containerFeedback.Set(a.t("未收到操作成功确认，请刷新并核对容器状态。", "The operation did not return a success confirmation. Refresh and check the container state."))
+				}
+			})
+		}()
+		reply, err := mygo.Dialog.Message(options)
+		if err != nil || reply.Button != 1 || a.ctx.Err() != nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(a.ctx, 30*time.Second)
+		defer cancel()
+		result = "unavailable"
+		hosts, err := store.Hosts(ctx)
+		if err != nil || !slices.Contains(hosts, target.host) {
+			return
+		}
+		auth, err := hostAuth(target.host, "", hostKey{})
+		if err != nil {
+			return
+		}
+		client, closeClient, _, err := connectSSHHost(ctx, store, target.host, target.host.Fingerprint, auth)
+		if err != nil || client == nil {
+			return
+		}
+		defer closeClient()
+		attempted = true
+		result = "uncertain"
+		if action == containerDelete {
+			state, err := remoteCommand(client, "docker", "container", "inspect", "--format", "{{.State.Status}}", "--", id)
+			if err != nil {
+				return
+			}
+			if !canDeleteContainer(strings.TrimSpace(string(state))) {
+				result = "active"
+				return
+			}
+		}
+		if _, err := remoteCommand(client, "docker", "container", string(action), "--", id); err == nil {
+			result = "success"
+		}
+	}()
+}

@@ -210,3 +210,35 @@ test("retention preview uses release history and only marks eligible demo materi
   await page.getByRole("button", { name: "预览可清理的历史镜像" }).click();
   await expect(page.getByRole("dialog")).toContainText("当前没有超出保留数的已完成版本");
 });
+
+for (const width of [1440, 430]) test(`interrupted cleanup can resume from release history at ${width}px`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 860 });
+  await page.goto("/#/settings/retention");
+  await page.locator('[name="retention"]').selectOption("1");
+  await page.evaluate(() => history.push({
+    id: 99, time: "2026-10-20 09:00", projectId: 1, project: "myapp", tag: "old-release", result: "成功", tone: "success", duration: "1m", targets: [1],
+    rows: [{ id: 1, name: "web-1", arch: "amd64", image: "myapp:old-release-amd64", status: "成功", tone: "success", phase: "完成", materials: true }],
+  }));
+  await page.getByRole("button", { name: "预览可清理的历史镜像" }).click();
+  await page.getByRole("button", { name: "演示清理中断" }).click();
+  const detail = page.getByRole("dialog", { name: "发布详情" });
+  await expect(detail).toContainText("清理结果待核对");
+  const verify = detail.getByRole("button", { name: "核对清理结果" });
+  await expect(verify).toBeVisible();
+  await verify.click();
+  await expect(detail).toContainText("仍有版本材料，清理结果待核对。");
+  await expect(detail).not.toContainText("版本材料已清理");
+  const resume = detail.getByRole("button", { name: "继续清理版本材料" });
+  const confirmation = page.getByRole("dialog", { name: "继续清理版本材料" });
+  await resume.click();
+  await expect(confirmation).toContainText("old-release");
+  await expect(confirmation).toContainText("web-1");
+  await confirmation.getByRole("button", { name: "取消" }).click();
+  await expect(detail).toContainText("清理结果待核对");
+  await resume.click();
+  await confirmation.getByRole("button", { name: "确认清理" }).click();
+  await expect(detail).toContainText("版本材料已清理");
+  await expect(detail.locator(".history-log")).toContainText("版本材料开始清理，结果待核对。");
+  await expect(detail.locator(".history-log")).toContainText("版本材料已清理。");
+  await expect(verify).toHaveCount(0);
+});

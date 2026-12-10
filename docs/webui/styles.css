@@ -225,8 +225,9 @@ nav a.active {
   margin-left: 224px;
 }
 #topbar {
+  --app-region: drag;
   height: 44px;
-  padding: 0 12px 0 16px;
+  padding: 0 calc(12px + var(--mygo-titlebar-inset-right, 0px)) 0 calc(16px + var(--mygo-titlebar-inset-left, 0px));
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -237,6 +238,7 @@ nav a.active {
   z-index: 30;
   background: hsl(var(--background));
 }
+#topbar :is(button, a) { --app-region: no-drag; }
 .top-actions,
 .row,
 .actions {
@@ -790,6 +792,10 @@ input[type="radio"] {
 .history-log {
   padding-top: 20px;
   border-top: 1px solid hsl(var(--border));
+}
+.history-detail {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .sheet .history-log .log {
   height: auto;
@@ -1611,6 +1617,19 @@ fieldset {
 .settings-mobile {
   display: none !important;
 }
+.manifest-tag-rule,
+#manifest-tag-help {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.manifest-tag-rule > .field {
+  max-width: 360px;
+}
+#manifest-tag-help {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
 .manifest-item {
   display: grid;
   gap: 16px;
@@ -1900,7 +1919,7 @@ td, .stat, .host-readings, .summary-list {
 }
 .attention-list {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px 16px;
 }
 .attention-item {
@@ -2217,7 +2236,7 @@ main[data-page="projects"][data-detail="true"] {
 }
 .release-steps {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
   gap: 12px;
   list-style: none;
   padding: 0;
@@ -2272,6 +2291,7 @@ main[data-page="projects"][data-detail="true"] {
   margin-bottom: 16px;
 }
 .release-inputs {
+  /* Keep the project picker and version preview aligned with the desktop release card. */
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: start;
@@ -2311,6 +2331,19 @@ main[data-page="projects"][data-detail="true"] {
 }
 .release-plan .release-review-facts {
   grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+}
+.release-plan {
+  container-type: inline-size;
+}
+@container (max-width: 339px) {
+  .release-plan .target-chip {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 4px 8px;
+  }
+  .release-plan .target-chip .badge {
+    grid-column: 2;
+    grid-row: 1;
+  }
 }
 .release-review-facts dt {
   color: hsl(var(--muted-foreground));
@@ -2414,7 +2447,7 @@ main[data-page="projects"][data-detail="true"] {
 }
 @media (max-width: 600px) {
   .release-steps {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 4px;
     margin-block: 12px 16px;
   }
@@ -2428,7 +2461,7 @@ main[data-page="projects"][data-detail="true"] {
   .release-steps li:not(:last-child)::after { display: none; }
   .release-workspace { padding: 16px; }
   .release-inputs { grid-template-columns: minmax(0, 1fr); }
-  .release-workspace[data-step="3"] h2 { margin-bottom: 12px; }
+  .release-workspace[data-step="2"] h2 { margin-bottom: 12px; }
   .release-review { gap: 16px; }
   .release-review-summary,
   .release-plan { gap: 8px; }
@@ -2778,6 +2811,10 @@ main[data-page="projects"][data-detail="true"] {
   }
 }
 @media (max-width: 1099px) {
+  .attention-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .overview-layout {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -3187,6 +3224,9 @@ label:has(> input[type="radio"]) {
   }
 }
 
+.history-list :is(th, td):last-child .actions {
+  justify-content: flex-end;
+}
 .compact-table :is(th, td) {
   padding-inline: 10px;
   white-space: normal;
