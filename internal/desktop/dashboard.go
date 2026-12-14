@@ -15,6 +15,17 @@ import (
 	"github.com/huagelong/devingPanel/internal/localstate"
 )
 
+func (a *App) releaseRunning() bool {
+	task := a.release.active.Get()
+	if task == nil || (task.BatchID != "" && (a.release.batchWaiting.Get() == task.BatchID || a.release.batchVerifying.Get() == task.BatchID)) {
+		return false
+	}
+	return task.Result == "running" || (task.BatchID != "" && a.release.busy.Get() &&
+		slices.ContainsFunc(a.release.tasks.Get(), func(peer localstate.ReleaseTask) bool {
+			return peer.BatchID == task.BatchID && (peer.Result == "running" || peer.Result == "pending")
+		}))
+}
+
 func (a *App) dashboardCurrentRelease() {
 	ui.Dynamic(func() {
 		task := a.release.active.Get()
@@ -28,10 +39,7 @@ func (a *App) dashboardCurrentRelease() {
 			if a.release.batchVerifying.Get() == task.BatchID {
 				status = a.t("待核实", "Needs verification")
 			}
-		case task.Result == "running" || (task.BatchID != "" && a.release.busy.Get() &&
-			slices.ContainsFunc(a.release.tasks.Get(), func(peer localstate.ReleaseTask) bool {
-				return peer.BatchID == task.BatchID && (peer.Result == "running" || peer.Result == "pending")
-			})):
+		case a.releaseRunning():
 			status = a.t("进行中", "In progress")
 		default:
 			return

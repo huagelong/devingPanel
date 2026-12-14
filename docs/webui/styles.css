@@ -287,11 +287,16 @@ nav a.active {
   position: absolute;
   bottom: 0;
   left: 0;
-  background: hsl(var(--info));
   width: 100%;
-  transform-origin: left;
-  transform: scaleX(.6);
-  animation: loading 1.6s ease-in-out infinite alternate;
+  overflow: hidden;
+}
+.global-progress::before {
+  content: "";
+  display: block;
+  height: 100%;
+  background: hsl(var(--info));
+  width: 20%;
+  margin: auto;
 }
 main {
   max-width: 1280px;
@@ -1149,6 +1154,10 @@ fieldset {
 .group-entry[hidden] {
   display: none;
 }
+@media (max-width: 767px) {
+  #new-host-group { flex-wrap: wrap; }
+  #new-host-group input { flex-basis: 100%; }
+}
 .group-list {
   max-height: 300px;
   overflow-y: auto;
@@ -1368,10 +1377,9 @@ fieldset {
     opacity: 0.4;
   }
 }
-@keyframes loading {
-  to {
-    transform: scaleX(.9);
-  }
+@keyframes release-running {
+  from { transform: translateX(-300%); }
+  to { transform: translateX(300%); }
 }
 @media (max-width: 1279px) {
   .hosts-grid {
@@ -1492,10 +1500,9 @@ fieldset {
 @keyframes tab-travel {
   from { transform: translateX(var(--tab-from)) scaleX(var(--tab-scale)); }
 }
+:root.switching-theme * { transition: none !important; }
 @media (prefers-reduced-motion: no-preference) {
-  body, #topbar, #statusbar, .card, .badge, .panel, .table-wrap, th, td {
-    transition: background-color var(--motion-page), border-color var(--motion-page), color var(--motion-page);
-  }
+  .global-progress::before { animation: release-running 1.6s linear infinite; }
   button, .btn, input, select, textarea, .settings-nav a {
     transition: background-color var(--motion-fast), border-color var(--motion-fast), color var(--motion-fast), scale var(--motion-fast);
   }
@@ -1551,16 +1558,15 @@ fieldset {
 }
 @media (min-width: 768px) and (prefers-reduced-motion: no-preference) {
   #sidebar, .workspace {
-    transition: width var(--motion-panel) var(--motion-ease), margin-left var(--motion-panel) var(--motion-ease), background-color var(--motion-page);
+    transition: width var(--motion-panel) var(--motion-ease), margin-left var(--motion-panel) var(--motion-ease);
   }
   #sidebar { overflow-x: hidden; }
   #sidebar nav .icon { flex-shrink: 0; }
   #sidebar .nav-label {
     white-space: nowrap;
-    transition: opacity var(--motion-fast) 65ms, display var(--motion-fast) allow-discrete;
+    transition: opacity var(--motion-fast) 65ms;
   }
   :root.sidebar-collapsed #sidebar .nav-label { opacity: 0; transition-delay: 0ms; }
-  @starting-style { #sidebar .nav-label { opacity: 0; } }
 }
 @media (max-width: 767px) and (prefers-reduced-motion: no-preference) {
   #sidebar, .nav-scrim {
@@ -3276,7 +3282,12 @@ button,
     width: 60px;
     padding: 0 12px 16px;
   }
-  :root.sidebar-collapsed .nav-label,
+  :root.sidebar-collapsed .nav-label {
+    position: absolute;
+    margin-left: 24px;
+    opacity: 0;
+    pointer-events: none;
+  }
   :root.sidebar-collapsed .sidebar-foot {
     display: none;
   }

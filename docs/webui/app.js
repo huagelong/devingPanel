@@ -45,8 +45,8 @@ function applyFilter(kind) {
   }
   refreshLayout();
 }
-const go = (label, path, style = "", symbol = "") =>
-  I18n.html`<a class="btn ${style}" href="#/${path}">${symbol ? icon(symbol) : ""}${I18n.t(label)}</a>`;
+const go = (label, path, style = "") =>
+  I18n.html`<a class="btn ${style}" href="#/${path}">${I18n.t(label)}</a>`;
 const empty = (text, label, action, symbol = "folder") =>
   I18n.html`<div class="empty">${icon(symbol)}<h2>${I18n.t(text)}</h2>${label ? button(label, action, "primary") : ""}</div>`;
 const permissionDenied = () =>
@@ -298,15 +298,17 @@ function settingsSections() {
 }
 function theme(value) {
   state.theme = value;
-  document.documentElement.classList.toggle(
-    "dark",
-    value === "dark" ||
-      (value === "system" &&
-        matchMedia("(prefers-color-scheme: dark)").matches),
-  );
-  const dark = document.documentElement.classList.contains("dark");
+  const root = document.documentElement;
+  const dark = value === "dark" || (value === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+  const changed = root.classList.contains("dark") !== dark;
+  if (changed) {
+    root.classList.add("switching-theme");
+    root.classList.toggle("dark", dark);
+    getComputedStyle(document.body).backgroundColor;
+    root.classList.remove("switching-theme");
+  }
   const toggle = $('#topbar [data-action="theme"]');
-  if (toggle) {
+  if (toggle && changed) {
     toggle.innerHTML = icon(dark ? "sun" : "moon");
     toggle.setAttribute("aria-label", I18n.t(dark ? "切换至浅色" : "切换至深色"));
     toggle.title = toggle.getAttribute("aria-label");
@@ -328,17 +330,6 @@ function transitionFrom(element, from, duration = 150) {
   if (!element || reducedMotion.matches || ScreenLock.isLocked || !element.animate) return;
   element.getAnimations().filter((item) => item.id === "panel-feedback").forEach((item) => item.cancel());
   element.animate([from, {}], { duration, easing: "cubic-bezier(.16,1,.3,1)", id: "panel-feedback" });
-}
-function logCopied(button) {
-  toast("日志已复制。", { tone: "success" });
-  const symbol = $(".icon", button);
-  if (!symbol) return;
-  symbol.outerHTML = icon("check");
-  const check = $(".icon", button);
-  transitionFrom(check, { scale: .8, opacity: 0 });
-  setTimeout(() => {
-    if (check.isConnected) check.outerHTML = icon("copy");
-  }, 1500);
 }
 reducedMotion.addEventListener("change", () => {
   if (reducedMotion.matches) document.getAnimations().filter((item) => item.id === "panel-feedback").forEach((item) => item.finish());
@@ -501,10 +492,12 @@ function refreshLayout() {
     const wrap = table.closest(".table-wrap");
     const resource = !!table.closest(".resource-table, .resource-section");
     const compact = !!wrap.closest(".host-list, .project-list, .container-list, .history-list");
-    wrap.classList.toggle("records", innerWidth <= 1023 || (resource && !compact && wrap.clientWidth < 1080));
-    wrap.classList.toggle("compact-table", compact && innerWidth >= 1024 && wrap.clientWidth < 1080);
+    const narrow = wrap.clientWidth < 1080;
+    const records = innerWidth <= 1023 || (resource && !compact && narrow);
+    wrap.classList.toggle("compact-table", compact && innerWidth >= 1024 && narrow);
+    if (wrap.classList.contains("records") === records && table.tBodies[0].rows[0]?.cells[0]?.hasAttribute("data-label")) return;
+    wrap.classList.toggle("records", records);
     const headers = [...table.tHead.rows[0].cells].map((cell) => cell.textContent);
-    const records = wrap.classList.contains("records");
     [...table.tBodies[0].rows].forEach((row) => [...row.cells].forEach((cell, index) => {
       cell.dataset.label = headers[index] || "";
       // The thead stays in the accessibility tree as the only column-name
@@ -526,6 +519,12 @@ function refreshLayout() {
   });
 }
 window.addEventListener("resize", refreshLayout);
+let contentWidth = 0;
+new ResizeObserver(([entry]) => {
+  if (contentWidth === entry.contentRect.width) return;
+  contentWidth = entry.contentRect.width;
+  refreshLayout();
+}).observe($("#content"));
 function captureMotion() {
   if (firstRender || reducedMotion.matches || ScreenLock.isLocked) return;
   const previousTab = $('.tabs [aria-selected="true"]');
@@ -560,6 +559,28 @@ function captureMotion() {
       }
     }
   };
+}
+function renderNavigation() {
+  const sidebar = $("#sidebar");
+  const structure = `${I18n.locale}:${state.docker}:${state.stage}`;
+  if (sidebar.dataset.structure !== structure) {
+    sidebar.dataset.structure = structure;
+    const sidebarLink = ([id, label, symbol]) => state.docker
+      ? I18n.html`<a href="#/${id}" title="${esc(I18n.t(label))}">${icon(symbol)}<span class="nav-label">${I18n.t(label)}</span></a>`
+      : I18n.html`<span class="nav-disabled" title="${esc(I18n.t(label))}" aria-disabled="true">${icon(symbol)}<span class="nav-label">${I18n.t(label)}</span></span>`;
+    sidebar.innerHTML = I18n.html`<nav>${navItems
+      .filter(([id]) => id !== "settings" && (state.stage !== "p0" || id !== "containers"))
+      .map(sidebarLink).join("")}
+      ${state.docker ? button(icon("search") + I18n.t("快速跳转"), "command-palette", "drawer-command ghost", "", false) : ""}
+      <div class="sidebar-bottom">${sidebarLink(navItems.find(([id]) => id === "settings"))}</div>
+    </nav>`;
+  }
+  for (const link of $$("nav a", sidebar)) {
+    const current = link.hash === `#/${state.route}`;
+    link.classList.toggle("active", current);
+    if (current) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
 }
 function render() {
   const animateChanges = captureMotion();
@@ -597,26 +618,26 @@ function render() {
   document.documentElement.classList.toggle("sidebar-collapsed", !!state.sidebarCollapsed);
   const isDark = document.documentElement.classList.contains("dark");
   const title = state.docker ? navItems.find((n) => n[0] === state.route)[1] : "安装 Docker";
-  const sidebarLink = ([id, label, symbol]) =>
-    state.docker
-      ? I18n.html`<a href="#/${id}" title="${esc(I18n.t(label))}" class="${id === state.route ? "active" : ""}" ${id === state.route ? 'aria-current="page"' : ""}>${icon(symbol)}<span class="nav-label">${I18n.t(label)}</span>${id === "deploy" && state.deploy?.running ? '<span class="dot info"></span>' : ""}</a>`
-      : I18n.html`<span class="nav-disabled" title="${esc(I18n.t(label))}" aria-disabled="true">${icon(symbol)}<span class="nav-label">${I18n.t(label)}</span></span>`;
-  $("#sidebar").innerHTML =
-    I18n.html`<nav>${navItems
-      .filter(([id]) => id !== "settings" && (state.stage !== "p0" || id !== "containers"))
-      .map(sidebarLink).join("")}
-      ${state.docker ? button(icon("search") + I18n.t("快速跳转"), "command-palette", "drawer-command ghost", "", false) : ""}
-      <div class="sidebar-bottom">
-        ${sidebarLink(navItems.find(([id]) => id === "settings"))}
-      </div>
-    </nav>`;
-  $("#topbar").innerHTML =
-    I18n.html`<div class="row">${ib("menu", "打开导航", "menu", `aria-controls="sidebar" aria-expanded="${$("#sidebar").classList.contains("open")}"`)}${ib("panelLeft", "折叠侧栏", "sidebar-toggle", `aria-pressed="${!!state.sidebarCollapsed}"`)}<a class="brand" href="#/dashboard"><svg class="brand-mark" viewBox="0 0 36 36" aria-hidden="true"><rect x="5" y="9" width="11" height="18" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 14h5M8 18h5M8 22h4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path class="brand-transfer" d="M17.5 18h5m-2.5-2.5L22.5 18 20 20.5" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><rect x="24" y="8" width="8" height="20" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M27 13h2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle class="brand-transfer-dot" cx="28" cy="23" r="1.25"/></svg>devingPanel</a></div><div class="top-actions">${state.docker ? ib("eye", "原型预览选项", "preview") : ""}${state.docker ? button(I18n.html`${icon("search")}<span>${I18n.t("快速跳转…")}</span><kbd>Ctrl+K</kbd>`, "command-palette", "command-trigger", "", false) : ""}<span class="row docker-status"><span class="dot ${state.docker ? "success" : "destructive"}" aria-hidden="true"></span><span class="docker-symbol ${state.docker ? "success" : "destructive"}" aria-hidden="true">${icon(state.docker ? "check" : "close")}</span><span class="docker-label">${state.docker ? I18n.t("本地 Docker 可用") : I18n.t("Docker 不可用")}</span></span>${ScreenLock.isEnabled() ? ib("lock", "立即锁屏", "screen-lock") : ""}${button(icon(isDark ? "sun" : "moon"), "theme", "ghost icon-btn", `aria-label="${I18n.t(isDark ? "切换至浅色" : "切换至深色")}" title="${I18n.t(isDark ? "切换至浅色" : "切换至深色")}"`)}</div>${state.deploy?.running ? I18n.t('<div class="global-progress" aria-label="发布进行中"></div>') : ""}`;
-  $('#topbar [data-action="menu"]').classList.add("mobile-menu");
-  $('#topbar [data-action="sidebar-toggle"]').classList.add("desktop-only");
-  const onlineCount = hosts.filter((h) => h.online).length;
-  const dockCount = state.dock?.tabs?.length || 0;
-  $("#statusbar").innerHTML = I18n.html`<div class="row"><span>${esc(I18n.t("在线主机"))} ${onlineCount}/${hosts.length}</span>${state.deploy?.running ? I18n.html`<span class="statusbar-sep release-indicator"></span><a href="#/deploy" class="info release-indicator">${esc(state.deploy.project)} · ${I18n.t("进行中")}</a>` : ""}${dockCount ? I18n.html`<span class="statusbar-sep"></span>${button(I18n.html`${icon("terminal")}<span>${I18n.t("底部工作区")} (${dockCount})</span>`, "dock-toggle", "ghost statusbar-btn", "", false)}` : ""}</div><span class="muted">v0.1</span>`;
+  renderNavigation();
+  const toolbar = $("#topbar");
+  const structure = `${I18n.locale}:${state.docker}:${ScreenLock.isEnabled()}`;
+  if (toolbar.dataset.structure !== structure) {
+    toolbar.dataset.structure = structure;
+    toolbar.innerHTML = I18n.html`<div class="row">
+      ${ib("menu", "打开导航", "menu", `aria-controls="sidebar" aria-expanded="${$("#sidebar").classList.contains("open")}"`)}
+      ${ib("panelLeft", "折叠侧栏", "sidebar-toggle", `aria-pressed="${!!state.sidebarCollapsed}"`)}
+      <a class="brand" href="#/dashboard"><svg class="brand-mark" viewBox="0 0 36 36" aria-hidden="true"><rect x="5" y="9" width="11" height="18" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 14h5M8 18h5M8 22h4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path class="brand-transfer" d="M17.5 18h5m-2.5-2.5L22.5 18 20 20.5" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><rect x="24" y="8" width="8" height="20" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M27 13h2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle class="brand-transfer-dot" cx="28" cy="23" r="1.25"/></svg>devingPanel</a>
+    </div><div class="top-actions">
+      ${state.docker ? ib("eye", "原型预览选项", "preview") : ""}
+      ${state.docker ? button(I18n.html`${icon("search")}<span>${I18n.t("快速跳转…")}</span><kbd>Ctrl+K</kbd>`, "command-palette", "command-trigger", "", false) : ""}
+      <span class="row docker-status"><span class="dot ${state.docker ? "success" : "destructive"}" aria-hidden="true"></span><span class="docker-symbol ${state.docker ? "success" : "destructive"}" aria-hidden="true">${icon(state.docker ? "check" : "close")}</span><span class="docker-label">${state.docker ? I18n.t("本地 Docker 可用") : I18n.t("Docker 不可用")}</span></span>
+      ${ScreenLock.isEnabled() ? ib("lock", "立即锁屏", "screen-lock") : ""}
+      ${button(icon(isDark ? "sun" : "moon"), "theme", "ghost icon-btn", `aria-label="${I18n.t(isDark ? "切换至浅色" : "切换至深色")}" title="${I18n.t(isDark ? "切换至浅色" : "切换至深色")}"`)}
+    </div>`;
+    $('#topbar [data-action="menu"]').classList.add("mobile-menu");
+    $('#topbar [data-action="sidebar-toggle"]').classList.add("desktop-only");
+  }
+  syncReleaseIndicators();
   renderDock();
   if (!state.docker) {
     $("#content").innerHTML = dockerSetup();
@@ -779,6 +800,30 @@ function lastHostStatus(host) {
   if (host.online) return "在线";
   return host.refreshedAt || host.checked ? "离线" : "尚未检测";
 }
+function hostBadge(host) {
+  const missing = state.previewDockerMissing && host.id === 1;
+  return badge(missing ? "Docker 未安装" : lastHostStatus(host),
+    missing ? "warning" : host.online ? "success" : "destructive");
+}
+function hostFacts(host) {
+  const available = !!host.refreshedAt;
+  return [
+    ["用户", host.user],
+    ["分组", host.group],
+    ...(state.stage !== "p0" ? [["容器数", available ? host.containers : "--"]] : []),
+    ...["cpu", "memory", "disk"].map((key, index) => [["CPU", "内存", "磁盘"][index], available ? `${host[key]}%` : "--"]),
+    ["最近连接", host.refreshedAt || I18n.t("尚无成功连接")],
+  ];
+}
+function hostMenuItems(id) {
+  return [
+    go("详情", `hosts/${id}`, "ghost"),
+    button("连接", `host-connect:${id}`, "ghost"),
+    button("编辑", `host-edit:${id}`, "ghost"),
+    button("复制", `host-copy:${id}`, "ghost"),
+    button("删除", `host-delete:${id}`, "ghost destructive"),
+  ];
+}
 function hostsPage() {
   if (state.id) return hostDetail();
   const q = state.hostQuery.trim().toLowerCase();
@@ -788,10 +833,10 @@ function hostsPage() {
       : hosts.filter((h) => state.group === "all" || h.group === state.group);
   const visibleCount = items.filter((h) => matchesHost(h, q)).length;
   return (
-    head("主机", button(icon("plus") + "添加主机", "host-new", "primary")) +
+    head("主机", button("添加主机", "host-new", "primary")) +
     demoNote() +
     resourceBar(I18n.msg`共 ${visibleCount} 台主机`, I18n.html`<div class="resource-controls host-list-controls">
-      ${select("host-group", [["all", "全部分组"], ...hostGroups, ...(hosts.some((host) => host.group === "未分组") ? ["未分组"] : [])], state.group, 'class="inline-select" aria-label="主机分组"')}${button(icon("settings") + I18n.t("管理分组"), "host-groups", "", "", false)}
+      ${select("host-group", [["all", "全部分组"], ...hostGroups, ...(hosts.some((host) => host.group === "未分组") ? ["未分组"] : [])], state.group, 'class="inline-select" aria-label="主机分组"')}${button("管理分组", "host-groups")}
       ${input("host-filter", state.hostQuery, 'type="search" class="inline-filter" placeholder="过滤主机名、IP 或分组…" aria-label="过滤主机"')}
     </div>`) +
     I18n.html`<section class="card resource-table host-list" aria-label="${I18n.t("主机")}">${items.length
@@ -810,24 +855,13 @@ function hostsPage() {
               "操作",
             ],
             items.map((h) => {
-              const missing = state.previewDockerMissing && h.id === 1;
-              const available = !!h.refreshedAt;
-              const facts = [
-                ["用户", h.user],
-                ["分组", h.group],
-                ...(state.stage !== "p0" ? [["容器数", available ? h.containers : "--"]] : []),
-                ...["cpu", "memory", "disk"].map((key, index) => [["CPU", "内存", "磁盘"][index], available ? `${h[key]}%` : "--"]),
-                ["最近连接", h.refreshedAt || I18n.t("尚无成功连接")],
-              ];
+              const facts = hostFacts(h);
               return row([
-                badge(
-                  missing ? I18n.t("Docker 未安装") : I18n.t(lastHostStatus(h)),
-                  missing ? "warning" : h.online ? "success" : "destructive",
-                ),
+                hostBadge(h),
                 I18n.html`<a class="resource-name" href="#/hosts/${h.id}"><strong>${esc(h.name)}</strong></a>`,
                 I18n.html`<span class="mono">${esc(h.address)}:${h.port}</span>`,
-                ...facts.map(([, value]) => esc(value)),
-                I18n.html`<div class="actions">${ib("refresh", "刷新主机数据", `host-refresh:${h.id}`)}${menu([go("详情", `hosts/${h.id}`, "ghost", "eye"), button(icon("terminal") + I18n.t("连接"), `host-connect:${h.id}`, "ghost", "", false), button(icon("pencil") + I18n.t("编辑"), `host-edit:${h.id}`, "ghost", "", false), button(icon("copy") + I18n.t("复制"), `host-copy:${h.id}`, "ghost", "", false), button(icon("trash") + I18n.t("删除"), `host-delete:${h.id}`, "ghost destructive", "", false)])}</div>
+                ...facts.map(([, value]) => `<span class="host-fact">${esc(value)}</span>`),
+                I18n.html`<div class="actions">${ib("refresh", "刷新主机数据", `host-refresh:${h.id}`)}${menu(hostMenuItems(h.id))}</div>
                 ${resourceDetails("更多主机信息", facts, "compact-host-facts")}`,
               ], `data-context="host:${h.id}"`);
             }),
@@ -907,7 +941,7 @@ function hostDetail() {
     I18n.html`<div class="breadcrumb">${go("主机", "hosts", "link")}${icon("chevron")}<span>${esc(h.name)}</span></div>` +
     dataHead(
       esc(h.name),
-      button(icon("terminal") + I18n.t("连接"), `host-connect:${h.id}`, h.online ? "primary" : "", "", false) + button("测试连接", `host-test:${h.id}`) + button("编辑", `host-edit:${h.id}`) +
+      button("连接", `host-connect:${h.id}`, h.online ? "primary" : "") + button("测试连接", `host-test:${h.id}`) + button("编辑", `host-edit:${h.id}`) +
         (state.stage !== "p0" ? go("打开容器管理", `containers/${h.id}`, "ghost") + go("镜像管理", `containers/${h.id}/images`, "ghost") : ""),
       I18n.html`<div class="object-meta">${badge(missingDocker ? "Docker 未安装" : h.online ? "在线" : "离线", missingDocker ? "warning" : h.online ? "success" : "destructive")}<span class="mono">${esc(h.address)}:${h.port}</span><span>${esc(h.group)}</span></div>`,
     ) +
@@ -930,7 +964,7 @@ function project() {
 function projectsPage() {
   if (state.id) return projectDetail();
   return (
-    head("项目", button("导入已配置项目", "project-import") + button(icon("plus") + "新建项目", "project-new", "primary")) +
+    head("项目", button("导入已配置项目", "project-import") + button("新建项目", "project-new", "primary")) +
     resourceBar(I18n.msg`${I18n.t("项目")} · ${state.view === "empty" ? 0 : projects.length} 项`, I18n.html`<p class="demo-note muted">发布记录和主机状态为演示数据。</p>`) +
     I18n.html`<section class="card resource-table project-list">${
       state.view === "empty" || !projects.length
@@ -956,7 +990,7 @@ function projectsPage() {
   );
 }
 function kvRows(values = [], env = false) {
-  return I18n.html`<div class="kv-list">${values.map(([k, v]) => I18n.html`<div class="kv-row">${input("key", k, 'placeholder="KEY" aria-label="变量名" class="mono"')}${input("value", v, I18n.msg`placeholder="VALUE" aria-label="变量值" ${env ? 'type="password"' : ""}`)}${env ? I18n.html`${ib("eye", "切换掩码", "reveal")}<label><input type="checkbox" name="sensitive" checked>敏感</label>` : ""}${ib("trash", "删除行", "remove-row")}</div>`).join("")}</div>${button(icon("plus") + "添加变量", env ? "env-add" : "arg-add", "ghost")}`;
+  return I18n.html`<div class="kv-list">${values.map(([k, v]) => I18n.html`<div class="kv-row">${input("key", k, 'placeholder="KEY" aria-label="变量名" class="mono"')}${input("value", v, I18n.msg`placeholder="VALUE" aria-label="变量值" ${env ? 'type="password"' : ""}`)}${env ? I18n.html`${ib("eye", "切换掩码", "reveal")}<label><input type="checkbox" name="sensitive" checked>敏感</label>` : ""}${ib("trash", "删除行", "remove-row")}</div>`).join("")}</div>${button("添加变量", env ? "env-add" : "arg-add", "ghost")}`;
 }
 function manifestFor(p) {
   if (!p.manifest) p.manifest = {
@@ -1179,14 +1213,14 @@ function manifestEditor(p, tab) {
   const m = manifestFor(p);
   if (tab === "basic") {
     const status = p.directoryHandle ? p.manifestSource === null ? "目录中尚无 devingpanel.yaml，保存时创建" : "已读取 devingpanel.yaml" : "尚未授权本地代码目录";
-    return editorSection("基本信息", "", I18n.html`<div class="stack">${field("项目名", input("manifest-name", p.nameDraft, 'required'))}<div class="directory-field"><label for="local-directory">${I18n.t("本地代码目录")}</label><div class="row">${input("path", p.directoryHandle?.name || p.path, 'id="local-directory" readonly class="mono grow"')}${button(icon("folder") + I18n.t("选择目录"), "manifest-connect", "", "", false)}</div><small class="muted">${I18n.t(status)}</small></div></div>`);
+    return editorSection("基本信息", "", I18n.html`<div class="stack">${field("项目名", input("manifest-name", p.nameDraft, 'required'))}<div class="directory-field"><label for="local-directory">${I18n.t("本地代码目录")}</label><div class="row">${input("path", p.directoryHandle?.name || p.path, 'id="local-directory" readonly class="mono grow"')}${button("选择目录", "manifest-connect")}</div><small class="muted">${I18n.t(status)}</small></div></div>`);
   }
-  if (tab === "build") return editorSection("构建配置", "多个服务共用项目根目录作为构建上下文。", I18n.html`<div class="stack">${p.restoreNeedsReview ? I18n.t('<div class="notice warning">该项目来自配置备份。请核对本地路径和 Compose 文件、补齐构建参数值，再保存确认；连接凭据和环境变量需重新配置。</div>') : ""}${m.builds.length > 1 ? I18n.t('<div class="notice warning">多构建页面仅供流程评审；当前原型发布动画只模拟单构建，开始发布已禁用。</div>') : ""}${manifestTagField(m.tag)}${m.builds.map((b, i) => I18n.html`<div class="manifest-item"><div class="row between"><h3>${I18n.t(I18n.msg`构建 ${i + 1}`)}</h3><div class="actions">${ib("up", "上移", `manifest-build-up:${i}`, i === 0 ? "disabled" : "")}${ib("down", "下移", `manifest-build-down:${i}`, i === m.builds.length - 1 ? "disabled" : "")}${ib("trash", "删除构建", `manifest-build-remove:${i}`, m.builds.length === 1 ? "disabled" : "")}</div></div><div class="form-grid">${field("构建服务", input(`manifest-service-${i}`, b.service, 'class="mono"'))}${field("Dockerfile", input(`manifest-dockerfile-${i}`, b.dockerfile, 'class="mono"'))}${field("镜像名", input(`manifest-image-${i}`, b.image, 'class="mono"'))}${field("目标平台", select(`manifest-platform-${i}`, [["auto", "按主机自动（默认）"], "linux/amd64", "linux/arm64"], b.platform))}</div><div><h3>Build args</h3>${(b.args || []).map(([key, value], j) => I18n.html`<div class="kv-row">${input(`manifest-arg-key-${i}-${j}`, key, I18n.msg`placeholder="KEY" class="mono" aria-label="${esc(I18n.t(I18n.msg`构建 ${i + 1} 参数 ${j + 1} 名称`))}"`)}${input(`manifest-arg-value-${i}-${j}`, value, I18n.msg`placeholder="VALUE" aria-label="${esc(I18n.t(I18n.msg`构建 ${i + 1} 参数 ${j + 1} 值`))}"`)}${ib("trash", "删除行", `manifest-arg-remove:${i}:${j}`)}</div>`).join("")}${button(icon("plus") + "添加参数", `manifest-arg-add:${i}`)}</div></div>`).join("")}${button(icon("plus") + "添加构建", "manifest-build-add")}<div class="notice muted">构建参数会以明文写入项目文件。请勿填写密码或令牌。</div></div>`);
-  if (tab === "compose") return editorSection("Compose", "按列表顺序合并；首个文件必须位于项目根目录。", I18n.html`<div class="stack">${m.files.map((file, i) => I18n.html`<div class="file-row"><span>${i + 1}.</span>${input(`manifest-file-${i}`, file, I18n.msg`class="mono grow" aria-label="${esc(I18n.t(I18n.msg`Compose 文件 ${i + 1}`))}"`)}${ib("up", "上移", `manifest-file-up:${i}`, i === 0 ? "disabled" : "")}${ib("down", "下移", `manifest-file-down:${i}`, i === m.files.length - 1 ? "disabled" : "")}${ib("trash", "移除", `manifest-file-remove:${i}`)}</div>`).join("")}${button(icon("plus") + "添加 Compose 文件", "manifest-file-add")}${m.files[0]?.includes("/") || m.files[0]?.includes("\\") ? I18n.t('<div class="notice warning">首个 Compose 文件必须位于项目根目录。</div>') : ""}<div class="notice muted">${I18n.t("桌面端保存时会按构建服务的镜像名创建缺失的 Compose 文件。发布时自动应用本次构建标签。")}</div></div>`);
+  if (tab === "build") return editorSection("构建配置", "多个服务共用项目根目录作为构建上下文。", I18n.html`<div class="stack">${p.restoreNeedsReview ? I18n.t('<div class="notice warning">该项目来自配置备份。请核对本地路径和 Compose 文件、补齐构建参数值，再保存确认；连接凭据和环境变量需重新配置。</div>') : ""}${m.builds.length > 1 ? I18n.t('<div class="notice warning">多构建页面仅供流程评审；当前原型发布动画只模拟单构建，开始发布已禁用。</div>') : ""}${manifestTagField(m.tag)}${m.builds.map((b, i) => I18n.html`<div class="manifest-item"><div class="row between"><h3>${I18n.t(I18n.msg`构建 ${i + 1}`)}</h3><div class="actions">${ib("up", "上移", `manifest-build-up:${i}`, i === 0 ? "disabled" : "")}${ib("down", "下移", `manifest-build-down:${i}`, i === m.builds.length - 1 ? "disabled" : "")}${ib("trash", "删除构建", `manifest-build-remove:${i}`, m.builds.length === 1 ? "disabled" : "")}</div></div><div class="form-grid">${field("构建服务", input(`manifest-service-${i}`, b.service, 'class="mono"'))}${field("Dockerfile", input(`manifest-dockerfile-${i}`, b.dockerfile, 'class="mono"'))}${field("镜像名", input(`manifest-image-${i}`, b.image, 'class="mono"'))}${field("目标平台", select(`manifest-platform-${i}`, [["auto", "按主机自动（默认）"], "linux/amd64", "linux/arm64"], b.platform))}</div><div><h3>Build args</h3>${(b.args || []).map(([key, value], j) => I18n.html`<div class="kv-row">${input(`manifest-arg-key-${i}-${j}`, key, I18n.msg`placeholder="KEY" class="mono" aria-label="${esc(I18n.t(I18n.msg`构建 ${i + 1} 参数 ${j + 1} 名称`))}"`)}${input(`manifest-arg-value-${i}-${j}`, value, I18n.msg`placeholder="VALUE" aria-label="${esc(I18n.t(I18n.msg`构建 ${i + 1} 参数 ${j + 1} 值`))}"`)}${ib("trash", "删除行", `manifest-arg-remove:${i}:${j}`)}</div>`).join("")}${button("添加参数", `manifest-arg-add:${i}`)}</div></div>`).join("")}${button("添加构建", "manifest-build-add")}<div class="notice muted">构建参数会以明文写入项目文件。请勿填写密码或令牌。</div></div>`);
+  if (tab === "compose") return editorSection("Compose", "按列表顺序合并；首个文件必须位于项目根目录。", I18n.html`<div class="stack">${m.files.map((file, i) => I18n.html`<div class="file-row"><span>${i + 1}.</span>${input(`manifest-file-${i}`, file, I18n.msg`class="mono grow" aria-label="${esc(I18n.t(I18n.msg`Compose 文件 ${i + 1}`))}"`)}${ib("up", "上移", `manifest-file-up:${i}`, i === 0 ? "disabled" : "")}${ib("down", "下移", `manifest-file-down:${i}`, i === m.files.length - 1 ? "disabled" : "")}${ib("trash", "移除", `manifest-file-remove:${i}`)}</div>`).join("")}${button("添加 Compose 文件", "manifest-file-add")}${m.files[0]?.includes("/") || m.files[0]?.includes("\\") ? I18n.t('<div class="notice warning">首个 Compose 文件必须位于项目根目录。</div>') : ""}<div class="notice muted">${I18n.t("桌面端保存时会按构建服务的镜像名创建缺失的 Compose 文件。发布时自动应用本次构建标签。")}</div></div>`);
   if (tab === "targets") {
     const targets = targetDraftFor(p);
     const suggestions = (id, values) => `<datalist id="${id}">${[...new Set(values)].map(value => `<option value="${esc(value)}"></option>`).join("")}</datalist>`;
-    return editorSection("目标主机", "按本地绑定顺序发布；组名和别名须在本机唯一匹配。", I18n.html`<div class="stack">${suggestions("target-groups", hosts.map(h => h.group))}${suggestions("target-aliases", hosts.map(h => h.name))}${targets.map((target, i) => I18n.html`<div class="manifest-target"><span>${i + 1}.</span>${field("主机组", input(`manifest-group-${i}`, target.group, 'list="target-groups"'))}${field("主机别名", input(`manifest-host-${i}`, target.host, 'list="target-aliases"'))}${ib("up", "上移", `manifest-target-up:${i}`, i === 0 ? "disabled" : "")}${ib("down", "下移", `manifest-target-down:${i}`, i === targets.length - 1 ? "disabled" : "")}${ib("trash", "移除", `manifest-target-remove:${i}`)}</div>`).join("")}${button(icon("plus") + "添加目标", "manifest-target-add")}${targets.some((t) => hosts.filter((h) => h.group === t.group && h.name === t.host).length !== 1) || state.previewYamlError ? I18n.t('<div class="notice warning">目标主机缺失或名称不唯一；需管理员先配置主机和可信指纹，发布保持禁用。</div>') : ""}<div class="notice muted">目标绑定不写入 devingpanel.yaml。原型保存后仅在当前会话有效；正式客户端写入本机 SQLite。</div></div>`);
+    return editorSection("目标主机", "按本地绑定顺序发布；组名和别名须在本机唯一匹配。", I18n.html`<div class="stack">${suggestions("target-groups", hosts.map(h => h.group))}${suggestions("target-aliases", hosts.map(h => h.name))}${targets.map((target, i) => I18n.html`<div class="manifest-target"><span>${i + 1}.</span>${field("主机组", input(`manifest-group-${i}`, target.group, 'list="target-groups"'))}${field("主机别名", input(`manifest-host-${i}`, target.host, 'list="target-aliases"'))}${ib("up", "上移", `manifest-target-up:${i}`, i === 0 ? "disabled" : "")}${ib("down", "下移", `manifest-target-down:${i}`, i === targets.length - 1 ? "disabled" : "")}${ib("trash", "移除", `manifest-target-remove:${i}`)}</div>`).join("")}${button("添加目标", "manifest-target-add")}${targets.some((t) => hosts.filter((h) => h.group === t.group && h.name === t.host).length !== 1) || state.previewYamlError ? I18n.t('<div class="notice warning">目标主机缺失或名称不唯一；需管理员先配置主机和可信指纹，发布保持禁用。</div>') : ""}<div class="notice muted">目标绑定不写入 devingpanel.yaml。原型保存后仅在当前会话有效；正式客户端写入本机 SQLite。</div></div>`);
   }
   return "";
 }
@@ -1438,7 +1472,7 @@ function releaseRun(d, locked) {
     ])))}
     <details class="release-log">
       <summary>构建日志</summary>
-      <div class="row between"><small>演示日志 · 桌面端也可保存为文本文件</small>${button(icon("copy") + "复制日志", "copy-log", "ghost")}</div>
+      <div class="row between"><small>演示日志 · 桌面端也可保存为文本文件</small>${button("复制日志", "copy-log", "ghost")}</div>
       <pre class="log" id="build-log" tabindex="0" translate="no">${esc(d.logs.join("\n"))}</pre>
     </details>
     <div class="actions release-step-actions" id="release-next" ${locked ? "hidden" : ""}>${button("准备下一次发布", "deploy-new", "primary")}</div>
@@ -1709,7 +1743,7 @@ function groupNameIssue(name, current = "") {
   return "";
 }
 function manageHostGroups(editIndex = -1, draft = $('#dialog[open] [name="group-name"]')?.value || "") {
-  modal("管理分组", I18n.html`<div class="stack"><form id="group-create-form" class="group-entry"><input name="group-name" value="${esc(draft)}" required maxlength="64" placeholder="${I18n.t("新分组名称")}" aria-label="${I18n.t("新分组名称")}">${button(icon("plus") + I18n.t("创建分组"), "group-create", "primary", "", false)}</form><div class="group-list">${hostGroups.map((name, index) => {
+  modal("管理分组", I18n.html`<div class="stack"><form id="group-create-form" class="group-entry"><input name="group-name" value="${esc(draft)}" required maxlength="64" placeholder="${I18n.t("新分组名称")}" aria-label="${I18n.t("新分组名称")}">${button("创建分组", "group-create", "primary")}</form><div class="group-list">${hostGroups.map((name, index) => {
     const count = hosts.filter((host) => host.group === name).length;
     return I18n.html`<div class="group-row">${editIndex === index ? I18n.html`<div class="group-entry"><input name="rename-group" value="${esc(name)}" required maxlength="64" aria-label="${I18n.t("分组名称")}">${ib("check", "保存", `group-rename-save:${index}`)}${ib("close", "取消", "host-groups")}</div>` : I18n.html`<span class="grow">${esc(name)} <small>${count} ${I18n.t("台主机")}</small></span>${ib("pencil", "重命名分组", `group-rename:${index}`)}${ib("trash", "删除分组", `group-delete:${index}`)}`}</div>`;
   }).join("")}</div></div>`, button("关闭", "close"));
@@ -1731,9 +1765,9 @@ function hostForm(id = 0, copyId = 0) {
       ${field("认证方式", segment("auth", [["password", "密码"], ["key", "使用凭据"], ["none", "无密码"]], h?.auth || "password"))}
       ${field("用户名", input("user", h?.user || "root", "required"))}
       <div id="auth-input"></div>
-      <div class="field"><label for="host-group-select">${I18n.t("分组")}</label><div class="host-group-control">${select("group", [["", "(无分组)"], ...hostGroups.map((group) => [group, group])], h?.group === "未分组" ? "" : h?.group || "", 'id="host-group-select"')}${ib("plus", "新建分组", "host-group-new")}</div><div id="new-host-group" class="group-entry" hidden><input name="new-host-group" maxlength="64" placeholder="${I18n.t("新分组名称")}" aria-label="${I18n.t("新分组名称")}">${ib("check", "创建分组", "host-group-create")}${ib("close", "取消", "host-group-new")}</div></div>
+      <div class="field"><label for="host-group-select">${I18n.t("分组")}</label><div class="host-group-control">${select("group", [["", "(无分组)"], ...hostGroups.map((group) => [group, group])], h?.group === "未分组" ? "" : h?.group || "", 'id="host-group-select"')}${ib("plus", "新建分组", "host-group-new")}</div><div id="new-host-group" class="group-entry" hidden><input name="new-host-group" maxlength="64" placeholder="${I18n.t("新分组名称")}" aria-label="${I18n.t("新分组名称")}">${button("创建分组", "host-group-create")}${button("取消", "host-group-new", "ghost")}</div></div>
       ${field("连接方式", segment("connection-mode", [["direct", "直接连接"], ["jump", "SSH 跳板"], ["proxy", "代理连接"]], h?.connectionMode || "direct"))}
-      <div id="jump-settings" class="host-connection-panel" hidden><p class="muted">依次经过跳板主机连接到当前主机，可添加多台。</p><small>桌面端会逐台核对跳板指纹，再核对目标主机指纹。</small><div id="jump-hosts">${(h?.jumpHostIds?.length ? h.jumpHostIds : [""]).map((hostId) => I18n.html`<div class="host-jump-row">${jumpOptions(hostId)}${ib("trash", "移除跳板主机", "host-jump-remove")}</div>`).join("")}</div>${button(icon("plus") + I18n.t("添加跳板主机"), "host-jump-add", "", "", false)}</div>
+      <div id="jump-settings" class="host-connection-panel" hidden><p class="muted">依次经过跳板主机连接到当前主机，可添加多台。</p><small>桌面端会逐台核对跳板指纹，再核对目标主机指纹。</small><div id="jump-hosts">${(h?.jumpHostIds?.length ? h.jumpHostIds : [""]).map((hostId) => I18n.html`<div class="host-jump-row">${jumpOptions(hostId)}${ib("trash", "移除跳板主机", "host-jump-remove")}</div>`).join("")}</div>${button("添加跳板主机", "host-jump-add")}</div>
       <div id="proxy-settings" class="host-connection-panel stack" hidden>${field("代理类型", select("proxy-type", [["http", "HTTP 代理"], ["socks5", "SOCKS5 代理"]], h?.proxyType || "http"))}<div class="host-address-row">${field("代理地址 *", input("proxy-address", h?.proxyAddress || "", 'placeholder="例如 127.0.0.1" required'))}${field("端口 *", input("proxy-port", h?.proxyPort || "", 'type="number" min="1" max="65535" required'))}</div><div class="host-address-row equal">${field("用户名", input("proxy-user", h?.proxyUser || "", 'placeholder="可选"'))}${field("密码", I18n.html`<span class="host-password">${input("proxy-password", "", 'type="password" autocomplete="off" placeholder="可选"')}${ib("eye", "显示或隐藏密码", "host-password-toggle")}</span>`)}</div><small>目标地址由代理服务器解析；代理不需要认证时，用户名和密码留空。</small></div>
       ${field("备注", I18n.html`<textarea name="note">${esc(h?.note || "")}</textarea>`)}
       ${editing && h.auth === "password" ? I18n.t("<small>桌面端编辑同一连接时，密码留空会保留已保存的密码。</small>") : ""}
@@ -1795,7 +1829,7 @@ function openHostTerminal(id) {
   if (state.dock?.activeKey === key) state.dock.open = false;
   modal(
     "连接",
-    I18n.html`${terminalMarkup(host)}<div class="terminal-foot"><span>${I18n.t("[演示] 未建立远程 SSH 连接，命令不会执行。")}</span><div class="actions">${button(icon("dockBottom") + I18n.t("停靠到底部"), `dock-terminal:${id}`, "ghost", "", false)}</div></div>`,
+    I18n.html`${terminalMarkup(host)}<div class="terminal-foot"><span>${I18n.t("[演示] 未建立远程 SSH 连接，命令不会执行。")}</span><div class="actions">${button("停靠到底部", `dock-terminal:${id}`, "ghost")}</div></div>`,
   );
   $("#dialog").classList.add("terminal-dialog");
   $("#dialog-title")?.insertAdjacentHTML("afterend", I18n.html`<span class="terminal-host-meta mono muted">${esc(host.name)} · ${esc(host.user)}@${esc(host.address)}</span>`);
@@ -1969,7 +2003,7 @@ function historyDetail(id) {
           }</div></details></div>`;
         },
       )
-      .join("")}</div></details><section class="history-log"><div class="row between"><h3>构建日志</h3>${r.logs?.length ? button(icon("copy") + "复制日志", `history-copy-log:${r.id}`, "ghost") : ""}</div><pre class="log" translate="no">${esc(r.logs?.join("\n") || "这条历史记录未保存构建日志。")}</pre></section></div>`,
+      .join("")}</div></details><section class="history-log"><div class="row between"><h3>构建日志</h3>${r.logs?.length ? button("复制日志", `history-copy-log:${r.id}`, "ghost") : ""}</div><pre class="log" translate="no">${esc(r.logs?.join("\n") || "这条历史记录未保存构建日志。")}</pre></section></div>`,
     resumeAvailable ? button("继续批次", `history-resume-batch:${id}`) : "",
     true,
     true,
@@ -2051,7 +2085,7 @@ function showLogs(id) {
     </dl>
     <div class="row wrap between container-log-toolbar">
       <label class="row"><input type="checkbox" name="follow" checked>跟随</label>
-      <div class="actions">${button(icon("dockBottom") + I18n.t("停靠到底部"), `dock-log:${id}`, "ghost", "", false)}${button("停止", `container-stop:${id}`)}${button("重启", `container-restart:${id}`)}</div>
+      <div class="actions">${button("停靠到底部", `dock-log:${id}`, "ghost")}${button("停止", `container-stop:${id}`)}${button("重启", `container-restart:${id}`)}</div>
     </div>
     <pre class="log" id="container-log" translate="no" tabindex="0">${esc(Array.from({ length: 35 }, (_, i) => `2026-10-24 14:${String(i).padStart(2, "0")}:00 INFO [demo] ${i % 4 ? "GET /health 200 OK" : "服务已就绪，监听 0.0.0.0:3000"}`).join("\n"))}</pre>
     <div class="row between container-log-footer"><small>仅显示最近 1000 行 (docker logs) · 演示日志</small>${button("回到底部", "log-bottom", "ghost")}</div>`,
@@ -2377,12 +2411,26 @@ function renderShellProgress() {
   // Overview has no live log; redraw it only when the task's visible state changes.
   const task = $("#dashboard-task");
   if (state.route === "dashboard" && task && task.dataset.state !== dashboardTaskKey(state.deploy)) render();
+  syncReleaseIndicators();
+}
+function syncReleaseIndicators() {
+  const running = state.deploy?.running && !state.deploy.paused;
   const marker = $(".global-progress");
-  if (!state.deploy?.running) {
+  if (running) {
+    if (!marker) $("#topbar").insertAdjacentHTML("beforeend", I18n.html`<div class="global-progress" role="progressbar" aria-label="发布进行中"></div>`);
+    const link = $('#sidebar a[href="#/deploy"]');
+    if (link && !$(".dot", link)) link.insertAdjacentHTML("beforeend", '<span class="dot info"></span>');
+  } else {
     marker?.remove();
     $("#sidebar nav .dot")?.remove();
-    $$("#statusbar .release-indicator").forEach((el) => el.remove());
   }
+  const onlineCount = hosts.filter((host) => host.online).length;
+  const dockCount = state.dock?.tabs?.length || 0;
+  const statusbar = $("#statusbar");
+  const status = JSON.stringify([I18n.locale, onlineCount, hosts.length, running && state.deploy.project, dockCount]);
+  if (statusbar.dataset.status === status) return;
+  statusbar.dataset.status = status;
+  statusbar.innerHTML = I18n.html`<div class="row"><span>${esc(I18n.t("在线主机"))} ${onlineCount}/${hosts.length}</span>${running ? I18n.html`<span class="statusbar-sep release-indicator"></span><a href="#/deploy" class="info release-indicator">${esc(state.deploy.project)} · ${I18n.t("进行中")}</a>` : ""}${dockCount ? I18n.html`<span class="statusbar-sep"></span>${button(I18n.html`${icon("terminal")}<span>${I18n.t("底部工作区")} (${dockCount})</span>`, "dock-toggle", "ghost statusbar-btn", "", false)}` : ""}</div><span class="muted">v0.1</span>`;
 }
 function finishDeploy(d) {
   // A verified host must not end another host's in-flight deployment.
@@ -2936,12 +2984,18 @@ document.addEventListener("click", async (e) => {
   }
   if (action === "host-refresh") {
     const host = hosts.find(h => h.id === Number(id));
-    if (host) {
-      host.checked = true;
-      if (host.online) host.refreshedAt = new Date().toLocaleString();
-    }
-    render();
-    transitionFrom($(`[data-action="host-refresh:${host?.id}"] .icon`), { rotate: "-1turn" }, 240);
+    const hostRow = el.closest("tr");
+    if (!host || !hostRow) return;
+    host.checked = true;
+    if (host.online) host.refreshedAt = new Date().toLocaleString();
+    $(".badge", hostRow).outerHTML = hostBadge(host);
+    const cells = $$(".host-fact", hostRow);
+    const details = $$(".compact-host-facts dd", hostRow);
+    hostFacts(host).forEach(([, value], index) => {
+      cells[index].textContent = value;
+      details[index].textContent = value;
+    });
+    transitionFrom($(".icon", el), { rotate: "-1turn" }, 240);
     return;
   }
   if (action === "host-test") return testHost(id);
@@ -3377,7 +3431,7 @@ document.addEventListener("click", async (e) => {
       await navigator.clipboard.writeText(
         state.deploy?.logs.join("\n") || I18n.t("等待开始发布…"),
       );
-      logCopied(el);
+      toast("日志已复制。", { tone: "success" });
     } catch {
       toast("浏览器不允许访问剪贴板，请选中日志手动复制。", true);
     }
@@ -3388,7 +3442,7 @@ document.addEventListener("click", async (e) => {
     if (!record?.logs?.length) return;
     try {
       await navigator.clipboard.writeText(record.logs.join("\n"));
-      logCopied(el);
+      toast("日志已复制。", { tone: "success" });
     } catch {
       toast("浏览器不允许访问剪贴板，请选中日志手动复制。", true);
     }
@@ -3885,8 +3939,7 @@ document.addEventListener("contextmenu", (e) => {
   const [type, rawId] = tr.dataset.context.split(":");
   let items = "";
   if (type === "host") {
-    const id = Number(rawId);
-    items = go("详情", `hosts/${id}`, "ghost", "eye") + button(icon("terminal") + I18n.t("连接"), `host-connect:${id}`, "ghost", "", false) + button(icon("pencil") + I18n.t("编辑"), `host-edit:${id}`, "ghost", "", false) + button(icon("copy") + I18n.t("复制"), `host-copy:${id}`, "ghost", "", false) + button(icon("trash") + I18n.t("删除"), `host-delete:${id}`, "ghost destructive", "", false);
+    items = hostMenuItems(Number(rawId)).join("");
   } else if (type === "project") {
     const id = Number(rawId);
     const p = projects.find((item) => item.id === id);

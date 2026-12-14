@@ -103,7 +103,7 @@ func (a *App) dashboardHosts() {
 			ui.Column().Style(s.Height(241), s.Justify(s.Center), s.Align(s.Center), s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border)).Children(func() {
 				ui.Icon(shellIcons["server"]).Style(muted, s.Width(36), s.Height(36), s.MarginBottom(12))
 				ui.Text(a.t("添加你的第一台 VPS", "Add your first VPS")).Style(s.FontSize(18), s.FontWeight(s.Semibold), s.MarginBottom(20))
-				ui.PrimaryButton(a.t("添加主机", "Add host")).Style(s.Height(36)).Disabled(a.releaseWorkInProgress).OnClick(func() { a.navigate(hosts); a.hosts.form.Set(newHostForm(localstate.Host{})) })
+				ui.PrimaryButton(a.t("添加主机", "Add host")).Style(a.actionButtonStyle()).Disabled(a.releaseWorkInProgress).OnClick(func() { a.navigate(hosts); a.hosts.form.Set(newHostForm(localstate.Host{})) })
 			})
 		}
 		for _, host := range entries {

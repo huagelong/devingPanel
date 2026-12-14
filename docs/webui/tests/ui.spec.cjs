@@ -468,11 +468,16 @@ test("changing the SSH route after fingerprint confirmation requires a new test"
 test("host menu duplicates configuration without trust or credentials and opens the in-app terminal", async ({ page }) => {
   await page.goto("/#/hosts");
   const source = page.getByRole("row").filter({ hasText: "web-1" });
+  await source.click({ button: "right" });
+  const contextItems = page.locator("#context-menu > *");
+  await expect(contextItems).toHaveText(["详情", "连接", "编辑", "复制", "删除"]);
+  await expect(contextItems.locator("svg.icon")).toHaveCount(0);
+  await page.keyboard.press("Escape");
   await source.locator(".menu > summary").click();
   const menuItems = source.locator(".menu-list > *");
-  await expect(menuItems).toHaveCount(5);
-  for (const item of await menuItems.all()) await expect(item.locator("svg.icon")).toHaveCount(1);
-  await page.screenshot({ path: "test-results/host-menu-icons.png" });
+  await expect(menuItems).toHaveText(["详情", "连接", "编辑", "复制", "删除"]);
+  await expect(menuItems.locator("svg.icon")).toHaveCount(0);
+  await page.screenshot({ path: "test-results/host-menu.png" });
   await source.locator('[data-action="host-connect:1"]').click();
   await expect(page).toHaveURL(/#\/hosts$/);
   await expect(page.locator("#dialog-title")).toHaveText("连接");

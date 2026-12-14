@@ -66,7 +66,7 @@ func (a *App) projectTargetForm(editor *projectEditor) {
 				})
 			}
 			available := slices.DeleteFunc(slices.Clone(hosts), func(host localstate.Host) bool { return slices.Contains(draft, host.ID) })
-			actionWithIcon(ui.Button(""), "plus", func() string { return a.t("添加目标", "Add target") }).Style(s.AlignSelf(s.Start)).Disabled(func() bool { return a.projectChangesBlocked() || len(available) == 0 }).PopoverMenuButton(func(menu *ui.Menu) {
+			ui.Button(func() string { return a.t("添加目标", "Add target") }).Style(a.actionButtonStyle(), s.AlignSelf(s.Start)).Disabled(func() bool { return a.projectChangesBlocked() || len(available) == 0 }).PopoverMenuButton(func(menu *ui.Menu) {
 				for _, host := range available {
 					menu.Item(a.hostGroupLabel(host.Group) + " · " + host.Name + " · " + host.NetworkAddress()).OnClick(func() { editor.targetDraft.Set(append(slices.Clone(draft), host.ID)) })
 				}

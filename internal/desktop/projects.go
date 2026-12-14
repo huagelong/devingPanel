@@ -114,8 +114,8 @@ func (a *App) projectList() {
 			return a.projectChangesBlocked() || (status != "ready" && status != "save-error")
 		}
 		ui.Button(func() string { return a.t("导入已配置项目", "Import configured project") }).
-			Disabled(blocked).OnClick(a.importProject)
-		actionWithIcon(ui.PrimaryButton(""), "plus", func() string { return a.t("新建项目", "New project") }).
+			Style(a.actionButtonStyle()).Disabled(blocked).OnClick(a.importProject)
+		ui.PrimaryButton(func() string { return a.t("新建项目", "New project") }).Style(a.actionButtonStyle()).
 			Disabled(blocked).OnClick(func() { a.projects.creationName.Set(ui.NewSignal("")) })
 	})
 	a.projectCreationDialog()
@@ -146,7 +146,7 @@ func (a *App) projectList() {
 		if noProjects.Get() {
 			ui.Column().Style(panel, s.Align(s.Center), s.Padding(32), s.Gap(12)).Children(func() {
 				ui.Text(func() string { return a.t("还没有项目", "No projects yet") }).Style(section)
-				actionWithIcon(ui.PrimaryButton(""), "plus", func() string { return a.t("新建项目", "New project") }).
+				ui.PrimaryButton(func() string { return a.t("新建项目", "New project") }).Style(a.actionButtonStyle()).
 					Disabled(a.projectChangesBlocked).OnClick(func() { a.projects.creationName.Set(ui.NewSignal("")) })
 			})
 			return

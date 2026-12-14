@@ -2,6 +2,29 @@ const { advanceRelease } = require("./release-wizard.cjs");
 const { test, expect } = require("@playwright/test");
 const { installProjectDirectory, connectProjectDirectory } = require("./project-directory.cjs");
 
+for (const width of [1440, 390]) {
+  test(`business buttons use text and compact tools have names at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 850 });
+    for (const locale of ["zh-CN", "en"]) {
+      await page.goto("/#/hosts");
+      await page.evaluate(language => { I18n.setLocale(language); render(); }, locale);
+      for (const route of ["hosts", "hosts/1", "projects", "projects/1/basic", "projects/1/build", "projects/1/compose", "projects/1/targets", "settings/backup"]) {
+        await page.goto(`/#/${route}`);
+        await expect(page.locator("#content")).toHaveAttribute("data-page", route.split("/")[0]);
+        const buttons = page.locator("#content button:visible");
+        await expect(buttons.first()).toBeVisible();
+        const invalid = await buttons.evaluateAll(elements => elements.filter(element => {
+          const bounds = element.getBoundingClientRect();
+          if (bounds.left < -1 || bounds.right > innerWidth + 1) return true;
+          if (element.matches(".icon-btn")) return !element.getAttribute("aria-label") || !element.title;
+          return !element.textContent.trim() || !!element.querySelector("svg.icon");
+        }).map(element => element.dataset.action));
+        expect(invalid, `${locale} ${route}`).toEqual([]);
+      }
+    }
+  });
+}
+
 test("renaming a group preserves the new group draft", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 850 });
   await page.goto("/#/hosts");

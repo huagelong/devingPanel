@@ -32,6 +32,16 @@ func TestHostListLayout(t *testing.T) {
 			if _, ok := tt.Find("共 1 台主机"); !ok {
 				t.Fatal("missing host count")
 			}
+			buttonHeight := float32(36)
+			if width < 768 {
+				buttonHeight = 44
+			}
+			for _, label := range []string{"添加主机", "管理分组"} {
+				bounds, found := tt.Find(label)
+				if !found || bounds.H != buttonHeight || bounds.X+bounds.W > float32(width) {
+					t.Fatalf("unexpected button bounds for %s: %v", label, bounds)
+				}
+			}
 			if width < 768 {
 				if err := tt.Click("更多主机信息"); err != nil {
 					t.Fatal(err)

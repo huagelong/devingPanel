@@ -61,11 +61,13 @@ func sheetBackdrop(backdrop ui.Element) {
 		s.Dynamic(func() s.Attr { return s.Padding(bar.Get().Height, 0, 0, 0) }))
 }
 
-func actionWithIcon(button ui.Element, icon string, label func() string) ui.Element {
-	return button.Label(label).Style(pressMotion, s.Height(36)).Children(func() {
-		ui.Icon(shellIcons[icon]).Style(s.Width(16), s.Height(16))
-		ui.Text(label).Style(s.SingleLine(true))
-	})
+func (a *App) actionButtonStyle() s.Attr {
+	return s.Of(pressMotion, s.Height(func() float32 {
+		if a.compact.Get() {
+			return 44
+		}
+		return 36
+	}))
 }
 
 func segmentedChoice(selected func() string, busy *ui.Signal[bool], choices [][2]string, pick func(string)) {
@@ -95,10 +97,11 @@ func underlineTab(label func() string, active func() bool, click func()) {
 func iconControl(icon func() *ui.SVG, label func() string, click func()) ui.Element {
 	return ui.ButtonBase().Style(ghostStyle, s.Width(32)).Label(label).OnClick(click).Children(func() { ui.Icon(icon).Style(s.Width(16), s.Height(16)) })
 }
-func (a *App) shellToolbar() {
+func (a *App) shellToolbar() func() {
 	pal := command.NewState()
 	open := func() {
 		if a.dockerReady() {
+			a.menuOpen.Set(false)
 			pal.Open.Set(true)
 		}
 	}
@@ -125,9 +128,9 @@ func (a *App) shellToolbar() {
 		})
 		ui.Show(func() bool { return !a.compact.Get() || bar.Get().Right == 0 }, func() { ui.Text("devingPanel").Style(s.FontWeight(s.Bold)) })
 		ui.Box().Style(s.Grow(1))
-		ui.ButtonBase().Style(ghostStyle).Label(func() string { return a.t("快速跳转", "Quick jump") }).Disabled(a.dockerNavigationDisabled).OnClick(open).Children(func() {
-			ui.Icon(shellIcons["search"])
-			ui.Show(func() bool { return !a.compact.Get() }, func() {
+		ui.Show(func() bool { return !a.compact.Get() }, func() {
+			ui.ButtonBase().Style(ghostStyle).Label(func() string { return a.t("快速跳转", "Quick jump") }).Disabled(a.dockerNavigationDisabled).OnClick(open).Children(func() {
+				ui.Icon(shellIcons["search"])
 				ui.Text(func() string { return a.t("快速跳转…", "Quick jump…") }).Style(muted)
 				ui.Text(ui.ShortcutText(ui.Cmd, ui.KeyK)).Style(s.Background(s.Palette.Surface), s.FontSize(11), s.Padding(2, 4))
 			})
@@ -153,6 +156,19 @@ func (a *App) shellToolbar() {
 			}
 			return shellIcons["moon"]
 		}, a.themeToggleLabel, a.toggleTheme).Disabled(a.settingsLocked)
+		ui.Show(a.releaseRunning, func() {
+			ui.Box().Role(ui.RoleProgress).Label(a.releaseRunningLabel).Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(0), s.Height(2)).Draw(func(painter *ui.Painter, bounds ui.Rect) {
+				phase := float32(0.5)
+				if !painter.ReduceMotion() {
+					phase = float32(painter.Now().UnixMilli()%1600) / 1600
+					painter.AnimationFrame()
+				}
+				segment := bounds
+				segment.W = bounds.W / 5
+				segment.X += (bounds.W+segment.W)*phase - segment.W
+				painter.Clip(bounds, 0, func() { painter.Fill(segment, a.linkColor(), 0) })
+			})
+		})
 	})
 	ui.DynamicOn(a.english.Get, func(_ bool) {
 		pal.Placeholder = a.t("搜索页面、主机或项目…", "Search pages, hosts or projects…")
@@ -200,8 +216,9 @@ func (a *App) shellToolbar() {
 			}
 		})
 	})
+	return open
 }
-func (a *App) navigation(compact bool) {
+func (a *App) navigation(compact bool, openQuickJump func()) {
 	narrow := func() bool { return !compact && a.collapsed.Get() }
 	width := s.Width(func() float32 {
 		if narrow() {
@@ -217,6 +234,14 @@ func (a *App) navigation(compact bool) {
 			dest := page(i)
 			label := func() string { return a.t(n[0], n[1]) }
 			if dest == settings {
+				if compact {
+					label := func() string { return a.t("快速跳转", "Quick jump") }
+					ui.ButtonBase().Label(label).Style(ghostStyle, s.Justify(s.Start), s.Padding(0, 9), s.Height(44)).
+						Disabled(a.dockerNavigationDisabled).OnClick(openQuickJump).Children(func() {
+						ui.Icon(shellIcons["search"]).Style(s.Width(16), s.Height(16))
+						ui.Text(label)
+					})
+				}
 				ui.Box().Style(s.Grow(1))
 			}
 			ui.ButtonBase().Label(label).Disabled(a.dockerNavigationDisabled).Style(ghostStyle, s.Height(36), s.Justify(s.Start), s.Padding(0, 9), s.Overflow(s.Clip), s.Background(func() s.Color {
@@ -241,12 +266,16 @@ func (a *App) onlineHosts() int {
 	}
 	return online
 }
+func (a *App) releaseRunningLabel() string {
+	return a.t("发布进行中", "Release in progress")
+}
+
 func (a *App) shellFooter() {
 	ui.Row().Style(s.Height(44), s.Padding(0, 16), s.Gap(12), s.Align(s.Center), s.Background(a.shellSurface), s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border)).Children(func() {
 		ui.Text(func() string {
 			return fmt.Sprintf(a.t("在线主机 %d/%d", "Online hosts %d/%d"), a.onlineHosts(), len(a.hosts.entries.Get()))
 		}).Style(muted, s.FontSize(12))
-		ui.Show(a.releaseWorkInProgress, func() { ui.Text(func() string { return a.t("发布进行中", "Release in progress") }).Style(muted) })
+		ui.Show(a.releaseRunning, func() { ui.Text(a.releaseRunningLabel).Style(muted) })
 		ui.Box().Style(s.Grow(1))
 		if version := mygo.App.Version(); version != "" {
 			ui.Text("v"+version).Style(muted, s.FontSize(12))

@@ -6,7 +6,72 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/huagelong/devingPanel/internal/localstate"
 )
+
+func TestMotionQuickJump(t *testing.T) {
+	for _, width := range []int{1440, 390} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			app := New(t.Context())
+			app.compact.Set(width < 768)
+			app.docker.Set(dockerStatus{version: "test"})
+			tester := ui.NewTester(app.View, float32(width), 460)
+			defer tester.Close()
+			trigger := "快速跳转"
+			if width < 768 {
+				trigger = "切换侧栏"
+				if _, visible := tester.Find("快速跳转"); visible {
+					t.Fatal("narrow toolbar still contains quick jump")
+				}
+				if err := tester.Click(trigger); err != nil {
+					t.Fatal(err)
+				}
+				tester.Advance(250 * time.Millisecond)
+				captureDesktopLayout(t, tester, "motion-drawer-small.png")
+			}
+			if err := tester.Click("快速跳转"); err != nil {
+				t.Fatal(err)
+			}
+			tester.Advance(250 * time.Millisecond)
+			captureDesktopLayout(t, tester, fmt.Sprintf("motion-jump-%d.png", width))
+			if app.menuOpen.Get() || !tester.Focused("快速跳转") {
+				t.Fatal("quick jump did not take focus")
+			}
+			tester.Key(0, ui.KeyEscape)
+			tester.Advance(250 * time.Millisecond)
+			if !tester.Focused(trigger) {
+				t.Fatal("Escape did not restore toolbar focus")
+			}
+		})
+	}
+}
+
+func TestMotionReleaseIndicator(t *testing.T) {
+	app := New(t.Context())
+	app.docker.Set(dockerStatus{version: "test"})
+	app.release.busy.Set(true)
+	tester := ui.NewTester(app.View, 1440, 720)
+	defer tester.Close()
+	assertIndicator := func(visible bool) {
+		t.Helper()
+		tester.Frame()
+		if tester.HasText("发布进行中") != visible {
+			t.Fatalf("expected running release %t", visible)
+		}
+	}
+	assertIndicator(false)
+	app.release.active.Set(&localstate.ReleaseTask{BatchID: "demo", Result: "running"})
+	assertIndicator(true)
+	tester.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tester.Frame()
+	captureDesktopLayout(t, tester, "motion-release.png")
+	app.release.batchWaiting.Set("demo")
+	assertIndicator(false)
+	app.release.batchWaiting.Set("")
+	assertIndicator(true)
+	app.release.active.Set(&localstate.ReleaseTask{Result: "success"})
+	assertIndicator(false)
+}
 
 func TestMotionProgress(t *testing.T) {
 	percent := ui.NewSignal(float32(15))

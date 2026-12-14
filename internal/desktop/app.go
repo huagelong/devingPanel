@@ -273,7 +273,9 @@ var (
 )
 
 func (a *App) View() {
-	ui.Themed(a.animatedTheme()).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+	view := ui.Current()
+	ui.Watch(a.theme.Get, func(_, _ *ui.Theme) { view.DisableAnimations() })
+	ui.Themed(a.theme).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.Show(func() bool {
 			return a.screenLock.checking.Get() || a.screenLock.unavailable.Get() || a.screenLock.locked.Get()
 		}, func() {
@@ -291,10 +293,10 @@ func (a *App) View() {
 
 func (a *App) workspaceView() {
 	a.hostSnapshots = a.watchHostSamples()
-	a.shellToolbar()
+	openQuickJump := a.shellToolbar()
 	a.confirmationDialog()
 	ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Align(s.Stretch), s.Justify(s.Start)).Children(func() {
-		ui.Show(func() bool { return !a.compact.Get() }, func() { a.navigation(false) })
+		ui.Show(func() bool { return !a.compact.Get() }, func() { a.navigation(false, openQuickJump) })
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Stretch), s.Justify(s.Start)).Children(func() {
 			ui.ScrollView().Style(s.Grow(1), s.MinHeight(0)).Children(func() {
 				// 缩放窗口只更新边距，重建页面会触发表单的凭据清理。
@@ -336,7 +338,7 @@ func (a *App) workspaceView() {
 		backdrop.Style(s.Align(s.Start), s.Justify(s.Start), s.Background(s.RGBA(0, 0, 0, 0.35)),
 			s.Dynamic(func() s.Attr { return s.Padding(max(44, bar.Get().Height), 0, 0, 0) }))
 		drawer.Style(reveal(220, s.X(-32)), s.Width(224), s.Height(s.Fill), s.Background(s.Palette.Background)).Children(func() {
-			a.navigation(true)
+			a.navigation(true, openQuickJump)
 		})
 	})
 	a.renderDockedTerminal()

@@ -211,11 +211,11 @@ func (a *App) hostList() {
 	})
 }
 func (a *App) addHostButton() {
-	actionWithIcon(ui.PrimaryButton(""), "plus", func() string { return a.t("添加主机", "Add host") }).
+	ui.PrimaryButton(func() string { return a.t("添加主机", "Add host") }).
 		Disabled(func() bool {
 			return a.releaseWorkInProgress() || a.dataStatus.Get() == "loading" || a.dataStatus.Get() == "error" || a.hosts.loadFailed.Get()
 		}).
-		Style(s.Height(36)).
+		Style(a.actionButtonStyle()).
 		OnClick(func() { a.hosts.form.Set(newHostForm(localstate.Host{})) })
 }
 func (a *App) hostListEmpty(label func() string, action func()) {

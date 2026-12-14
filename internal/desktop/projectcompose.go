@@ -60,7 +60,7 @@ func (a *App) projectComposeForm(editor *projectEditor) {
 				})
 			}
 		})
-		actionWithIcon(ui.Button(""), "plus", func() string { return a.t("添加 Compose 文件", "Add Compose files") }).
+		ui.Button(func() string { return a.t("添加 Compose 文件", "Add Compose files") }).Style(a.actionButtonStyle()).
 			Disabled(func() bool { return editor.record.Directory == "" || a.projectChangesBlocked() }).
 			Style(s.AlignSelf(s.Start)).OnClick(func() { a.pickComposeFiles(editor) })
 		ui.Text(func() string {

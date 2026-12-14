@@ -66,7 +66,7 @@ func (a *App) hostGroupToolbar() {
 					a.hosts.groupFilter.Set(&value)
 				})
 			})
-			actionWithIcon(ui.Button(""), "settings", func() string { return a.t("管理分组", "Manage groups") }).
+			ui.Button(func() string { return a.t("管理分组", "Manage groups") }).Style(a.actionButtonStyle()).
 				Disabled(a.releaseWorkInProgress).OnClick(func() {
 				a.hosts.groupDialog.Set(&hostGroupDialog{
 					name: ui.NewSignal(""), editing: ui.NewSignal(""), rename: ui.NewSignal(""),
@@ -103,7 +103,7 @@ func (a *App) hostGroupField(form *hostForm) {
 		})
 		ui.Show(creating.Get, func() {
 			a.hostField(name, form.busy, "新分组名称", "New group name", false)
-			actionWithIcon(ui.Button(""), "plus", func() string { return a.t("创建分组", "Create group") }).Disabled(form.busy).
+			ui.Button(func() string { return a.t("创建分组", "Create group") }).Style(a.actionButtonStyle()).Disabled(form.busy).
 				OnClick(func() {
 					a.changeHostGroup("", name.Get(), false, form.busy, form.message, func(group string) {
 						form.group.Set(group)
@@ -132,7 +132,7 @@ func (a *App) renderHostGroupDialog() {
 								a.changeHostGroup("", form.name.Get(), false, form.busy, form.issue, func(string) { form.name.Set("") })
 							}
 							ui.TextInput(form.name).OnSubmit(create).Placeholder(label).Label(label).Style(a.projectFieldStyle(), s.Grow(1), s.MinWidth(0)).Disabled(form.busy)
-							actionWithIcon(ui.PrimaryButton(""), "plus", func() string { return a.t("创建分组", "Create group") }).Disabled(form.busy).OnClick(create)
+							ui.PrimaryButton(func() string { return a.t("创建分组", "Create group") }).Style(a.actionButtonStyle()).Disabled(form.busy).OnClick(create)
 						})
 						ui.Dynamic(func() {
 							for _, group := range a.hosts.groups.Get() {
