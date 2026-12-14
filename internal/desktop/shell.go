@@ -42,6 +42,12 @@ func ghost(label func() string) ui.Element {
 	return ui.ButtonBase().Style(ghostStyle).Label(label).Children(func() { ui.Text(label) })
 }
 
+func sheetBackdrop(backdrop ui.Element) {
+	bar := ui.Current().TitleBar()
+	backdrop.Style(s.Align(s.End), s.Justify(s.Start), s.Background(s.RGBA(0, 0, 0, 0.35)),
+		s.Dynamic(func() s.Attr { return s.Padding(bar.Get().Height, 0, 0, 0) }))
+}
+
 func underlineTab(label func() string, active func() bool, click func()) {
 	ui.ButtonBase().Label(label).Style(ghostStyle, s.Height(36), s.Radius(0), s.BorderWidth(0, 0, 2, 0),
 		s.BorderColor(func() s.Color {
@@ -120,7 +126,7 @@ func (a *App) shellToolbar() {
 		command.Palette(pal, func() []command.Item {
 			var items []command.Item
 			for i, n := range pageNames {
-				items = append(items, command.Item{ID: pageIcons[i], Title: a.t(n[0], n[1]), Keywords: n[0] + " " + n[1], Disabled: a.pageUnavailable(page(i))})
+				items = append(items, command.Item{ID: pageIcons[i], Title: a.t(n[0], n[1]), Keywords: n[0] + " " + n[1], Disabled: a.dockerNavigationDisabled()})
 			}
 			for _, host := range a.hosts.entries.Get() {
 				items = append(items, command.Item{ID: "host/" + strconv.FormatInt(host.ID, 10), Title: host.Name, Detail: host.NetworkAddress(), Keywords: host.Group})
@@ -160,9 +166,6 @@ func (a *App) shellToolbar() {
 		})
 	})
 }
-func (a *App) pageUnavailable(dest page) bool {
-	return a.dockerNavigationDisabled() || dest == containers && !a.operationsPreview
-}
 func (a *App) navigation(compact bool) {
 	narrow := func() bool { return !compact && a.collapsed.Get() }
 	width := s.Width(func() float32 {
@@ -181,7 +184,7 @@ func (a *App) navigation(compact bool) {
 			if dest == settings && !compact {
 				ui.Box().Style(s.Grow(1))
 			}
-			ui.ButtonBase().Label(label).Disabled(func() bool { return a.pageUnavailable(dest) }).Style(ghostStyle, s.Height(36), s.Justify(s.Start), s.Padding(0, 12), s.Background(func() s.Color {
+			ui.ButtonBase().Label(label).Disabled(a.dockerNavigationDisabled).Style(ghostStyle, s.Height(36), s.Justify(s.Start), s.Padding(0, 12), s.Background(func() s.Color {
 				if a.page.Get() == dest {
 					return s.Palette.SurfaceHover
 				}

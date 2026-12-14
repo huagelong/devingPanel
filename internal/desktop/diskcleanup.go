@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/huagelong/devingPanel/internal/localstate"
@@ -17,33 +18,45 @@ type dockerDiskUsage struct {
 	Type, Reclaimable string
 }
 
-func (a *App) requestDiskCleanup(host localstate.Host) {
+type cleanupReview struct {
+	host       localstate.Host
+	instance   string
+	rows       []dockerDiskUsage
+	confirming bool
+}
+
+func (a *App) requestDiskCleanup(page context.Context, host localstate.Host, review *ui.Signal[*cleanupReview]) {
 	if a.store == nil || a.containerBusy.Get() || a.releaseWorkInProgress() {
 		return
 	}
 	a.containerBusy.Set(true)
 	a.containerFeedback.Set("")
 	store := a.store
+	go func() {
+		ctx, cancel := context.WithTimeout(page, 20*time.Second)
+		defer cancel()
+		instance, rows, err := diskCleanupPreview(ctx, store, host)
+		mygo.RunOnMain(func() {
+			a.containerBusy.Set(false)
+			if page.Err() != nil {
+				return
+			}
+			if err != nil {
+				a.containerFeedback.Set(a.t("无法读取清理预览，请检查所选主机的 SSH 和 Docker 服务。", "Could not read the cleanup preview. Check SSH and Docker on the selected host."))
+				return
+			}
+			review.Set(&cleanupReview{host: host, instance: instance, rows: rows})
+		})
+	}()
+}
+
+func (a *App) executeDiskCleanup(item *cleanupReview) {
+	if !item.confirming || a.store == nil || a.ctx.Err() != nil || a.containerBusy.Get() || a.releaseWorkInProgress() {
+		return
+	}
+	a.containerBusy.Set(true)
+	host, instance, store := item.host, item.instance, a.store
 	target := host.Name + " · " + host.NetworkAddress()
-	cancelLabel := a.t("取消", "Cancel")
-	preview := mygo.MessageOptions{
-		Parent: a.window, Title: a.t("清理所选主机磁盘", "Clean up selected host"), Message: target,
-		Buttons: []string{cancelLabel, a.t("继续确认", "Continue")}, DefaultButton: 0, CancelButton: 0,
-	}
-	confirm := mygo.MessageOptions{
-		Parent: a.window, Title: a.t("确认清理所选主机的 Docker", "Confirm Docker cleanup"), Message: target,
-		Detail: a.t("将清理此 Docker 实例的停止容器、未使用网络、悬空镜像和未使用的构建缓存。其他项目和用于回滚的无标签镜像可能受影响。卷会保留。",
-			"This removes stopped containers, unused networks, dangling images and unused build cache on this Docker engine. Other projects and untagged rollback images may be affected. Volumes are kept."),
-		Buttons: []string{cancelLabel, a.t("确认清理", "Confirm cleanup")}, DefaultButton: 0, CancelButton: 0,
-		DestructiveButtons: []int{1},
-	}
-	labels := map[string]string{
-		"Images":      a.t("镜像估值（包含未使用的带标签镜像）", "Image estimate (includes unused tagged images)"),
-		"Containers":  a.t("停止容器", "Stopped containers"),
-		"Build Cache": a.t("构建缓存", "Build cache"),
-	}
-	network := a.t("未使用网络 · 无空间估值", "Unused networks · no size estimate")
-	estimateNote := a.t("实际释放空间以清理结果为准。卷会保留。", "Docker reports actual reclaimed space after cleanup. Volumes are kept.")
 	go func() {
 		status, reclaimed := "", ""
 		defer func() {
@@ -53,8 +66,6 @@ func (a *App) requestDiskCleanup(host localstate.Host) {
 				}
 				a.containerBusy.Set(false)
 				switch status {
-				case "preview":
-					a.containerFeedback.Set(a.t("无法读取清理预览，请检查所选主机的 SSH 和 Docker 服务。", "Could not read the cleanup preview. Check SSH and Docker on the selected host."))
 				case "changed":
 					a.containerFeedback.Set(a.t("无法确认原 Docker 实例，请重新打开清理预览。", "Could not confirm the original Docker engine. Open a new cleanup preview."))
 				case "uncertain":
@@ -68,29 +79,7 @@ func (a *App) requestDiskCleanup(host localstate.Host) {
 				}
 			})
 		}()
-		ctx, cancel := context.WithTimeout(a.ctx, 20*time.Second)
-		instance, rows, err := diskCleanupPreview(ctx, store, host)
-		cancel()
-		if err != nil {
-			status = "preview"
-			return
-		}
-		var lines []string
-		for _, row := range rows {
-			if label := labels[row.Type]; label != "" {
-				lines = append(lines, label+" · "+row.Reclaimable)
-			}
-		}
-		preview.Detail = strings.Join(append(lines, network, "", estimateNote), "\n")
-		next, err := mygo.Dialog.Message(preview)
-		if err != nil || next.Button != 1 || a.ctx.Err() != nil {
-			return
-		}
-		answer, err := mygo.Dialog.Message(confirm)
-		if err != nil || answer.Button != 1 || a.ctx.Err() != nil {
-			return
-		}
-		ctx, cancel = context.WithTimeout(a.ctx, 5*time.Minute)
+		ctx, cancel := context.WithTimeout(a.ctx, 5*time.Minute)
 		defer cancel()
 		status = "changed"
 		client, closeClient, err := connectDiskCleanupHost(ctx, store, host)

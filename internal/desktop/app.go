@@ -53,7 +53,6 @@ type App struct {
 	backupPassword          *ui.Signal[string]
 	backupRestoring         *ui.Signal[bool]
 	backupNotice            *ui.Signal[string]
-	operationsPreview       bool
 	docker                  *ui.Signal[dockerStatus]
 	dataStatus              *ui.Signal[string]
 	saving                  *ui.Signal[bool]
@@ -83,8 +82,7 @@ func New(ctx context.Context) *App {
 		themeMode: ui.NewSignal("system"), settingsSection: ui.NewSignal(0),
 		screenLock:     newScreenLockState(),
 		backupPassword: ui.NewSignal(""), backupRestoring: ui.NewSignal(false), backupNotice: ui.NewSignal(""),
-		operationsPreview: batchAcceptanceEnabled(),
-		english:           ui.NewSignal(false), docker: ui.NewSignal(dockerStatus{checking: true}),
+		english: ui.NewSignal(false), docker: ui.NewSignal(dockerStatus{checking: true}),
 		dataStatus: ui.NewSignal("loading"), saving: ui.NewSignal(false),
 		theme:                   ui.NewSignal(desktopTheme(false)),
 		projects:                newProjectPageState(),

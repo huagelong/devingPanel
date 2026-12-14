@@ -850,6 +850,14 @@ test("menus, sheet, retention warning, and mobile navigation", async ({
   });
 });
 test("host detail exposes container actions and image management", async ({ page }) => {
+  await page.goto("/#/dashboard");
+  await expect(page.locator(".host-summary").first().locator(".host-readings")).toContainText("CPU");
+  await page.locator('nav a[href="#/containers"]').click();
+  await expect(page).toHaveURL(/#\/containers(?:\/\d+)?$/);
+  await page.goto("/#/hosts/1/monitor");
+  await expect(page.getByRole("tab", { name: "资源监控" })).toHaveAttribute("aria-selected", "true");
+  await page.getByRole("link", { name: "打开容器管理" }).click();
+  await expect(page).toHaveURL(/#\/containers\/1$/);
   await page.goto("/#/hosts/1/monitor");
   const running = page.locator("tbody tr").filter({ hasText: "myapp-web-1" });
   await expect(running.getByRole("button", { name: "日志" })).toBeVisible();

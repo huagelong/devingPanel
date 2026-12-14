@@ -616,7 +616,7 @@ function historyTable(records, projectScoped = false) {
         I18n.msg`${r.targets.length} 台`,
         badge(r.result, r.tone),
         r.duration,
-        I18n.html`<div class="actions">${button("详情", `history:${r.id}`, r.tone === "destructive" ? "" : "ghost")}${!projectScoped ? button("回滚", `rollback:${r.id}`, "ghost", state.keep === 1 ? I18n.t('disabled title="仅保留当前版本，无法回滚"') : "") : ""}</div>
+        I18n.html`<div class="actions">${button("详情", `history:${r.id}`, "ghost")}${!projectScoped ? button("回滚", `rollback:${r.id}`, "ghost", state.keep === 1 ? I18n.t('disabled title="仅保留当前版本，无法回滚"') : "") : ""}</div>
         ${resourceDetails("更多发布信息", [["时间", r.time], [projectScoped ? "目标主机数" : "目标主机", I18n.msg`${r.targets.length} 台`], ["耗时", r.duration || "—"]])}`,
       ]),
     ),
@@ -3410,7 +3410,7 @@ document.addEventListener("click", async (e) => {
           ["未使用网络", "—"],
           ["构建缓存", "256 MB"],
         ].map((cells) => row(cells.map(I18n.t))),
-      )}<small class="muted">估值不等于实际释放空间。</small></div>`,
+      )}<small class="muted">镜像估值包含未使用的带标签镜像。实际释放空间以清理结果为准。</small></div>`,
       button("取消", "close") +
         button("继续确认", `prune-confirm-dialog:${id}`, "danger"),
     );

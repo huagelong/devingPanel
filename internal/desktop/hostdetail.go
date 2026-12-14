@@ -65,12 +65,10 @@ func (a *App) hostDetail(host localstate.Host) {
 			a.hostTestButton(host)
 			ui.Button(func() string { return a.t("编辑", "Edit") }).Disabled(a.releaseWorkInProgress).
 				OnClick(func() { a.hosts.form.Set(newHostForm(host)) })
-			if a.operationsPreview {
-				ui.Button(func() string { return a.t("打开容器管理", "Open container management") }).
-					OnClick(func() { a.openHostContainers(host, false) })
-				ui.Button(func() string { return a.t("镜像管理", "Image management") }).
-					OnClick(func() { a.openHostContainers(host, true) })
-			}
+			ui.Button(func() string { return a.t("打开容器管理", "Open container management") }).
+				OnClick(func() { a.openHostContainers(host, false) })
+			ui.Button(func() string { return a.t("镜像管理", "Image management") }).
+				OnClick(func() { a.openHostContainers(host, true) })
 		})
 	}
 	ui.Dynamic(func() {
@@ -86,10 +84,6 @@ func (a *App) hostDetail(host localstate.Host) {
 			})
 		}
 	})
-	if !a.operationsPreview {
-		ui.Column().Style(panel).Children(func() { a.hostBasicInfo(host) })
-		return
-	}
 	ui.Dynamic(func() {
 		ui.Tabs(tab, a.t("资源监控", "Resource monitoring"), a.t("基本信息", "Basic information")).Style(s.AlignSelf(s.Start))
 	})

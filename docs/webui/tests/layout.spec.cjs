@@ -67,6 +67,13 @@ test("dashboard attention uses each project's latest release and limits visible 
   });
   await page.locator('.attention [data-action="history:99"]').click();
   await expect(page.locator("#sheet .history-log")).toContainText("健康检查超过 120s");
+  const sheet = page.locator("#sheet");
+  await sheet.evaluate((el) => el.style.setProperty("--sheet-top", "44px"));
+  const bounds = await sheet.boundingBox();
+  expect(bounds.y).toBe(44);
+  expect(bounds.y + bounds.height).toBe(page.viewportSize().height);
+  await sheet.evaluate((el) => el.style.removeProperty("--sheet-top"));
+  expect((await sheet.boundingBox()).y).toBe(0);
   await page.locator('#sheet [data-action="close"]').click();
   await page.evaluate(() => {
     for (let i = 0; i < 12; i++) hosts.push({ ...hosts[2], id: i + 10, name: `offline-${i}` });
@@ -140,6 +147,21 @@ test("project row menu is visible only inside the viewport", async ({ page }) =>
   }
 });
 
+test("history details buttons align across release results", async ({ page }) => {
+  for (const width of [1500, 390]) {
+    await page.setViewportSize({ width, height: 840 });
+    await page.goto("/#/deploy/0/history");
+    const buttons = page.locator('.history-list [data-action^="history:"]');
+    await expect(buttons.first()).toBeVisible();
+    const boxes = await buttons.evaluateAll((items) => items.map((item) => {
+      const { x, width, height } = item.getBoundingClientRect();
+      return { x, width, height, ghost: item.classList.contains("ghost") };
+    }));
+    expect(boxes.length).toBeGreaterThan(1);
+    for (const box of boxes) expect(box).toEqual({ ...boxes[0], ghost: true });
+  }
+});
+
 test("long release tags fit narrow history tables", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 740 });
   await page.goto("/#/deploy/0/history");
@@ -161,6 +183,10 @@ test("container cleanup previews and confirms the same selected host", async ({ 
   const dialog = page.getByRole("dialog");
   await expect(dialog.locator(".cleanup-target")).toContainText("web-2");
   await expect(dialog).toContainText("不清理卷");
+  await expect(dialog).toContainText("未使用的带标签镜像");
+  await expect(dialog.locator(".notice.warning")).toBeVisible();
+  await expect(dialog.locator("tbody tr")).toHaveCount(4);
+  expect(await dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
   await dialog.locator('[data-action="prune-confirm-dialog:2"]').click();
   await expect(dialog.locator(".cleanup-target")).toContainText("web-2");
   await dialog.locator('[data-action="prune-confirm:2"]').click();

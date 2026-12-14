@@ -143,7 +143,11 @@ func (a *App) containerInventoryPanel(hosts []localstate.Host) {
 		refresh.Get()
 		return selectedHost()
 	})
-	a.containerHeading(func() { a.requestDiskCleanup(selectedHost()) })
+	page, cancel := context.WithCancel(a.ctx)
+	ui.OnCleanup(cancel)
+	review := ui.NewSignal[*cleanupReview](nil)
+	a.diskCleanupDialog(review, a.executeDiskCleanup)
+	a.containerHeading(func() { a.requestDiskCleanup(page, selectedHost(), review) })
 	a.containerInventoryView(selectedHost, result, func() { refresh.Set(refresh.Get() + 1) }, func() {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			label := func() string { return a.t("主机", "Host") }
@@ -242,16 +246,20 @@ func (a *App) watchContainerInventory(selected func() localstate.Host) *ui.Signa
 	ui.Effect(func() {
 		host, store := selected(), a.store
 		a.containerUpdate.Get()
+		result.Set(nil)
 		if host.ID == 0 || store == nil {
 			return
 		}
-		result.Set(nil)
 		ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
-		ui.OnCleanup(cancel)
+		active := true
+		ui.OnCleanup(func() {
+			active = false
+			cancel()
+		})
 		go func() {
 			inventory := readContainerInventory(ctx, store, host)
 			mygo.RunOnMain(func() {
-				if ctx.Err() == context.Canceled {
+				if !active || ctx.Err() == context.Canceled {
 					return
 				}
 				if ctx.Err() == context.DeadlineExceeded && (inventory.err != "" || inventory.status != "") {
@@ -321,8 +329,13 @@ func (a *App) containerInventoryRows(inventory *containerInventory, images bool,
 		return
 	}
 	wide := a.wide.Get() && (!summary || !a.monitorWide.Get())
-	nameLink := func(name string) {
-		ui.Button(name).Style(s.AlignSelf(s.Start)).OnClick(func() { a.openHostContainers(host, false) })
+	nameLink := func(name string, click func()) {
+		if summary {
+			click = func() { a.openHostContainers(host, false) }
+		}
+		ui.ButtonBase().Label(name).Style(ghostStyle, s.AlignSelf(s.Start), s.MaxWidth(s.Fill), s.MinWidth(0), s.Height(s.Auto), s.Padding(4, 0), s.Justify(s.Start)).OnClick(click).Children(func() {
+			ui.Text(name).Style(s.BreakAll(true), s.MinWidth(0), s.Shrink(1))
+		})
 	}
 	ui.Column().Style(panel, s.Gap(0)).Children(func() {
 		if wide {
@@ -381,14 +394,12 @@ func (a *App) containerInventoryRows(inventory *containerInventory, images bool,
 				ui.Row().Style(style, s.Gap(12)).Children(func() {
 					for index, value := range row {
 						ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
-							if summary && index == 0 {
-								nameLink(value)
-							} else if !images && index == 0 {
-								ghost(func() string { return value }).Style(s.AlignSelf(s.Start), s.Height(s.Auto), s.Padding(4, 0)).OnClick(openLogs)
+							if !images && index == 0 {
+								nameLink(value, openLogs)
 							} else if !images && !summary && index == 1 {
 								status()
 							} else {
-								ui.Text(value)
+								ui.Text(value).Style(s.BreakAll(true))
 							}
 						})
 					}
@@ -397,15 +408,15 @@ func (a *App) containerInventoryRows(inventory *containerInventory, images bool,
 			} else {
 				ui.Column().Style(style, s.Gap(4)).Children(func() {
 					if summary {
-						nameLink(row[0])
+						nameLink(row[0], openLogs)
 					} else if images {
 						ui.Text(row[0]).Style(section)
 					} else {
 						ui.Row().Style(s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
-							ghost(func() string { return row[0] }).Style(s.Height(s.Auto), s.Padding(4, 0), s.Grow(1), s.Justify(s.Start)).OnClick(openLogs)
+							nameLink(row[0], openLogs)
 							status()
 						})
-						ui.Text(row[2]).Style(s.Font("monospace"))
+						ui.Text(row[2]).Style(s.Font("monospace"), s.BreakAll(true))
 					}
 					if !summary && !images {
 						expanded := ui.NewSignal(false)

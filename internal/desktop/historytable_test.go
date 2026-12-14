@@ -57,6 +57,35 @@ func TestReleaseHistoryTableAlignment(t *testing.T) {
 	}
 }
 
+func TestHistoryDetailsButtonMatchesAcrossResults(t *testing.T) {
+	for _, width := range []int{1200, 390} {
+		for _, global := range []bool{true, false} {
+			var success ui.Rect
+			for i, result := range []string{"healthy", "failed"} {
+				a := New(t.Context())
+				task := localstate.ReleaseTask{ID: int64(i + 1), Project: "web", Tag: "v1", Result: result}
+				tester := ui.NewTester(func() {
+					a.releaseHistoryTable([][]localstate.ReleaseTask{{task}}, global)
+				}, float32(width), 640)
+				tester.Frame()
+				button, found := tester.Find("详情")
+				if !found {
+					t.Fatal("missing details button")
+				}
+				if i == 0 {
+					success = button
+				} else if button.X != success.X || button.W != success.W || button.H != success.H {
+					t.Fatalf("width %d, global %t: success %v, failure %v", width, global, success, button)
+				}
+				if err := tester.Click("详情"); err != nil || a.release.historyDetails.Get() != task.ID {
+					t.Fatalf("wrong details for %s: %v", result, err)
+				}
+				tester.Close()
+			}
+		}
+	}
+}
+
 func TestReleaseHistoryDetailSheet(t *testing.T) {
 	for _, width := range []int{1200, 390} {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
@@ -69,6 +98,7 @@ func TestReleaseHistoryDetailSheet(t *testing.T) {
 				})
 			}, float32(width), 840)
 			defer tester.Close()
+			tester.SetTitleBar(ui.TitleBar{Height: 44, Right: 138, Bottom: 44})
 			if err := tester.Click("详情"); err != nil {
 				t.Fatal(err)
 			}
@@ -77,6 +107,9 @@ func TestReleaseHistoryDetailSheet(t *testing.T) {
 				bounds, found := tester.Find(label)
 				if !found || bounds.X < float32(max(0, width-672)) || bounds.X+bounds.W > float32(width)+1 {
 					t.Fatalf("%s outside the right-side panel: %v", label, bounds)
+				}
+				if bounds.Y < 44 {
+					t.Fatalf("%s overlaps the title bar: %v", label, bounds)
 				}
 			}
 			frame := tester.Image()
@@ -94,6 +127,11 @@ func TestReleaseHistoryDetailSheet(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			tester.SetTitleBar(ui.TitleBar{})
+			tester.Frame()
+			if closeButton, ok := tester.Find("关闭"); !ok || closeButton.Y >= 44 {
+				t.Fatalf("fullscreen retained the title bar gap: %v", closeButton)
+			}
 			tester.Key(0, ui.KeyEscape)
 			tester.Frame()
 			if a.release.historyDetails.Get() != 0 {
@@ -101,6 +139,11 @@ func TestReleaseHistoryDetailSheet(t *testing.T) {
 			}
 			if err := tester.Click("详情"); err != nil {
 				t.Fatal(err)
+			}
+			tester.SetTitleBar(ui.TitleBar{Height: 56, Right: 160, Bottom: 56})
+			tester.Frame()
+			if closeButton, ok := tester.Find("关闭"); !ok || closeButton.Y < 56 {
+				t.Fatalf("close button overlaps resized title bar: %v", closeButton)
 			}
 			if err := tester.Click("关闭"); err != nil || a.release.historyDetails.Get() != 0 {
 				t.Fatalf("could not close release details: %v", err)

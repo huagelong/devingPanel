@@ -9,9 +9,11 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestDashboardLayout(t *testing.T) {
+	t.Setenv("DEVINGPANEL_BATCH_ACCEPTANCE", "")
 	for _, width := range []int{1876, 1100, 390} {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
 			a := New(context.Background())
@@ -64,7 +66,16 @@ func TestDashboardLayout(t *testing.T) {
 				tt.Click("切换侧栏")
 			}
 			a.hosts.entries.Set([]localstate.Host{{ID: 1, Name: "web-1", Address: "203.0.113.10", Port: 22}})
+			count := 0
+			a.hostSnapshots.Set(&map[int64]localstate.HostSnapshot{1: {HostResourceSample: localstate.HostResourceSample{
+				CollectedAt: time.Now(), RunningContainers: &count, CPUPercent: 23, MemoryPercent: 37, RootDiskPercent: 41,
+			}}})
 			tt.Frame()
+			for _, value := range []string{"0 容器", "CPU 23%", "内存 37%", "磁盘 41%"} {
+				if !tt.HasText(value) {
+					t.Fatalf("missing %s in dashboard: %v", value, tt.Texts())
+				}
+			}
 			if _, ok := tt.Find("web-1"); !ok {
 				t.Fatal("missing host")
 			}

@@ -13,6 +13,7 @@ import (
 )
 
 func TestHostListLayout(t *testing.T) {
+	t.Setenv("DEVINGPANEL_BATCH_ACCEPTANCE", "")
 	for _, width := range []int{1876, 390} {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
 			a := New(context.Background())
@@ -39,6 +40,9 @@ func TestHostListLayout(t *testing.T) {
 					t.Fatal("missing expanded fields")
 				}
 			}
+			if !tt.HasText("容器数") {
+				t.Fatalf("missing container count: %v", tt.Texts())
+			}
 			if dir := os.Getenv("PANEL_LAYOUT_CAPTURE"); dir != "" {
 				f, err := os.Create(filepath.Join(dir, fmt.Sprintf("hosts-%d.png", width)))
 				if err != nil {
@@ -55,6 +59,12 @@ func TestHostListLayout(t *testing.T) {
 			}
 			if a.hosts.detailID.Get() != 1 {
 				t.Fatal("host detail did not open")
+			}
+			if !tt.HasText("资源监控") || !tt.HasText("打开容器管理") {
+				t.Fatalf("missing monitoring or container entry: %v", tt.Texts())
+			}
+			if err := tt.Click("基本信息"); err != nil || !tt.HasText("SSH 连接设置和远端信息") {
+				t.Fatalf("basic information did not open: %v", err)
 			}
 		})
 	}

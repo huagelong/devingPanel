@@ -9,6 +9,21 @@ import (
 	"github.com/huagelong/devingPanel/internal/localstate"
 )
 
+func TestRunningContainerCount(t *testing.T) {
+	for output, want := range map[string]int{
+		"":                                    0,
+		"paused\nrestarting\n":                0,
+		"running\r\nexited\ncreated\nrunning": 2,
+	} {
+		if got := runningContainerCount([]byte(output), nil); got == nil || *got != want {
+			t.Fatalf("expected %d running containers for %q", want, output)
+		}
+	}
+	if runningContainerCount([]byte("running\n"), context.DeadlineExceeded) != nil {
+		t.Fatal("partial results must not be counted after a failed query")
+	}
+}
+
 func TestHostCollectionReschedulesAfterIntervalChange(t *testing.T) {
 	directory := t.TempDir()
 	synctest.Test(t, func(t *testing.T) {

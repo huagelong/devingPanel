@@ -1092,9 +1092,10 @@ dialog .dialog-foot {
 }
 .sheet {
   position: fixed;
-  inset: 0 0 0 auto;
+  --sheet-top: env(titlebar-area-height, 0px);
+  inset: var(--sheet-top) 0 0 auto;
   margin: 0;
-  height: 100dvh;
+  height: calc(100dvh - var(--sheet-top));
   max-height: none;
   max-width: 672px;
   border-radius: 0;

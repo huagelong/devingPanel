@@ -19,7 +19,7 @@ const I18N_EN = Object.freeze({
   清理对象: "Cleanup target",
   "确认清理所选主机的 Docker": "Confirm Docker cleanup on the selected host",
   "清理范围是此主机的 Docker 实例，可能影响该主机上的其他项目。不清理卷。": "Cleanup applies to this host’s Docker instance and may affect other projects on it. Volumes are excluded.",
-  "估值不等于实际释放空间。": "Actual space reclaimed may differ from the estimate.",
+  "镜像估值包含未使用的带标签镜像。实际释放空间以清理结果为准。": "The image estimate includes unused tagged images. Actual space reclaimed may differ.",
   继续确认: "Review cleanup",
   "{0} · 演示清理完成：实际释放 308 MB（模拟数据）。": "{0} · Demo cleanup complete: 308 MB reclaimed (simulated).",
   项目版本标签模板: "the project tag template",

@@ -191,7 +191,7 @@ func (a *App) containerLogPanel(target containerLogTarget) {
 		}).Style(muted)
 	}
 	ui.DialogBase(drawer, func(backdrop, panel ui.Element) {
-		backdrop.Style(s.Align(s.End), s.Justify(s.Start), s.Background(s.RGBA(0, 0, 0, 0.35)))
+		sheetBackdrop(backdrop)
 		panel.Style(s.Width(s.Fill), s.MaxWidth(690), s.Height(s.Fill), s.MinWidth(0),
 			s.Background(s.Palette.Background), s.Padding(16), s.Gap(10),
 			s.BorderWidth(0, 0, 0, 1), s.BorderColor(s.Palette.Border)).Children(content)

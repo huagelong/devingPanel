@@ -104,11 +104,7 @@ func (a *App) releaseHistoryTable(records [][]localstate.ReleaseTask, showProjec
 					}
 					actions.Children(func() {
 						details := func() string { return a.t("详情", "Details") }
-						if tone == "danger" {
-							ui.Button(details).OnClick(func() { a.openReleaseDetails(task.ID) })
-						} else {
-							ghost(details).OnClick(func() { a.openReleaseDetails(task.ID) })
-						}
+						ghost(details).OnClick(func() { a.openReleaseDetails(task.ID) })
 						if showProject {
 							eligible := func() []localstate.ReleaseTask {
 								var available []localstate.ReleaseTask
@@ -211,9 +207,9 @@ func (a *App) historyResultBadge(label, tone string) {
 			return theme.TextMuted
 		}
 	}
-	ui.Row().Style(s.AlignSelf(s.Start), s.Align(s.Center), s.Gap(5), s.Padding(3, 7), s.Radius(12),
+	ui.Row().Style(s.AlignSelf(s.Start), s.MaxWidth(s.Fill), s.Align(s.Center), s.Gap(5), s.Padding(3, 7), s.Radius(12),
 		s.Background(func() s.Color { return color().Alpha(0.12) })).Children(func() {
 		ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(color))
-		ui.Text(label).Style(s.FontSize(12), s.TextColor(color))
+		ui.Text(label).Style(s.FontSize(12), s.TextColor(color), s.MinWidth(0), s.Shrink(1))
 	})
 }

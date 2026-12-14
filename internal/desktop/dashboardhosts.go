@@ -112,18 +112,23 @@ func (a *App) dashboardHosts() {
 					ui.Text(host.Name).Style(s.Grow(1), s.FontWeight(s.Semibold))
 					a.snapshotBadge(readings[host.ID])
 				})
-				ui.Text(host.NetworkAddress()).Style(muted, s.FontSize(12))
-				if a.operationsPreview {
-					sample, ok := readings[host.ID]
-					label := "CPU —     " + a.t("内存", "Memory") + " —     " + a.t("磁盘", "Disk") + " —"
-					if ok && !sample.CollectedAt.IsZero() {
-						label = fmt.Sprintf(a.t("CPU %.0f%%     内存 %.0f%%     磁盘 %.0f%%", "CPU %.0f%%     Memory %.0f%%     Disk %.0f%%"), sample.CPUPercent, sample.MemoryPercent, sample.RootDiskPercent)
-						if time.Since(sample.CollectedAt) > max(time.Minute, 2*time.Duration(a.resourceInterval.Get())*time.Second) {
-							label += " · " + a.t("采样", "Sample")
-						}
+				sample := readings[host.ID]
+				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Text(host.NetworkAddress()).Style(muted, s.FontSize(12), s.Grow(1), s.MinWidth(0))
+					count := "—"
+					if sample.RunningContainers != nil {
+						count = fmt.Sprintf(a.t("%d 容器", "%d containers"), *sample.RunningContainers)
 					}
-					ui.Text(label).Style(muted, s.FontSize(12))
+					ui.Text(count).Style(muted, s.FontSize(12), s.NoShrink(true))
+				})
+				label := "CPU —     " + a.t("内存", "Memory") + " —     " + a.t("磁盘", "Disk") + " —"
+				if !sample.CollectedAt.IsZero() {
+					label = fmt.Sprintf(a.t("CPU %.0f%%     内存 %.0f%%     磁盘 %.0f%%", "CPU %.0f%%     Memory %.0f%%     Disk %.0f%%"), sample.CPUPercent, sample.MemoryPercent, sample.RootDiskPercent)
+					if time.Since(sample.CollectedAt) > max(time.Minute, 2*time.Duration(a.resourceInterval.Get())*time.Second) {
+						label += " · " + a.t("采样", "Sample")
+					}
 				}
+				ui.Text(label).Style(muted, s.FontSize(12))
 			})
 		}
 	})

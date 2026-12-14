@@ -214,9 +214,6 @@ func (a *App) hostRows(records []localstate.Host, wide bool, samples map[int64]l
 		if wide {
 			ui.Row().Style(s.Padding(10, 12), s.Gap(6), s.Background(a.shellSurface)).Children(func() {
 				for i, n := range hostColumns {
-					if i == 5 && !a.operationsPreview {
-						continue
-					}
 					ui.Text(a.t(n[0], n[1])).Style(hostCell(i), muted, s.FontSize(12))
 				}
 			})
@@ -248,9 +245,6 @@ func (a *App) hostRows(records []localstate.Host, wide bool, samples map[int64]l
 			if wide {
 				ui.Row().Style(rowStyle, s.Align(s.Center)).ContextMenu(menu).Children(func() {
 					for i, value := range values {
-						if i == 5 && !a.operationsPreview {
-							continue
-						}
 						switch i {
 						case 0:
 							ui.Column().Style(hostCell(i)).Children(func() { a.snapshotBadge(sample) })
@@ -274,9 +268,6 @@ func (a *App) hostRows(records []localstate.Host, wide bool, samples map[int64]l
 					})
 					ui.Show(more, func() {
 						for i := 3; i < len(values); i++ {
-							if i == 5 && !a.operationsPreview {
-								continue
-							}
 							ui.Text(a.t(hostColumns[i][0], hostColumns[i][1]) + " · " + values[i]).Style(muted)
 						}
 					})

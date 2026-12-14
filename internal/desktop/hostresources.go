@@ -125,13 +125,22 @@ func sampleSSHResources(client *ssh.Client) (localstate.HostResourceSample, erro
 	}
 	sample, err := parseHostResources(string(output))
 	if err == nil {
-		if data, e := remoteCommand(client, "docker", "info", "--format", "{{.ContainersRunning}}"); e == nil {
-			if count, e := strconv.Atoi(strings.TrimSpace(string(data))); e == nil && count >= 0 {
-				sample.RunningContainers = &count
-			}
-		}
+		sample.RunningContainers = runningContainerCount(remoteCommand(client, "docker", "container", "ls", "--format", "{{.State}}"))
 	}
 	return sample, err
+}
+
+func runningContainerCount(output []byte, err error) *int {
+	if err != nil {
+		return nil
+	}
+	count := 0
+	for state := range strings.Lines(string(output)) {
+		if strings.TrimSpace(state) == "running" {
+			count++
+		}
+	}
+	return &count
 }
 
 func parseHostResources(output string) (localstate.HostResourceSample, error) {
