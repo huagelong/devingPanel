@@ -193,20 +193,22 @@ func (a *App) historyResult(tasks []localstate.ReleaseTask) (string, string) {
 	}
 }
 
-func (a *App) historyResultBadge(label, tone string) {
-	color := func() s.Color {
-		theme := a.theme.Get()
-		switch tone {
-		case "success":
-			return theme.Success
-		case "danger":
-			return theme.Danger
-		case "warning":
-			return theme.Warning
-		default:
-			return theme.TextMuted
-		}
+func (a *App) historyResultColor(tone string) s.Color {
+	theme := a.theme.Get()
+	switch tone {
+	case "success":
+		return theme.Success
+	case "danger":
+		return theme.Danger
+	case "warning":
+		return theme.Warning
+	default:
+		return theme.TextMuted
 	}
+}
+
+func (a *App) historyResultBadge(label, tone string) {
+	color := func() s.Color { return a.historyResultColor(tone) }
 	ui.Row().Style(s.AlignSelf(s.Start), s.MaxWidth(s.Fill), s.Align(s.Center), s.Gap(5), s.Padding(3, 7), s.Radius(12),
 		s.Background(func() s.Color { return color().Alpha(0.12) })).Children(func() {
 		ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(color))

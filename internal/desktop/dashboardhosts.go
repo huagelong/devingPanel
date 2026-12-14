@@ -10,22 +10,21 @@ import (
 	"time"
 )
 
-func dashboardMetric(label, value, suffix, note string) {
-	ui.Column().Style(s.Basis(0), s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
-		ui.Text(label).Style(s.FontSize(12))
-		ui.Row().Style(s.Align(s.Baseline), s.Gap(4)).Children(func() {
-			fontSize := float32(29)
-			if note == "" {
-				fontSize = 18
-			}
-			ui.Text(value).Style(s.FontWeight(s.Semibold), s.FontSize(fontSize))
+func dashboardMetric(icon, label, value, suffix string) {
+	ui.Column().Style(s.Basis(0), s.Grow(1), s.MinWidth(0), s.Gap(8)).Children(func() {
+		ui.Row().Style(s.Align(s.Center), s.Gap(7), s.TextColor(s.Hex("#d4d8e2"))).Children(func() {
+			ui.Icon(shellIcons[icon]).Style(s.Width(16), s.Height(16), s.NoShrink(true))
+			ui.Text(label).Style(s.FontSize(13), s.MinWidth(0))
+		})
+		ui.Row().Style(s.Align(s.Baseline), s.Gap(8), s.Wrap(true)).Children(func() {
+			ui.Text(value).Style(s.TextColor(s.Hex("#fafbff")), s.FontWeight(s.Semibold), s.FontSize(30))
 			if suffix != "" {
-				ui.Text(suffix).Style(muted, s.FontSize(15), s.FontWeight(s.Semibold))
+				ui.Text(suffix).Style(s.TextColor(s.Hex("#c1c6d0")), s.FontSize(13))
 			}
 		})
-		ui.Text(note).Style(muted, s.FontSize(12))
 	})
 }
+
 func (a *App) watchHostSamples() *ui.Signal[*map[int64]localstate.HostSnapshot] {
 	samples := ui.NewSignal(new(map[int64]localstate.HostSnapshot))
 	ui.Effect(func() {
@@ -80,14 +79,9 @@ func (a *App) dashboardHosts() {
 			return
 		}
 		readings := *samples.Get()
-		online := a.onlineHosts()
-		ui.Row().Style(s.Padding(8, 0), s.Gap(16)).Children(func() {
-			note := a.t("暂无主机", "No hosts yet")
-			if len(entries) > 0 {
-				note = a.t("检测结果", "Check result")
-			}
-			dashboardMetric(a.t("在线主机", "Online hosts"), fmt.Sprint(online), fmt.Sprintf("/ %d", len(entries)), note)
-			ui.Box().Style(s.Width(1), s.AlignSelf(s.Stretch), s.Background(s.Palette.Border))
+		ui.Row().Style(s.Padding(18, 20), s.Gap(18), s.Background(s.Hex("#202229")), s.Radius(8)).Children(func() {
+			dashboardMetric("server", a.t("在线主机", "Online hosts"), fmt.Sprint(a.onlineHosts()), fmt.Sprintf("/ %d", len(entries)))
+			ui.Box().Style(s.Width(1), s.AlignSelf(s.Stretch), s.Background(s.Hex("#444751")))
 			count, covered := 0, 0
 			for _, h := range entries {
 				sample, ok := readings[h.ID]
@@ -96,12 +90,12 @@ func (a *App) dashboardHosts() {
 					covered++
 				}
 			}
-			value, summary := a.t("尚未采样", "No sample"), ""
+			value, summary := "—", a.t("尚未采样", "No sample")
 			if covered > 0 {
 				value = fmt.Sprint(count)
-				summary = fmt.Sprintf(a.t("采样 · %d/%d 台", "Sample · %d/%d hosts"), covered, len(entries))
+				summary = fmt.Sprintf(a.t("已采样 %d/%d 台", "%d/%d sampled"), covered, len(entries))
 			}
-			dashboardMetric(a.t("运行容器", "Running containers"), value, "", summary)
+			dashboardMetric("box", a.t("运行容器", "Running containers"), value, summary)
 		})
 		if len(entries) == 0 {
 			ui.Column().Style(s.Height(241), s.Justify(s.Center), s.Align(s.Center), s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border)).Children(func() {
@@ -111,29 +105,50 @@ func (a *App) dashboardHosts() {
 			})
 		}
 		for _, host := range entries {
-			ui.ButtonBase().Style(s.Direction(s.Vertical), s.Align(s.Stretch), s.Gap(6), s.Padding(10, 0), s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border), s.Hover(s.Background(s.Palette.Surface))).Label(host.Name).OnClick(func() { a.openHostDetail(host.ID) }).Children(func() {
-				ui.Row().Style(s.Align(s.Center)).Children(func() {
-					ui.Text(host.Name).Style(s.Grow(1), s.FontWeight(s.Semibold))
-					a.snapshotBadge(readings[host.ID])
-				})
-				sample := readings[host.ID]
-				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-					ui.Text(host.NetworkAddress()).Style(muted, s.FontSize(12), s.Grow(1), s.MinWidth(0))
-					count := "—"
-					if sample.RunningContainers != nil {
-						count = fmt.Sprintf(a.t("%d 容器", "%d containers"), *sample.RunningContainers)
-					}
-					ui.Text(count).Style(muted, s.FontSize(12), s.NoShrink(true))
-				})
-				label := "CPU —     " + a.t("内存", "Memory") + " —     " + a.t("磁盘", "Disk") + " —"
-				if !sample.CollectedAt.IsZero() {
-					label = fmt.Sprintf(a.t("CPU %.0f%%     内存 %.0f%%     磁盘 %.0f%%", "CPU %.0f%%     Memory %.0f%%     Disk %.0f%%"), sample.CPUPercent, sample.MemoryPercent, sample.RootDiskPercent)
-					if time.Since(sample.CollectedAt) > max(time.Minute, 2*time.Duration(a.resourceInterval.Get())*time.Second) {
-						label += " · " + a.t("采样", "Sample")
-					}
-				}
-				ui.Text(label).Style(muted, s.FontSize(12))
-			})
+			a.dashboardHostRow(host, readings[host.ID])
 		}
+	})
+}
+
+func (a *App) dashboardHostRow(host localstate.Host, sample localstate.HostSnapshot) {
+	ui.ButtonBase().Style(panel, s.Direction(s.Vertical), s.Align(s.Stretch), s.Hover(s.Background(s.Palette.Surface))).
+		Label(host.Name).OnClick(func() { a.openHostDetail(host.ID) }).Children(func() {
+		ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+			ui.Text(host.Name).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontWeight(s.Semibold), s.FontSize(16)).TooltipTruncated()
+			a.snapshotBadge(sample)
+		})
+		ui.Row().Style(s.Gap(8), s.MarginTop(-7), s.Align(s.Center)).Children(func() {
+			ui.Text(host.NetworkAddress()).Style(muted, s.FontSize(12), s.Grow(1), s.MinWidth(0), s.SingleLine(true)).TooltipTruncated()
+			count := "—"
+			if sample.RunningContainers != nil {
+				count = fmt.Sprintf(a.t("%d 容器", "%d containers"), *sample.RunningContainers)
+			}
+			ui.Text(count).Style(muted, s.FontSize(12), s.NoShrink(true))
+		})
+		available := !sample.CollectedAt.IsZero()
+		blue, violet, _, orange := a.hostMetricColors()
+		ui.Row().Style(s.Gap(16), s.Align(s.End)).Children(func() {
+			dashboardUsage("CPU", sample.CPUPercent, available, blue)
+			dashboardUsage(a.t("内存", "Memory"), sample.MemoryPercent, available, violet)
+			dashboardUsage(a.t("磁盘", "Disk"), sample.RootDiskPercent, available, orange)
+		})
+		if available && time.Since(sample.CollectedAt) > max(time.Minute, 2*time.Duration(a.resourceInterval.Get())*time.Second) {
+			ui.Text(a.t("采样于 ", "Sampled ")+sample.CollectedAt.Local().Format("01-02 15:04")).Style(muted, s.FontSize(12))
+		}
+	})
+}
+
+func dashboardUsage(name string, percent float64, available bool, color s.Color) {
+	ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Gap(7)).Children(func() {
+		value := "—"
+		if available {
+			value = fmt.Sprintf("%.0f%%", percent)
+		}
+		ui.Text(name+" "+value).Style(s.FontSize(13), s.FontWeight(s.Medium))
+		ui.Box().Style(s.Height(5), s.Radius(3), s.Background(s.Palette.Border)).Children(func() {
+			if available && percent > 0 {
+				ui.Box().Style(s.Height(5), s.Radius(3), s.Width(s.Percent(min(100, float32(percent)))), s.Background(color))
+			}
+		})
 	})
 }

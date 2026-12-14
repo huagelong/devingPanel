@@ -3,6 +3,7 @@ package desktop
 import (
 	"context"
 	"fmt"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/huagelong/devingPanel/internal/localstate"
 	"image/png"
@@ -11,6 +12,49 @@ import (
 	"testing"
 	"time"
 )
+
+func TestDashboardPopulatedPanels(t *testing.T) {
+	for _, width := range []int{1480, 724, 358} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			app := New(t.Context())
+			app.dataStatus.Set("ready")
+			app.wide.Set(width >= 724)
+			app.theme.Set(desktopTheme(width == 724))
+			app.hosts.entries.Set([]localstate.Host{
+				{ID: 1, Name: "vps1", Address: "203.0.113.10", Port: 22},
+				{ID: 2, Name: "vps2", Address: "203.0.113.11", Port: 22},
+			})
+			count := 1
+			app.hostSnapshots = ui.NewSignal(&map[int64]localstate.HostSnapshot{
+				1: {Status: "online", HostResourceSample: localstate.HostResourceSample{CollectedAt: time.Now(), CPUPercent: 2, MemoryPercent: 33, RootDiskPercent: 23, RunningContainers: &count}},
+				2: {Status: "online", HostResourceSample: localstate.HostResourceSample{CollectedAt: time.Now(), CPUPercent: 12, MemoryPercent: 47, RootDiskPercent: 21, RunningContainers: &count}},
+			})
+			entry := projectSummary{Project: localstate.Project{ID: 1, Directory: `D:\code\devinggo`}, name: "devinggo"}
+			status := ui.NewSignal(&projectListStatus{projects: []dashboardProject{{entry: entry, targets: 2, valid: true}}})
+			history := &dashboardHistory{}
+			for index, result := range []string{"healthy", "healthy", "healthy", "failed", "unknown", "canceled", "started"} {
+				history.tasks = append(history.tasks, localstate.ReleaseTask{
+					ID: int64(7 - index), Project: entry.name, Result: result, StartedMS: 1000, FinishedMS: int64(120000 + index*37000),
+					Tag: fmt.Sprintf("6a9090818bb197019473a70cc386d6323001988-20261214-%02d4628", 13-index), CreatedAt: fmt.Sprintf("2026-12-14 %02d:46:33", 13-index),
+				})
+			}
+			records := ui.NewSignal(history)
+			tester := ui.NewTester(func() {
+				ui.Themed(app.theme).Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Gap(20)).Children(func() {
+					app.dashboardPanels(records, status)
+				})
+			}, float32(width+32), 760)
+			defer tester.Close()
+			captureDesktopLayout(t, tester, fmt.Sprintf("dashboard-%d.png", width))
+			if !tester.HasText("6a909081…20261214-134628") || tester.HasText("已启动，未验证就绪") || !tester.HasText("就绪") {
+				t.Fatalf("unexpected overview: %v", tester.Texts())
+			}
+			if err := tester.Click("6a909081…20261214-134628"); err != nil || app.page.Get() != deploy || app.release.historyDetails.Get() != 7 {
+				t.Fatalf("first release did not open: %v", err)
+			}
+		})
+	}
+}
 
 func TestDashboardLayout(t *testing.T) {
 	t.Setenv("DEVINGPANEL_BATCH_ACCEPTANCE", "")

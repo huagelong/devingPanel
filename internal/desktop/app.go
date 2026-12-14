@@ -381,9 +381,6 @@ func (a *App) renderPage(current page) {
 	})
 	switch current {
 	case overview:
-		ui.Text(func() string {
-			return a.t("当前显示本机工作区。", "Showing your local workspace.")
-		}).Style(muted, s.FontSize(13), s.MarginTop(-8))
 		a.dashboard()
 	case settings:
 		a.settingsPage()
@@ -400,55 +397,45 @@ func (a *App) notice(zh, en string) {
 
 func (a *App) dashboard() {
 	history := a.loadDashboardHistory()
+	status := a.watchProjectListStatus()
 	a.dashboardAttention(history)
 	a.dashboardCurrentRelease()
-	ui.Show(a.wide, func() {
-		ui.Row().Style(s.Gap(24), s.Align(s.Start)).Children(func() {
-			a.dashboardPanels(true, history)
-		})
-	}, func() { a.dashboardPanels(false, history) })
+	a.dashboardPanels(history, status)
 }
 
-func (a *App) dashboardPanels(wide bool, history *ui.Signal[*dashboardHistory]) {
-	var cardStyles []s.Attr
-	if wide {
-		cardStyles = append(cardStyles, s.Basis(0), s.Grow(0.65), s.MinWidth(0))
-	}
-	ui.Column().Style(cardStyles...).Children(func() {
-		ui.Column().Style(panel).Children(func() {
+func (a *App) dashboardPanels(history *ui.Signal[*dashboardHistory], status *ui.Signal[*projectListStatus]) {
+	hostPanel := func() {
+		ui.Column().Style(s.Gap(12)).Children(func() {
 			ui.Row().Style(s.Align(s.Center)).Children(func() {
-				ui.Text(func() string { return a.t("主机概览", "Host overview") }).Style(section, s.FontSize(16), s.Grow(1))
-				ghost(func() string { return a.t("查看全部", "View all") }).OnClick(func() { a.navigate(hosts) })
+				ui.Text(func() string { return a.t("主机概览", "Host overview") }).Style(section, s.Grow(1))
+				ghost(func() string { return a.t("查看全部", "View all") }).Style(muted).OnClick(func() { a.navigate(hosts) })
 			})
 			a.dashboardHosts()
 		})
-	})
-	releasesAndProjects := func() {
-		ui.Column().Style(s.Gap(10)).Children(func() {
-			ui.Row().Style(s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
-				ui.Text(func() string { return a.t("最近发布", "Recent releases") }).Style(section, s.FontSize(16), s.Grow(1))
-				ghost(func() string { return a.t("查看全部", "View all") }).
-					Label(func() string { return a.t("查看全部发布历史", "View all release history") }).
-					OnClick(a.openReleaseHistory)
+	}
+	recent := func() {
+		ui.Column().Style(s.Gap(12)).Children(func() {
+			ui.Row().Style(s.Align(s.Center)).Children(func() {
+				ui.Text(func() string { return a.t("最近发布", "Recent releases") }).Style(section, s.Grow(1))
+				ghost(func() string { return a.t("查看全部", "View all") }).Style(muted).
+					Label(func() string { return a.t("查看全部发布历史", "View all release history") }).OnClick(a.openReleaseHistory)
 			})
-			ui.Dynamic(func() {
-				switch a.dataStatus.Get() {
-				case "ready":
-					a.dashboardRecentReleases(history)
-				case "error":
-					ui.Text(func() string { return a.t("无法读取发布历史", "Could not read release history") }).Style(muted)
-				default:
-					ui.Text(func() string { return a.t("正在读取发布历史", "Loading release history") }).Style(muted)
-				}
-			})
+			a.dashboardRecentReleases(history)
 		})
-		a.dashboardProjectStatus(wide)
 	}
-	if wide {
-		ui.Column().Style(s.Gap(20), s.Basis(0), s.Grow(1), s.MinWidth(0)).Children(releasesAndProjects)
-	} else {
-		releasesAndProjects()
-	}
+	ui.Show(a.wide, func() {
+		ui.Row().Style(s.Gap(28), s.Align(s.Start)).Children(func() {
+			ui.Column().Style(s.Basis(0), s.Grow(1), s.MinWidth(0), s.Gap(24)).Children(func() {
+				hostPanel()
+				a.dashboardProjectStatus(status)
+			})
+			ui.Column().Style(s.Basis(0), s.Grow(1), s.MinWidth(0)).Children(recent)
+		})
+	}, func() {
+		hostPanel()
+		recent()
+		a.dashboardProjectStatus(status)
+	})
 }
 
 func (a *App) openHostDetail(id int64) {

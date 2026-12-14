@@ -19,11 +19,16 @@ type hostTrend struct {
 	read   func(localstate.HostResourcePoint) ([2]float64, bool)
 }
 
-func (a *App) hostTrends(points []localstate.HostResourcePoint, until time.Time) {
+func (a *App) hostMetricColors() (s.Color, s.Color, s.Color, s.Color) {
 	blue, violet, teal, orange := a.linkColor(), s.Hex("#7940c5"), s.Hex("#007f80"), s.Hex("#bc5b0d")
 	if a.theme.Get().Background == desktopTheme(true).Background {
 		violet, teal, orange = s.Hex("#bc9afa"), s.Hex("#57d9c7"), s.Hex("#ffb165")
 	}
+	return blue, violet, teal, orange
+}
+
+func (a *App) hostTrends(points []localstate.HostResourcePoint, until time.Time) {
+	blue, violet, teal, orange := a.hostMetricColors()
 	charts := []hostTrend{
 		{a.t("CPU 使用率", "CPU usage"), []string{""}, []s.Color{blue}, func(point localstate.HostResourcePoint) ([2]float64, bool) { return [2]float64{point.Percent}, true }},
 		{a.t("内存使用率", "Memory usage"), []string{""}, []s.Color{violet}, func(point localstate.HostResourcePoint) ([2]float64, bool) {

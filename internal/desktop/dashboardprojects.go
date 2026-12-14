@@ -65,12 +65,11 @@ func (a *App) watchProjectListStatus() *ui.Signal[*projectListStatus] {
 	return status
 }
 
-func (a *App) dashboardProjectStatus(wide bool) {
-	status := a.watchProjectListStatus()
-	ui.Column().Style(s.Gap(8)).Children(func() {
+func (a *App) dashboardProjectStatus(status *ui.Signal[*projectListStatus]) {
+	ui.Column().Style(s.Gap(12)).Children(func() {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
-			ui.Column().Style(s.Grow(1), s.Gap(3)).Children(func() {
-				ui.Text(func() string { return a.t("项目状态", "Project status") }).Style(section, s.FontSize(16))
+			ui.Row().Style(s.Grow(1), s.Gap(10), s.Wrap(true), s.Align(s.Center)).Children(func() {
+				ui.Text(func() string { return a.t("项目状态", "Project status") }).Style(section)
 				ui.Dynamic(func() {
 					loaded := status.Get()
 					if loaded == nil || loaded.err != nil {
@@ -87,9 +86,9 @@ func (a *App) dashboardProjectStatus(wide bool) {
 					}).Style(muted)
 				})
 			})
-			ghost(func() string { return a.t("全部项目", "All projects") }).OnClick(func() { a.navigate(projects) })
+			ghost(func() string { return a.t("全部项目", "All projects") }).Style(muted).OnClick(func() { a.navigate(projects) })
 		})
-		ui.Column().Style(s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(8)).Children(func() {
+		ui.Column().Style(panel, s.Gap(0)).Children(func() {
 			ui.Dynamic(func() {
 				loaded := status.Get()
 				switch {
@@ -102,17 +101,13 @@ func (a *App) dashboardProjectStatus(wide bool) {
 				case len(loaded.projects) == 0:
 					ui.Text(func() string {
 						return a.t("暂无项目，请前往项目页创建。", "No projects yet. Open Projects to create one.")
-					}).Style(muted, s.Padding(20), s.MinHeight(60))
+					}).Style(muted)
 				default:
-					if wide {
-						ui.Row().Style(s.Padding(8), s.Gap(6), s.Align(s.Center), s.Background(s.Palette.Surface)).Children(func() {
-							for i, n := range [][2]string{{"项目", "Project"}, {"本地路径", "Local path"}, {"目标", "Targets"}, {"状态", "Status"}, {"操作", "Action"}} {
-								ui.Text(a.t(n[0], n[1])).Style(muted, projectCell(i, true), s.FontSize(12))
-							}
-						})
-					}
-					for _, row := range loaded.projects[:min(5, len(loaded.projects))] {
-						a.dashboardProjectRow(row, wide)
+					for index, row := range loaded.projects[:min(5, len(loaded.projects))] {
+						if index > 0 {
+							ui.Box().Style(s.Height(1), s.Background(s.Palette.Border), s.Margin(12, 0))
+						}
+						a.dashboardProjectRow(row)
 					}
 				}
 			})
@@ -120,7 +115,7 @@ func (a *App) dashboardProjectStatus(wide bool) {
 	})
 }
 
-func (a *App) dashboardProjectRow(row dashboardProject, wide bool) {
+func (a *App) dashboardProjectRow(row dashboardProject) {
 	entry := row.entry
 	name := entry.name
 	if name == "" {
@@ -138,22 +133,28 @@ func (a *App) dashboardProjectRow(row dashboardProject, wide bool) {
 			return a.t("就绪", "Ready")
 		}
 	}
-	contents := func() {
-		ui.Column().Style(projectCell(0, wide)).Children(func() {
-			ghost(func() string { return name }).Style(s.AlignSelf(s.Start)).Disabled(a.projects.busy).OnClick(func() { a.chooseProject(entry.Project) })
-		})
-		ui.Text(entry.Directory).Style(muted, projectCell(1, wide))
-		ui.Text(func() string { return fmt.Sprintf(a.t("%d 台", "%d hosts"), row.targets) }).Style(projectCell(2, wide))
-		ui.Column().Style(projectCell(3, wide)).Children(func() {
-			ui.Dynamic(func() {
-				tone := "warning"
-				if row.valid && row.targets > 0 && !a.releaseProjectDirty(entry.ID) {
-					tone = "success"
-				}
-				a.historyResultBadge(label(), tone)
+	ui.Row().Style(s.Align(s.Center), s.Gap(12)).Children(func() {
+		ui.ButtonBase().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Gap(12), s.Justify(s.Start), s.Hover(s.TextColor(a.linkColor()))).
+			Label(name).Disabled(a.projects.busy).OnClick(func() { a.chooseProject(entry.Project) }).Children(func() {
+			ui.Icon(shellIcons["folder"]).Style(s.Width(20), s.Height(20), s.NoShrink(true))
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
+				ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
+					ui.Text(name).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.SingleLine(true), s.MinWidth(0)).TooltipTruncated()
+					ui.Dynamic(func() {
+						tone := "warning"
+						if row.valid && row.targets > 0 && !a.releaseProjectDirty(entry.ID) {
+							tone = "success"
+						}
+						a.historyResultBadge(label(), tone)
+					})
+				})
+				ui.Row().Style(s.Gap(8)).Children(func() {
+					ui.Text(func() string { return fmt.Sprintf(a.t("%d 台主机", "%d hosts"), row.targets) }).Style(muted, s.FontSize(12), s.NoShrink(true))
+					ui.Text(entry.Directory).Style(muted, s.FontSize(12), s.SingleLine(true), s.MinWidth(0)).TooltipTruncated()
+				})
 			})
 		})
-		ghost(func() string { return a.t("发布", "Release") }).Style(projectCell(4, wide), s.AlignSelf(s.Start)).
+		ui.Button(func() string { return a.t("发布", "Release") }).Style(s.NoShrink(true)).
 			Label(func() string { return a.t("发布", "Release") + " · " + name }).
 			Disabled(func() bool {
 				return !row.valid || row.targets == 0 || a.releaseProjectDirty(entry.ID) || a.releaseWorkInProgress() ||
@@ -164,27 +165,5 @@ func (a *App) dashboardProjectRow(row dashboardProject, wide bool) {
 			a.navigate(deploy)
 			a.selectReleaseProject(entry)
 		})
-	}
-	divider := s.Of(s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border), s.Padding(8), s.Gap(6))
-	if wide {
-		ui.Row().Style(divider, s.Align(s.Start)).Children(contents)
-	} else {
-		ui.Column().Style(divider).Children(contents)
-	}
-}
-
-func projectCell(index int, wide bool) s.Attr {
-	if !wide {
-		return s.MinWidth(0)
-	}
-	switch index {
-	case 2:
-		return s.Width(44)
-	case 4:
-		return s.Width(56)
-	case 1:
-		return s.Of(s.Basis(0), s.Grow(1.7), s.MinWidth(0))
-	default:
-		return s.Of(s.Basis(0), s.Grow(1), s.MinWidth(0))
-	}
+	})
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -88,17 +87,20 @@ func (a *App) dashboardRecentReleases(result *ui.Signal[*dashboardHistory]) {
 	ui.Dynamic(func() {
 		history := result.Get()
 		switch {
-		case history == nil:
-			ui.Text(func() string { return a.t("正在读取发布历史", "Loading release history") }).Style(muted)
-		case history.err != nil:
+		case a.dataStatus.Get() == "error" || history != nil && history.err != nil:
 			ui.Text(func() string { return a.t("无法读取发布历史", "Could not read release history") }).Style(muted)
+		case a.dataStatus.Get() != "ready" || history == nil:
+			ui.Text(func() string { return a.t("正在读取发布历史", "Loading release history") }).Style(muted)
 		case len(history.tasks) == 0:
 			ui.Text(func() string { return a.t("暂无发布记录", "No releases yet") }).Style(muted)
 		default:
 			records := releaseHistoryRecords(history.tasks)
-			for _, record := range records[:min(6, len(records))] {
-				a.dashboardReleaseRow(record)
-			}
+			visible := records[:min(6, len(records))]
+			ui.Column().Style(panel, s.Gap(0), s.Padding(8, 12)).Children(func() {
+				for index, record := range visible {
+					a.dashboardReleaseRow(record, index == len(visible)-1)
+				}
+			})
 		}
 	})
 }
@@ -181,23 +183,42 @@ func (a *App) dashboardAttention(result *ui.Signal[*dashboardHistory]) {
 	})
 }
 
-func (a *App) dashboardReleaseRow(record []localstate.ReleaseTask) {
+var dashboardDetailsIcon = svg(`<path d="M9 5l7 7-7 7"/>`)
+
+func (a *App) dashboardReleaseRow(record []localstate.ReleaseTask, last bool) {
 	task := record[0]
-	ui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Gap(8), s.Padding(8, 0),
-		s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border)).Children(func() {
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
-			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
-				ui.Text(task.Project).Style(s.FontWeight(s.Semibold))
-				label, tone := a.historyResult(record)
-				a.historyResultBadge(label, tone)
+	label, tone := a.historyResult(record)
+	color := func() s.Color { return a.historyResultColor(tone) }
+	version := []rune(task.Tag)
+	tag := task.Tag
+	if len(version) > 28 {
+		tag = string(version[:8]) + "…" + string(version[len(version)-15:])
+	}
+	ui.ButtonBase().Style(s.Align(s.Stretch), s.Justify(s.Start), s.Gap(12), s.Padding(0, 8), s.Radius(6), s.Hover(s.Background(s.Palette.Surface))).
+		Label(func() string {
+			return a.t("详情", "Details") + " · " + task.Project + " · " + task.Tag + " · " + label
+		}).
+		OnClick(func() { a.openReleaseDetails(task.ID) }).Children(func() {
+		ui.Column().Style(s.Width(14), s.Align(s.Center), s.Padding(23, 0, 0), s.Gap(6)).Children(func() {
+			ui.Box().Style(s.Width(13), s.Height(13), s.Radius(7), s.BorderWidth(3), s.BorderColor(func() s.Color { return color().Alpha(0.18) })).Children(func() {
+				ui.Box().Style(s.Height(7), s.Width(7), s.Background(color), s.Radius(4))
 			})
-			ui.Text(task.Tag).Style(s.FontSize(12))
-			ui.Text(func() string {
-				return strings.Join([]string{task.CreatedAt, fmt.Sprintf(a.t("%d 台", "%d targets"), len(record)), releaseElapsed(record)}, " · ")
-			}).Style(muted)
+			if !last {
+				ui.Box().Style(s.Width(1), s.Grow(1), s.MarginBottom(-17), s.Background(s.Palette.Border))
+			}
 		})
-		ghost(func() string { return a.t("详情", "Details") }).
-			Label(func() string { return a.t("详情", "Details") + " · " + task.Project + " · " + task.Tag }).
-			OnClick(func() { a.openReleaseDetails(task.ID) })
+		ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Gap(8), s.Padding(18, 0)).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Wrap(true), s.Justify(s.SpaceBetween)).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Wrap(true), s.MinWidth(0)).Children(func() {
+					ui.Text(task.Project).Style(s.FontWeight(s.Semibold), s.FontSize(15), s.SingleLine(true), s.MinWidth(0)).TooltipTruncated()
+					ui.Text(label).Style(s.TextColor(func() s.Color { return color().Mix(a.theme.Get().Text, 0.25) }), s.FontSize(13))
+				})
+				ui.Text(tag).Style(muted, s.FontSize(12), s.SingleLine(true), s.MinWidth(0), s.Background(s.Palette.Surface), s.Padding(3, 7), s.Radius(4)).Tooltip(task.Tag)
+			})
+			ui.Text(func() string {
+				return fmt.Sprintf(a.t("%s  ·  %d 台  ·  %s", "%s  ·  %d targets  ·  %s"), task.CreatedAt, len(record), releaseElapsed(record))
+			}).Style(muted, s.FontSize(13))
+		})
+		ui.Icon(dashboardDetailsIcon).Style(muted, s.AlignSelf(s.Center), s.Width(16), s.Height(16), s.NoShrink(true))
 	})
 }
