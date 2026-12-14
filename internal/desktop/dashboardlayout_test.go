@@ -93,8 +93,8 @@ func TestDashboardLayout(t *testing.T) {
 				t.Fatal("missing container metric")
 			}
 			if width == 1876 {
-				if _, ok := tt.Find("原型预览选项"); ok {
-					t.Fatal("unexpected prototype preview")
+				if _, ok := tt.Find("快速跳转"); !ok {
+					t.Fatal("missing quick jump in desktop toolbar")
 				}
 				add, ok := tt.Find("添加主机")
 				if !ok || add.Y-host.Y < 240 {

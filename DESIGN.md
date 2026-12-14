@@ -2,7 +2,7 @@
 
 本规范为 PC 客户端、Web 和移动 App 提供同一套视觉与交互语言。参考 [shadcn/ui 的主题机制](https://ui.shadcn.com/docs/theming)和[组件目录](https://ui.shadcn.com/docs/components)：组件使用语义 Token，背景色与前景色成对定义，状态与尺寸通过有限的变体表达。shadcn/ui 本身是 Web 组件实现；其他端应实现相同的语义和行为，不照搬 React、Tailwind 或 CSS。
 
-当前仓库已有 `docs/webui` 浏览器原型，尚无正式客户端实现。以下数值是新产品的跨端默认基线；维护现有 WebUI 时，以 `docs/design` 对应页面规范和已实现的 Token、组件为准，差异按根目录 `UI DESIGN.md` 记录。正式客户端实现前须核对原型，再决定跨端数值如何映射。品牌色、字体和业务密度有明确要求时，可以调整基线，但三端应使用同一份语义定义。
+devingPanel 的布局、样式和交互以 [桌面客户端](internal/desktop) 的实际实现为准。下文提供跨端默认值。维护页面时优先复用客户端已有的主题和组件，变更同步写入[页面设计文档](docs/design/00-overview.md)，并在实际客户端核对常规窗口与窄窗口。
 
 ## 使用规则
 

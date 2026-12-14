@@ -62,7 +62,6 @@ func (a *App) setThemeMode(mode string) {
 	}()
 }
 
-// 颜色与 Web 原型的 zinc 主题对应。系统主题切换时重新选用这组值。
 func desktopTheme(dark bool) *ui.Theme {
 	t := ui.LightTheme()
 	if dark {

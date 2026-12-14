@@ -178,7 +178,7 @@ npx --yes impeccable install "--providers=$impeccableProviders" --scope=global -
 if ($LASTEXITCODE -ne 0) { throw 'Impeccable 安装失败' }
 ```
 
-在 devingPanel 中，使用 Impeccable 前先看 `DESIGN.md`、对应设计文档和 WebUI 原型。Windows 下用用户级技能目录的 `scripts/impeccable.cmd` 运行。安装后在目标工具中运行设计检查。OpenCode 还需检查 `/impeccable` 命令入口。项目已有设计检查 Hook 时，按原有配置验收。Codex 的项目 Hook 可在 `/hooks` 查看批准状态。
+在 devingPanel 中，使用 Impeccable 前先看 `DESIGN.md`、`docs/design` 对应页面文档和 `internal/desktop` 中的界面实现。Windows 下用用户级技能目录的 `scripts/impeccable.cmd` 运行。安装后在目标工具中运行设计检查。OpenCode 还需检查 `/impeccable` 命令入口。项目已有设计检查 Hook 时，按原有配置验收。Codex 的项目 Hook 可在 `/hooks` 查看批准状态。
 
 更新前检查本地改动，再运行 `npx --yes impeccable update --scope=global --no-hooks`。项目需要补充产品上下文或设计规范时，分别运行 `init` 或 `document` 生成 `PRODUCT.md` 或 `DESIGN.md`。
 
@@ -311,7 +311,7 @@ foreach ($agent in $targetAgents) {
 
 项目级清单应列出 `deai-editing`。用户级清单用于核对通过 `skills` 命令安装的开源技能及其来源。通过专属目录或安装器安装的技能，例如 Impeccable，以目标工具中的发现和调用结果为准。Cursor 的 Agent 关联信息可能为空，仍需在 Cursor 中验收。
 
-在每个目标工具中开启新会话，用一条示例需求确认它读到了两份规则。首次收到开发需求时，工具应只做分析，能说出 devingPanel 的原型与设计文档同步要求，并给出测试命令 `npm --prefix docs/webui test`。
+在每个目标工具中开启新会话，用一条示例需求确认它读到了两份规则。首次收到开发需求时，工具应只做分析，能说明界面以桌面客户端为准、变更须同步更新 `docs/design`，并给出测试命令 `go test ./...`。
 
 显式调用 `deai-editing` 润色一句示例文案，核对实际加载路径和结果。Codex 可用 `$deai-editing`，其他工具使用命令入口或技能选择器。已启用 Hook 的工具还需确认 Hook 生效。逐项报告文件安装、工具调用和 Hook 状态，标明尚未验证的项目。
 
