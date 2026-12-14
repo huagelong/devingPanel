@@ -30,11 +30,11 @@ func (a *App) releaseResultLog(id int64, targets func() []localstate.ReleaseTask
 		}).Children(func() {
 			ui.Text(func() string { return a.t("构建日志", "Build log") }).Style(s.FontWeight(s.Semibold))
 		})
-		ui.Show(expanded, func() { a.liveReleaseLog(id, targets) })
+		ui.Show(expanded, func() { a.liveReleaseLog(id, targets, false) })
 	})
 }
 
-func (a *App) liveReleaseLog(id int64, targets func() []localstate.ReleaseTask) {
+func (a *App) liveReleaseLog(id int64, targets func() []localstate.ReleaseTask, showHeading bool) {
 	body, feedback := ui.NewSignal(""), ui.NewSignal("")
 	failed, loaded, saving := ui.NewSignal(false), ui.NewSignal(false), ui.NewSignal(false)
 	scroll := ui.NewScrollState()
@@ -63,14 +63,7 @@ func (a *App) liveReleaseLog(id int64, targets func() []localstate.ReleaseTask) 
 					if err != nil {
 						return
 					}
-					var output strings.Builder
-					for _, line := range lines {
-						if output.Len() > 0 {
-							output.WriteByte('\n')
-						}
-						output.WriteString(line.RecordedAt + " \u00b7 " + line.host + " \u00b7 " + a.releaseEventLabel(line.ReleaseEvent))
-					}
-					if next := output.String(); body.Peek() != next {
+					if next := a.releaseLogText(lines); body.Peek() != next {
 						follow := scroll.MaxY()-scroll.Y() <= 4
 						body.Set(next)
 						if follow {
@@ -91,8 +84,11 @@ func (a *App) liveReleaseLog(id int64, targets func() []localstate.ReleaseTask) 
 		}()
 	})
 
-	ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
-		ui.Button(func() string { return a.t("复制日志", "Copy log") }).
+	ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
+		if showHeading {
+			ui.Text(a.t("构建日志", "Build log")).Style(section, s.Grow(1))
+		}
+		ghost(func() string { return a.t("复制日志", "Copy log") }).
 			Disabled(func() bool { return body.Get() == "" }).OnClick(func() {
 			if err := mygo.Clipboard.Write(transfer.TextData(body.Get())); err != nil {
 				feedback.Set(a.t("无法使用剪贴板。可以保存日志文件。", "Clipboard unavailable. You can save the log to a file."))
@@ -100,7 +96,7 @@ func (a *App) liveReleaseLog(id int64, targets func() []localstate.ReleaseTask) 
 			}
 			feedback.Set(a.t("日志已复制。", "Log copied."))
 		})
-		ui.Button(func() string { return a.t("保存日志", "Save log") }).
+		ghost(func() string { return a.t("保存日志", "Save log") }).
 			Disabled(func() bool { return saving.Get() || body.Get() == "" }).
 			OnClick(func() { a.saveReleaseLog(id, body.Get(), saving, feedback) })
 	})
@@ -110,7 +106,7 @@ func (a *App) liveReleaseLog(id int64, targets func() []localstate.ReleaseTask) 
 		}).Style(muted)
 	})
 	ui.Show(func() bool { return feedback.Get() != "" }, func() { ui.Text(feedback).Style(muted) })
-	ui.ScrollView().TrackScroll(scroll).Style(panel, s.Height(260), s.MinHeight(200)).Children(func() {
+	ui.ScrollView().TrackScroll(scroll).Style(panel, s.BorderWidth(0), s.Background(s.Palette.Surface), s.Height(260), s.MinHeight(200)).Children(func() {
 		ui.Text(func() string {
 			if body.Get() != "" || failed.Get() {
 				return body.Get()
@@ -119,8 +115,23 @@ func (a *App) liveReleaseLog(id int64, targets func() []localstate.ReleaseTask) 
 				return a.t("暂无发布日志。", "No release logs yet.")
 			}
 			return a.t("正在读取发布日志", "Loading release log")
-		}).Style(s.Width(s.Fill)).Selectable()
+		}).Style(s.Width(s.Fill), s.Font("monospace"), s.FontSize(12), s.BreakAll(true)).Selectable()
 	})
+}
+
+func (a *App) releaseLogText(lines []releaseLogLine) string {
+	var output strings.Builder
+	for _, line := range lines {
+		prefix := line.RecordedAt + " · " + line.host + " · "
+		for text := range strings.SplitSeq(a.releaseEventLabel(line.ReleaseEvent), "\n") {
+			if output.Len() > 0 {
+				output.WriteByte('\n')
+			}
+			output.WriteString(prefix)
+			output.WriteString(text)
+		}
+	}
+	return output.String()
 }
 
 func (a *App) releaseEventLabel(event localstate.ReleaseEvent) string {

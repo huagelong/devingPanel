@@ -65,6 +65,7 @@ type App struct {
 	containerHost           *ui.Signal[int64]
 	containerImages         *ui.Signal[bool]
 	containerLog            *ui.Signal[*containerLogTarget]
+	confirmation            *ui.Signal[*confirmation]
 	containerBusy           *ui.Signal[bool]
 	containerUpdate         *ui.Signal[int]
 	containerFeedback       *ui.Signal[string]
@@ -91,6 +92,7 @@ func New(ctx context.Context) *App {
 		containerHost:           ui.NewSignal(int64(0)),
 		containerImages:         ui.NewSignal(false),
 		containerLog:            ui.NewSignal[*containerLogTarget](nil),
+		confirmation:            ui.NewSignal[*confirmation](nil),
 		containerBusy:           ui.NewSignal(false),
 		containerUpdate:         ui.NewSignal(0),
 		containerFeedback:       ui.NewSignal(""),
@@ -287,21 +289,23 @@ func (a *App) View() {
 func (a *App) workspaceView() {
 	a.hostSnapshots = a.watchHostSamples()
 	a.shellToolbar()
+	a.confirmationDialog()
 	ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Align(s.Stretch), s.Justify(s.Start)).Children(func() {
 		ui.Show(func() bool { return !a.compact.Get() }, func() { a.navigation(false) })
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Stretch), s.Justify(s.Start)).Children(func() {
 			ui.Show(func() bool { return a.compact.Get() && a.menuOpen.Get() }, func() { a.navigation(true) })
 			ui.ScrollView().Style(s.Grow(1), s.MinHeight(0)).Children(func() {
-				ui.Dynamic(func() {
-					contentStyle := []s.Attr{s.Width(s.Fill), s.AlignSelf(s.Center), s.MaxWidth(1280), s.Gap(20), s.Padding(24, 32)}
+				// 缩放窗口只更新边距，重建页面会触发表单的凭据清理。
+				padding := s.Dynamic(func() s.Attr {
 					if a.compact.Get() {
-						contentStyle = append(contentStyle, s.Padding(16))
+						return s.Padding(16)
 					}
-					ui.Column().Style(contentStyle...).Children(func() {
-						ui.Show(a.dockerReady, func() {
-							ui.DynamicOn(a.page.Get, a.renderPage)
-						}, a.dockerSetup)
-					})
+					return s.Padding(24, 32)
+				})
+				ui.Column().Style(s.Width(s.Fill), s.AlignSelf(s.Center), s.MaxWidth(1280), s.Gap(20), padding).Children(func() {
+					ui.Show(a.dockerReady, func() {
+						ui.DynamicOn(a.page.Get, a.renderPage)
+					}, a.dockerSetup)
 				})
 			})
 			ui.Dynamic(func() {
@@ -448,7 +452,7 @@ func (a *App) localEnvironmentSettings() {
 						return "Docker: " + path
 					}
 					return "Docker"
-				}).Style(s.Grow(1), s.MinWidth(0))
+				}).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 				ui.DynamicOn(a.docker.Get, func(status dockerStatus) {
 					switch {
 					case status.checking:
@@ -587,7 +591,7 @@ func (a *App) databaseLocation() {
 	}
 	openFailed := ui.NewSignal(false)
 	ui.Row().Style(s.Gap(12), s.Align(s.Center), s.Wrap(true)).Children(func() {
-		ui.Text(filepath.Join(directory, "devingpanel.sqlite")).Style(s.Grow(1), s.MinWidth(0))
+		ui.Text(filepath.Join(directory, "devingpanel.sqlite")).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true)).Selectable()
 		ui.Button(func() string { return a.t("打开所在文件夹", "Open containing folder") }).
 			Style(s.Height(36), s.NoShrink(true)).OnClick(func() { openFailed.Set(mygo.Shell.OpenPath(directory) != nil) })
 	})
@@ -598,9 +602,11 @@ func (a *App) databaseLocation() {
 	})
 }
 
+var settingsDivider = s.Of(s.Padding(0, 0, 16, 0), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border))
+
 func (a *App) appearanceSettings() {
-	ui.Column().Style(panel).Children(func() {
-		ui.Column().Style(s.Gap(4), s.Padding(0, 0, 12), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border)).Children(func() {
+	ui.Column().Style(panel, s.Padding(24), s.Gap(16)).Children(func() {
+		ui.Column().Style(s.Gap(4), settingsDivider).Children(func() {
 			ui.Text(func() string { return a.t("外观", "Appearance") }).Style(section)
 			ui.Text(func() string {
 				return a.t("也可在顶部栏切换主题。", "You can also switch themes from the toolbar.")
@@ -611,9 +617,18 @@ func (a *App) appearanceSettings() {
 		ui.Effect(func() { theme.Set(a.themeMode.Get()) })
 		ui.DynamicOn(a.english.Get, func(bool) {
 			ui.RadioGroup(func() {
-				for _, option := range [][3]string{{"light", "浅色", "Light"}, {"dark", "深色", "Dark"}, {"system", "跟随系统", "System"}} {
-					ui.Radio(theme, option[0], a.t(option[1], option[2])).
-						Style(s.Padding(8, 10), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6)).
+				for _, option := range [][4]string{{"light", "浅色", "Light", "sun"}, {"dark", "深色", "Dark", "moon"}, {"system", "跟随系统", "System", "monitor"}} {
+					label := a.t(option[1], option[2])
+					ui.RadioBase(theme, option[0]).Label(label).Children(func() {
+						ui.Icon(shellIcons[option[3]]).Style(s.Width(16), s.Height(16))
+						ui.Text(label)
+					}).Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6)).
+						Style(s.Padding(10, 10), s.BorderWidth(1), s.Dynamic(func() s.Attr {
+							if theme.Get() == option[0] {
+								return s.Of(s.Background(s.Palette.Surface), s.BorderColor(s.Palette.TextMuted))
+							}
+							return s.BorderColor(s.Palette.Border)
+						}), s.Radius(6)).
 						Disabled(a.settingsLocked).OnChange(func() {
 						a.setThemeMode(option[0])
 						theme.Set(a.themeMode.Get())

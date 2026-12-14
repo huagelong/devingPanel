@@ -190,7 +190,7 @@ func (a *App) lockPasswordInput(value *ui.Signal[string], label func() string, s
 	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 		ui.Text(label)
 		input := ui.TextInput(value).Password(true).MaxLength(1024).OnSubmit(submit)
-		input.Label(label).Style(s.Width(s.Fill), s.Height(40), s.Background(s.Palette.Background),
+		input.Label(label).Style(s.Width(s.Fill), s.MaxWidth(640), s.Height(40), s.Background(s.Palette.Background),
 			s.BorderWidth(1), s.BorderColor(s.Palette.TextMuted))
 	})
 }
@@ -304,7 +304,7 @@ func (a *App) securitySettings() {
 				newPasswordInputs()
 			}
 			label := func() string {
-				return a.t("无操作自动锁屏间隔（分钟）", "Auto-lock after inactivity (minutes)")
+				return a.t("无操作自动锁屏间隔", "Auto-lock after inactivity")
 			}
 			ui.Text(label)
 			a.lockIntervalInput(minutes, label, disabled)
@@ -359,21 +359,25 @@ func (a *App) securitySettings() {
 
 func (a *App) lockIntervalInput(minutes *ui.Signal[string], label func() string, disabled func() bool) {
 	presets := []string{"1", "5", "15", "30", "60"}
-	preset := ui.NewSignal(minutes.Peek())
-	custom := ui.NewSignal(!slices.Contains(presets, preset.Peek()))
-	customLabel := func() string { return a.t("自定义", "Custom") }
-	ui.Effect(func() {
-		if custom.Get() {
-			preset.Set(customLabel())
+	custom := ui.NewSignal(!slices.Contains(presets, minutes.Peek()))
+	ui.DynamicOn(a.english.Get, func(bool) {
+		options := make([]string, len(presets))
+		for i, value := range presets {
+			options[i] = value + a.t(" 分钟", " min")
 		}
-	})
-	ui.Select(preset, func() []string { return append(presets, customLabel()) }).Label(label).
-		Style(s.Width(s.Fill), s.MaxWidth(340)).Disabled(disabled).OnChange(func() {
-		isCustom := preset.Peek() == customLabel()
-		custom.Set(isCustom)
-		if !isCustom {
-			minutes.Set(preset.Peek())
+		other := a.t("自定义", "Custom")
+		selected := other
+		if index := slices.Index(presets, minutes.Peek()); index >= 0 && !custom.Peek() {
+			selected = options[index]
 		}
+		preset := ui.NewSignal(selected)
+		ui.Select(preset, append(options, other)).Label(label).Style(s.Width(s.Fill), s.MaxWidth(340)).Disabled(disabled).OnChange(func() {
+			index := slices.Index(options, preset.Get())
+			custom.Set(index < 0)
+			if index >= 0 {
+				minutes.Set(presets[index])
+			}
+		})
 	})
 	ui.Show(custom, func() {
 		ui.TextInput(minutes).Label(func() string {

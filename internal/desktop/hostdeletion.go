@@ -46,7 +46,7 @@ func (a *App) requestHostDeletion(host localstate.Host) {
 		if err != nil {
 			return
 		}
-		reply, err := mygo.Dialog.Message(mygo.MessageOptions{
+		reply, err := a.confirmAction(mygo.MessageOptions{
 			Parent: window, Title: title, Message: host.Name + "\n" + host.User + "@" + host.NetworkAddress(),
 			Detail: fmt.Sprintf(detail, count), Buttons: buttons, DefaultButton: 0, CancelButton: 0, DestructiveButtons: []int{1},
 		})

@@ -30,13 +30,15 @@ type dockerImage struct {
 }
 
 type containerInventory struct {
-	containers      []dockerContainer
-	images          []dockerImage
-	imageProtection map[string]bool
-	usedImages      map[string]bool
-	usage           map[string]dockerContainerUsage
-	status          hostcheck.Status
-	err             string
+	containers         []dockerContainer
+	images             []dockerImage
+	instance           string
+	cleanupUnavailable bool
+	imageProtection    map[string]bool
+	usedImages         map[string]bool
+	usage              map[string]dockerContainerUsage
+	status             hostcheck.Status
+	err                string
 }
 
 func readContainerInventory(ctx context.Context, store *localstate.Store, host localstate.Host) containerInventory {
@@ -69,6 +71,10 @@ func readContainerInventory(ctx context.Context, store *localstate.Store, host l
 	}
 	inventory.imageProtection, _ = store.ProtectedImageReferences(ctx)
 	inventory.usedImages = readUsedImages(client, inventory.containers)
+	inventory.cleanupUnavailable = !inventory.addDanglingImages(func(args ...string) ([]byte, error) { return remoteCommand(client, args...) })
+	if len(inventory.images) > 0 {
+		inventory.instance, _ = dockerCleanupInstance(client)
+	}
 	if len(inventory.containers) > 0 {
 		data, err := remoteCommand(client, "docker", "stats", "--no-stream", "--no-trunc", "--format", "{{json .}}")
 		var usage []dockerContainerUsage
@@ -126,10 +132,7 @@ func (a *App) containerHeading(cleanup func()) {
 }
 
 func (a *App) containerInventoryPanel(hosts []localstate.Host) {
-	labels := make([]string, len(hosts))
-	for i, host := range hosts {
-		labels[i] = host.Name + " · " + host.User + "@" + host.NetworkAddress()
-	}
+	labels := hostChoiceLabels(hosts)
 	selectedIndex := max(0, slices.IndexFunc(hosts, func(host localstate.Host) bool { return host.ID == a.containerHost.Peek() }))
 	selected := ui.NewSignal(labels[selectedIndex])
 	refresh := ui.NewSignal(0)
@@ -152,7 +155,8 @@ func (a *App) containerInventoryPanel(hosts []localstate.Host) {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			label := func() string { return a.t("主机", "Host") }
 			ui.Text(label)
-			ui.Select(selected, labels).Label(label).Style(s.MaxWidth(184)).OnChange(func() {
+			ui.Select(selected, labels).Label(label).Style(a.projectFieldStyle(), s.MinWidth(92), s.MaxWidth(156)).OnChange(func() {
+				a.containerFeedback.Set("")
 				a.containerHost.Set(selectedHost().ID)
 			})
 		})
@@ -167,7 +171,7 @@ func (a *App) containerInventoryView(selectedHost func() localstate.Host, result
 		underlineTab(func() string { return a.t("容器", "Containers") }, func() bool { return !a.containerImages.Get() }, func() { a.containerImages.Set(false) })
 		underlineTab(func() string { return a.t("镜像", "Images") }, a.containerImages.Get, func() { a.containerImages.Set(true) })
 		ui.Box().Style(s.Grow(1))
-		ghost(func() string { return a.t("刷新", "Refresh") }).Disabled(func() bool { return result.Get() == nil }).OnClick(refresh)
+		iconControl(func() *ui.SVG { return shellIcons["refresh"] }, func() string { return a.t("刷新", "Refresh") }, refresh).Disabled(func() bool { return result.Get() == nil })
 	})
 	a.containerOperationFeedback()
 	ui.Dynamic(func() {
@@ -182,7 +186,18 @@ func (a *App) containerInventoryView(selectedHost func() localstate.Host, result
 		a.renderContainerInventory(inventory, func() {
 			host := selectedHost()
 			if a.containerImages.Get() {
-				a.containerInventoryRows(inventory, true, host, false)
+				ui.Column().Style(panel, s.Padding(0), s.Gap(0)).Children(func() {
+					ui.Row().Style(s.Gap(12), s.Wrap(true), s.Padding(16), s.Align(s.Center)).Children(func() {
+						ui.Column().Style(s.Grow(1), s.Basis(320), s.MinWidth(0), s.Gap(6)).Children(func() {
+							ui.Text(a.t("镜像", "Images")).Style(section)
+							ui.Text(a.t("勾选未使用的镜像可批量删除标签。没有标签的镜像可用「清理悬空镜像」处理。", "Select unused images to delete their tags. Use Prune dangling images for untagged images.")).Style(muted)
+						})
+						ghost(func() string { return a.t("清理悬空镜像", "Prune dangling images") }).
+							Disabled(func() bool { return a.containerBusy.Get() || a.releaseWorkInProgress() }).
+							OnClick(func() { a.requestImageCleanup(host, inventory) })
+					})
+					a.containerInventoryRows(inventory, true, host, false)
+				})
 			} else if len(inventory.containers) == 0 {
 				a.notice("此主机暂无容器", "No containers on this host")
 			} else {
@@ -300,10 +315,17 @@ func (a *App) containerInventoryRows(inventory *containerInventory, images bool,
 		list = slices.DeleteFunc(slices.Clone(list), func(container dockerContainer) bool { return container.State != "running" })
 	}
 	var rows [][]string
+	var selection []*ui.Signal[bool]
 	if images {
-		labels = []string{a.t("仓库名与标签", "Repository and tag"), a.t("大小", "Size"), a.t("创建时间", "Created")}
-		for _, image := range inventory.images {
-			rows = append(rows, []string{image.Repository + ":" + image.Tag, image.Size, image.CreatedAt})
+		labels = []string{a.t("仓库名与标签", "Repository and tag"), a.t("大小", "Size"), a.t("创建时间", "Created"), a.t("未使用标记", "Usage")}
+		selection = make([]*ui.Signal[bool], len(inventory.images))
+		for i, image := range inventory.images {
+			reason := a.imageProtectionReason(image, inventory)
+			if reason == "" {
+				reason = a.t("未使用", "Unused")
+				selection[i] = ui.NewSignal(false)
+			}
+			rows = append(rows, []string{image.reference(), image.Size, image.CreatedAt, reason})
 		}
 	} else {
 		for _, container := range list {
@@ -334,20 +356,34 @@ func (a *App) containerInventoryRows(inventory *containerInventory, images bool,
 			click = func() { a.openHostContainers(host, false) }
 		}
 		ui.ButtonBase().Label(name).Style(ghostStyle, s.AlignSelf(s.Start), s.MaxWidth(s.Fill), s.MinWidth(0), s.Height(s.Auto), s.Padding(4, 0), s.Justify(s.Start)).OnClick(click).Children(func() {
-			ui.Text(name).Style(s.BreakAll(true), s.MinWidth(0), s.Shrink(1))
+			ui.Text(name).Style(s.BreakAll(true), s.MinWidth(0), s.Shrink(1), s.TextColor(a.linkColor))
 		})
 	}
-	ui.Column().Style(panel, s.Gap(0)).Children(func() {
+	table := ui.Column().Style(panel, s.Padding(0), s.Gap(0))
+	if images {
+		table.Style(s.BorderWidth(0))
+	}
+	table.Children(func() {
+		if images {
+			a.imageSelectionBar(host, inventory, selection)
+		}
 		if wide {
-			ui.Row().Style(s.Gap(12), s.Padding(8, 0)).Children(func() {
+			ui.Row().Style(s.Gap(12), s.Padding(10, 14), s.Background(s.Palette.Surface)).Children(func() {
 				for _, label := range labels {
 					ui.Text(label).Style(muted, s.Grow(1), s.Basis(0), s.MinWidth(0))
 				}
-				ui.Text(func() string { return a.t("操作", "Actions") }).Style(muted, s.Width(156))
+				ui.Row().Style(s.Width(108), s.Justify(s.End)).Children(func() { ui.Text(a.t("操作", "Actions")).Style(muted) })
 			})
 		}
 		for i, row := range rows {
-			style := s.Of(s.Padding(8, 0), s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border))
+			style := s.Of(s.Padding(10, 14), s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border))
+			imageUsage := func() {
+				tone := "muted"
+				if selection[i] != nil {
+					tone = "warning"
+				}
+				a.historyResultBadge(row[3], tone)
+			}
 			openLogs := func() { a.containerLog.Set(&containerLogTarget{host, list[i]}) }
 			status := func() {
 				tone := "muted"
@@ -359,21 +395,24 @@ func (a *App) containerInventoryRows(inventory *containerInventory, images bool,
 				case "paused", "restarting":
 					tone = "warning"
 				}
-				a.historyResultBadge(row[1], tone)
+				if summary {
+					a.historyResultBadge(row[2], tone)
+				} else {
+					a.historyResultBadge(row[1], tone)
+				}
 			}
 			actions := func() {
 				if images {
-					a.imageRowActions(host, inventory.images[i], inventory)
+					ui.Row().Style(s.Width(108), s.Justify(s.End)).Children(func() { a.imageRowActions(host, inventory.images[i], inventory) })
 					return
 				}
 				container := list[i]
 				target := containerLogTarget{host, container}
-				ui.Row().Style(s.Width(156), s.Gap(6), s.Wrap(true)).Children(func() {
-					ui.Button(func() string { return a.t("日志", "Logs") }).
+				ui.Row().Style(s.Width(108), s.Gap(4), s.Justify(s.End), s.Wrap(true)).Children(func() {
+					ghost(func() string { return a.t("日志", "Logs") }).
 						Label(func() string { return a.t("日志", "Logs") + " · " + container.Names }).
 						OnClick(openLogs)
-					ui.Button(func() string { return a.t("更多操作", "More") }).
-						Label(func() string { return a.t("更多操作", "More actions") + " · " + container.Names }).
+					projectRowButton(shellIcons["more"], func() string { return a.t("更多操作", "More actions") + " · " + container.Names }).
 						Disabled(a.containerBusy).PopoverMenuButton(func(menu *ui.Menu) {
 						for _, action := range []containerAction{containerStart, containerStop, containerRestart} {
 							menu.Item(a.containerActionLabel(action)).
@@ -394,9 +433,13 @@ func (a *App) containerInventoryRows(inventory *containerInventory, images bool,
 				ui.Row().Style(style, s.Gap(12)).Children(func() {
 					for index, value := range row {
 						ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
-							if !images && index == 0 {
+							if images && index == 0 {
+								a.imageSelectionCell(value, selection[i])
+							} else if !images && index == 0 {
 								nameLink(value, openLogs)
-							} else if !images && !summary && index == 1 {
+							} else if images && index == 3 {
+								imageUsage()
+							} else if !images && ((!summary && index == 1) || (summary && index == 2)) {
 								status()
 							} else {
 								ui.Text(value).Style(s.BreakAll(true))
@@ -407,38 +450,50 @@ func (a *App) containerInventoryRows(inventory *containerInventory, images bool,
 				})
 			} else {
 				ui.Column().Style(style, s.Gap(4)).Children(func() {
-					if summary {
-						nameLink(row[0], openLogs)
-					} else if images {
-						ui.Text(row[0]).Style(section)
-					} else {
-						ui.Row().Style(s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
-							nameLink(row[0], openLogs)
-							status()
-						})
-						ui.Text(row[2]).Style(s.Font("monospace"), s.BreakAll(true))
-					}
-					if !summary && !images {
-						expanded := ui.NewSignal(false)
-						ui.Row().Style(s.Gap(4), s.Wrap(true), s.Justify(s.SpaceBetween), s.Align(s.Center),
-							s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border), s.Padding(6, 0, 0)).Children(func() {
-							actions()
-							ghost(func() string { return a.t("更多容器信息", "More container details") }).
-								OnClick(func() { expanded.Set(!expanded.Get()) })
-						})
-						ui.Show(expanded, func() {
-							for index := 3; index < len(row); index++ {
-								ui.Text(labels[index] + " · " + row[index]).Style(muted)
-							}
-						})
+					if summary || images {
+						for start := 0; start < len(row); start += 2 {
+							ui.Row().Style(s.Gap(12), s.Padding(6, 0)).Children(func() {
+								for index := start; index < min(start+2, len(row)); index++ {
+									ui.Column().Style(s.Basis(0), s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
+										ui.Text(labels[index]).Style(muted)
+										switch {
+										case summary && index == 0:
+											nameLink(row[0], openLogs)
+										case summary && index == 2:
+											status()
+										case images && index == 0:
+											a.imageSelectionCell(row[0], selection[i])
+										case images && index == 3:
+											imageUsage()
+										default:
+											ui.Text(row[index]).Style(s.BreakAll(true))
+										}
+									})
+								}
+							})
+						}
+						ui.Text(a.t("操作", "Actions")).Style(muted)
+						actions()
 						return
 					}
-					actions()
-					for index, value := range row[1:] {
-						if value != "" {
-							ui.Text(labels[index+1] + " · " + value).Style(muted)
+					ui.Row().Style(s.Gap(8), s.Wrap(true), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+						nameLink(row[0], openLogs)
+						status()
+					})
+					ui.Text(row[2]).Style(s.Font("monospace"), s.BreakAll(true))
+					expanded := ui.NewSignal(false)
+					ui.Row().Style(s.Gap(4), s.Wrap(true), s.Justify(s.SpaceBetween), s.Align(s.Center),
+						s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border), s.Padding(6, 0, 0)).Children(func() {
+						actions()
+						ghost(func() string { return a.t("更多容器信息", "More container details") }).
+							OnClick(func() { expanded.Set(!expanded.Get()) })
+					})
+					ui.Show(expanded, func() {
+						for index := 3; index < len(row); index++ {
+							ui.Text(labels[index] + " · " + row[index]).Style(muted)
 						}
-					}
+					})
+
 				})
 			}
 		}

@@ -235,7 +235,7 @@ func dockerOutput(ctx context.Context, dir string, args ...string) ([]byte, erro
 	configureBackgroundCommand(command)
 	command.Dir = dir
 	if len(args) > 1 && (args[0] == "buildx" || args[1] == "save") {
-		// Build instructions can emit user data. Persist structured phases only.
+		// 构建日志由 releaseBuildCommand 解析并脱敏，其他调用不收集命令输出。
 		return nil, command.Run()
 	}
 	return command.Output()

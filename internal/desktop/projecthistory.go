@@ -3,7 +3,7 @@ package desktop
 import (
 	"context"
 	"fmt"
-	"strconv"
+
 	"time"
 
 	"github.com/egoist/mygo"
@@ -109,14 +109,4 @@ func (a *App) projectReleaseHistory(projectID int64) {
 		a.releaseHistoryTable(records, false)
 		a.projectHistoryFoot(history.total, current, lastPage, func(n int) { result.Set(nil); page.Set(n) })
 	})
-}
-
-func (a *App) projectBatchResult(record []localstate.ReleaseTask) string {
-	finished := 0
-	for _, task := range record {
-		if task.Result == "healthy" || task.Result == "started" {
-			finished++
-		}
-	}
-	return strconv.Itoa(finished) + " / " + strconv.Itoa(len(record)) + a.t(" 台已启动", " started")
 }

@@ -178,7 +178,7 @@ func (a *App) requestRollback(source localstate.ReleaseTask) {
 			a.finishRollbackRequest(issue)
 			return
 		}
-		reply, err := mygo.Dialog.Message(options)
+		reply, err := a.confirmAction(options)
 		if err != nil || reply.Button != 1 {
 			a.finishRollbackRequest("")
 			return

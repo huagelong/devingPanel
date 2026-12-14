@@ -18,16 +18,16 @@ import (
 
 func (a *App) hostProxyFields(form *hostForm) {
 	ui.Text(func() string { return a.t("连接方式", "Connection method") })
-	ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
-		ui.Button(func() string { return a.t("直接连接", "Direct") }).
-			Disabled(func() bool { return form.busy.Get() || form.proxyKind.Get() == "" }).
-			OnClick(func() { form.proxyPassword.Set(""); form.proxyKind.Set("") })
-		ui.Button("SSH " + a.t("跳板", "jump hosts")).
-			Disabled(func() bool { return form.busy.Get() || form.proxyKind.Get() == jumpMode }).
-			OnClick(func() { form.proxyPassword.Set(""); form.proxyKind.Set(jumpMode) })
-		ui.Button(func() string { return a.t("代理连接", "Proxy") }).
-			Disabled(func() bool { return form.busy.Get() || isProxyMode(form.proxyKind.Get()) }).
-			OnClick(func() { form.proxyKind.Set("http") })
+	connection := func() string {
+		kind := form.proxyKind.Get()
+		if isProxyMode(kind) {
+			return "http"
+		}
+		return kind
+	}
+	segmentedChoice(connection, form.busy, [][2]string{{"", a.t("直接连接", "Direct")}, {jumpMode, a.t("SSH 跳板", "SSH jump")}, {"http", a.t("代理连接", "Proxy")}}, func(value string) {
+		form.proxyPassword.Set("")
+		form.proxyKind.Set(value)
 	})
 	ui.Show(func() bool { return form.proxyKind.Get() == jumpMode }, func() { a.hostJumpFields(form) })
 	ui.Show(func() bool { return isProxyMode(form.proxyKind.Get()) }, func() {

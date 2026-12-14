@@ -123,25 +123,23 @@ func (a *App) projectBuildForm(editor *projectEditor) {
 }
 
 func (a *App) projectBuildActionsBar(editor *projectEditor) {
-	ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
-		locked := func() bool { return a.projectChangesBlocked() || !editor.buildsDirty() }
-		ui.PrimaryButton(func() string { return a.t("保存", "Save") }).
-			Disabled(func() bool { return a.projectChangesBlocked() || editor.record.Directory == "" }).OnClick(func() {
-			builds, unique := editor.buildConfiguration()
-			if !unique {
-				a.projects.message.Set(projectDuplicateBuildArg)
-				return
-			}
-			manifest := editor.manifest
-			manifest.Tag, manifest.Builds = editor.tag.Get(), builds
-			a.saveProjectManifest(editor, manifest)
-		})
-		ui.Show(editor.buildsDirty, func() {
-			ui.Button(func() string { return a.t("放弃修改", "Discard changes") }).Disabled(locked).OnClick(func() {
-				editor.tag.Set(editor.manifest.Tag)
-				editor.builds.Set(buildInputs(editor.manifest.Builds))
-				a.projects.message.Set(projectNoMessage)
-			})
+	locked := func() bool { return a.projectChangesBlocked() || !editor.buildsDirty() }
+	ui.PrimaryButton(func() string { return a.t("保存", "Save") }).Style(a.saveButtonStyle()).
+		Disabled(func() bool { return a.projectChangesBlocked() || editor.record.Directory == "" }).OnClick(func() {
+		builds, unique := editor.buildConfiguration()
+		if !unique {
+			a.projects.message.Set(projectDuplicateBuildArg)
+			return
+		}
+		manifest := editor.manifest
+		manifest.Tag, manifest.Builds = editor.tag.Get(), builds
+		a.saveProjectManifest(editor, manifest)
+	})
+	ui.Show(editor.buildsDirty, func() {
+		ui.Button(func() string { return a.t("放弃修改", "Discard changes") }).Style(a.saveButtonStyle()).Disabled(locked).OnClick(func() {
+			editor.tag.Set(editor.manifest.Tag)
+			editor.builds.Set(buildInputs(editor.manifest.Builds))
+			a.projects.message.Set(projectNoMessage)
 		})
 	})
 }

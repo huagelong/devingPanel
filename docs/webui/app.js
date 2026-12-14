@@ -448,6 +448,17 @@ function dockerSetup() {
   return I18n.html`<section class="docker-setup"><div class="docker-setup-icon">${icon("box")}</div><h1>请先安装本机 Docker</h1><p>已安装 Docker 时，请启动引擎并重新检测。首次安装可查看下方指引。</p><div class="row wrap">${button("查看安装指引", "docker-setup", "primary")}${button("重新检测", "docker-detect")}${button("原型预览选项", "preview", "ghost")}</div><small>此网页原型不检测本机软件；可在“原型预览选项”中模拟 Docker 可用状态。</small></section>`;
 }
 function refreshLayout() {
+  const trend = $(".monitor-trend");
+  if (trend) {
+    const wide = matchMedia("(min-width: 1600px)").matches;
+    if (wide && !trend.parentElement.classList.contains("with-trend")) {
+      trend.dataset.compactOpen = String(trend.open);
+      trend.open = true;
+    } else if (!wide && trend.parentElement.classList.contains("with-trend")) {
+      trend.open = trend.dataset.compactOpen === "true";
+    }
+    trend.parentElement.classList.toggle("with-trend", wide);
+  }
   const focusedDisclosure = document.activeElement?.closest(".resource-details");
   $$(".table-wrap table").forEach((table) => {
     const wrap = table.closest(".table-wrap");
@@ -817,7 +828,7 @@ function hostDetail() {
             containerActions(c),
           ], `data-context="container:${c.id}"`),
         ),
-    )}</section></div>`;
+    )}</section>${state.stage === "p1" ? I18n.html`<details class="monitor-trend"><summary>资源趋势</summary><small>近 10 分钟 · 演示数据，仅客户端在线期间采样</small>${cpuTrend(h)}</details>` : ""}</div>`;
   return (
     I18n.html`<div class="breadcrumb">${go("主机", "hosts", "link")}${icon("chevron")}<span>${esc(h.name)}</span></div>` +
     dataHead(
@@ -1100,7 +1111,8 @@ function manifestEditor(p, tab) {
   if (tab === "compose") return editorSection("Compose", "按列表顺序合并；首个文件必须位于项目根目录。", I18n.html`<div class="stack">${m.files.map((file, i) => I18n.html`<div class="file-row"><span>${i + 1}.</span>${input(`manifest-file-${i}`, file, I18n.msg`class="mono grow" aria-label="${esc(I18n.t(I18n.msg`Compose 文件 ${i + 1}`))}"`)}${ib("up", "上移", `manifest-file-up:${i}`, i === 0 ? "disabled" : "")}${ib("down", "下移", `manifest-file-down:${i}`, i === m.files.length - 1 ? "disabled" : "")}${ib("trash", "移除", `manifest-file-remove:${i}`)}</div>`).join("")}${button(icon("plus") + "添加 Compose 文件", "manifest-file-add")}${m.files[0]?.includes("/") || m.files[0]?.includes("\\") ? I18n.t('<div class="notice warning">首个 Compose 文件必须位于项目根目录。</div>') : ""}<div class="notice muted">${I18n.t("桌面端保存时会按构建服务的镜像名创建缺失的 Compose 文件。发布时自动应用本次构建标签。")}</div></div>`);
   if (tab === "targets") {
     const targets = targetDraftFor(p);
-    return editorSection("目标主机", "按本地绑定顺序发布；组名和别名须在本机唯一匹配。", I18n.html`<div class="stack">${targets.map((target, i) => I18n.html`<div class="manifest-target"><span>${i + 1}.</span>${field("主机组", input(`manifest-group-${i}`, target.group))}${field("主机别名", input(`manifest-host-${i}`, target.host))}${ib("up", "上移", `manifest-target-up:${i}`, i === 0 ? "disabled" : "")}${ib("down", "下移", `manifest-target-down:${i}`, i === targets.length - 1 ? "disabled" : "")}${ib("trash", "移除", `manifest-target-remove:${i}`)}</div>`).join("")}${button(icon("plus") + "添加目标", "manifest-target-add")}${targets.some((t) => hosts.filter((h) => h.group === t.group && h.name === t.host).length !== 1) || state.previewYamlError ? I18n.t('<div class="notice warning">目标主机缺失或名称不唯一；需管理员先配置主机和可信指纹，发布保持禁用。</div>') : ""}<div class="notice muted">目标绑定不写入 devingpanel.yaml。原型保存后仅在当前会话有效；正式客户端写入本机 SQLite。</div></div>`);
+    const suggestions = (id, values) => `<datalist id="${id}">${[...new Set(values)].map(value => `<option value="${esc(value)}"></option>`).join("")}</datalist>`;
+    return editorSection("目标主机", "按本地绑定顺序发布；组名和别名须在本机唯一匹配。", I18n.html`<div class="stack">${suggestions("target-groups", hosts.map(h => h.group))}${suggestions("target-aliases", hosts.map(h => h.name))}${targets.map((target, i) => I18n.html`<div class="manifest-target"><span>${i + 1}.</span>${field("主机组", input(`manifest-group-${i}`, target.group, 'list="target-groups"'))}${field("主机别名", input(`manifest-host-${i}`, target.host, 'list="target-aliases"'))}${ib("up", "上移", `manifest-target-up:${i}`, i === 0 ? "disabled" : "")}${ib("down", "下移", `manifest-target-down:${i}`, i === targets.length - 1 ? "disabled" : "")}${ib("trash", "移除", `manifest-target-remove:${i}`)}</div>`).join("")}${button(icon("plus") + "添加目标", "manifest-target-add")}${targets.some((t) => hosts.filter((h) => h.group === t.group && h.name === t.host).length !== 1) || state.previewYamlError ? I18n.t('<div class="notice warning">目标主机缺失或名称不唯一；需管理员先配置主机和可信指纹，发布保持禁用。</div>') : ""}<div class="notice muted">目标绑定不写入 devingpanel.yaml。原型保存后仅在当前会话有效；正式客户端写入本机 SQLite。</div></div>`);
   }
   return "";
 }
@@ -1359,6 +1371,18 @@ function releaseRun(d, locked) {
   </section>`;
 }
 
+const demoDanglingImage = "a4e9d6310c82";
+const unusedDemoImages = [
+  ["worker:old", "96 MB", "7 天前", "未使用"],
+  ["registry:3", "52.1 MB", "1 天前", "未使用"],
+];
+function selectedImageTags() {
+  return $$('.image-list input[name="image-tag"]:checked').map((input) => input.value);
+}
+function imageSelectionBar(hostId) {
+  if (unusedDemoImages.every(([ref]) => state.imagesRemoved.includes(hostId + ref))) return "";
+  return I18n.html`<div class="row image-selection"><label class="row"><input name="image-all" type="checkbox">全选未使用镜像</label>${button(I18n.msg`批量删除（${0}）`, "image-batch", "destructive", "disabled")}</div>`;
+}
 function containersPage() {
   const id = state.id || state.containerHost;
   state.containerHost = id;
@@ -1394,7 +1418,7 @@ function containerPanel(id, h, tab) {
     );
   if (tab === "images")
     return (
-      I18n.html`<section class="card resource-table image-list"><div class="card-head image-list-head"><div><h2>镜像</h2><p class="muted" id="image-cleanup-reason">清理悬空镜像需先接入发布历史保护；无标签镜像仍可能用于回滚。</p></div>${button("清理悬空镜像", "image-prune", "ghost", 'disabled aria-describedby="image-cleanup-reason" title="需先接入发布历史保护，避免删除回滚镜像"')}</div>${table(
+      I18n.html`<section class="card resource-table image-list"><div class="card-head image-list-head"><div><h2>镜像</h2><p class="muted" id="image-cleanup-reason">勾选未使用的镜像可批量删除标签。没有标签的镜像可用「清理悬空镜像」处理。</p></div>${button("清理悬空镜像", "image-prune", "ghost", 'aria-describedby="image-cleanup-reason"')}</div>${imageSelectionBar(id)}${table(
         ["仓库名:tag", "大小", "创建时间", "未使用标记", "操作"],
         [
           [
@@ -1409,16 +1433,19 @@ function containerPanel(id, h, tab) {
             "1 天前",
             "保留版本，受保护",
           ],
-          ["worker:old", "96 MB", "7 天前", "未使用"],
+          ...unusedDemoImages,
+          [demoDanglingImage, "120 MB", "1 天前", "悬空镜像"],
         ]
           .filter((v) => !state.imagesRemoved.includes(id + v[0]))
           .map(([name, size, time, used]) =>
             row([
-              I18n.html`<span class="mono">${name}</span>`,
+              used === "未使用"
+                ? I18n.html`<label class="image-tag"><input type="checkbox" name="image-tag" value="${esc(name)}"><span class="mono">${esc(name)}</span></label>`
+                : I18n.html`<span class="mono image-readonly">${esc(name)}</span>`,
               size,
               I18n.t(time),
               badge(used, used === "未使用" ? "warning" : "muted"),
-              I18n.html`<div class="actions">${button("删除", `image-delete:${name}`, "ghost destructive", used === "未使用" ? "" : I18n.t('disabled title="受发布保留策略保护"'))}</div>`,
+              I18n.html`<div class="actions">${button("删除", `image-delete:${name}`, "ghost destructive", used === "未使用" ? "" : used === "悬空镜像" ? 'disabled aria-describedby="image-cleanup-reason"' : I18n.t('disabled title="受发布保留策略保护"'))}</div>`,
             ]),
           ),
       )}</section>`
@@ -1607,8 +1634,8 @@ function groupNameIssue(name, current = "") {
   if (name !== current && hostGroups.includes(name)) return "分组名称已存在。";
   return "";
 }
-function manageHostGroups(editIndex = -1) {
-  modal("管理分组", I18n.html`<div class="stack"><form id="group-create-form" class="group-entry"><input name="group-name" required maxlength="64" placeholder="${I18n.t("新分组名称")}" aria-label="${I18n.t("新分组名称")}">${button(icon("plus") + I18n.t("创建分组"), "group-create", "primary", "", false)}</form><div class="group-list">${hostGroups.map((name, index) => {
+function manageHostGroups(editIndex = -1, draft = $('#dialog[open] [name="group-name"]')?.value || "") {
+  modal("管理分组", I18n.html`<div class="stack"><form id="group-create-form" class="group-entry"><input name="group-name" value="${esc(draft)}" required maxlength="64" placeholder="${I18n.t("新分组名称")}" aria-label="${I18n.t("新分组名称")}">${button(icon("plus") + I18n.t("创建分组"), "group-create", "primary", "", false)}</form><div class="group-list">${hostGroups.map((name, index) => {
     const count = hosts.filter((host) => host.group === name).length;
     return I18n.html`<div class="group-row">${editIndex === index ? I18n.html`<div class="group-entry"><input name="rename-group" value="${esc(name)}" required maxlength="64" aria-label="${I18n.t("分组名称")}">${ib("check", "保存", `group-rename-save:${index}`)}${ib("close", "取消", "host-groups")}</div>` : I18n.html`<span class="grow">${esc(name)} <small>${count} ${I18n.t("台主机")}</small></span>${ib("pencil", "重命名分组", `group-rename:${index}`)}${ib("trash", "删除分组", `group-delete:${index}`)}`}</div>`;
   }).join("")}</div></div>`, button("关闭", "close"));
@@ -2069,11 +2096,19 @@ function focusReleaseTitle(selector) {
 function deployTick(d) {
   if (state.deploy !== d || !d.running) return clearInterval(d.timer);
   d.tick++;
+  if (d.tick === 1 && !d.reuse) {
+    d.logs.push("[演示] Docker #1 [internal] load build definition · completed",
+      "[演示] Docker #2 RUN · running",
+      "[演示] Docker #2 · vite building for production...",
+      "[演示] Docker #2 · transforming modules...");
+  }
   if (d.tick === 2) {
     d.build = "完成";
     d.rows.forEach((row) => demoReleaseImages.add(row.image));
     if (!d.reuse) {
-      d.logs.push("[演示] Docker #1 [internal] load build definition · completed",
+      d.logs.push("[演示] Docker #2 · 128 modules transformed.",
+        "[演示] Docker #2 · dist/index.html  1.24 kB",
+        "[演示] Docker #2 · built in 1.02s",
         "[演示] Docker #2 RUN · completed",
         "[演示] Docker #3 exporting to image · completed");
       d.logs.push("[演示] 本地构建完成；校验有效 HEALTHCHECK 与最终镜像 tag");
@@ -2666,7 +2701,7 @@ document.addEventListener("click", async (e) => {
       input.value = "";
     } else {
       render();
-      manageHostGroups();
+      manageHostGroups(-1, "");
     }
     return;
   }
@@ -2678,6 +2713,7 @@ document.addEventListener("click", async (e) => {
   }
   if (action === "group-rename" || action === "group-rename-save" || action === "group-delete") {
     const name = hostGroups[id];
+    const draft = $('[name="group-name"]')?.value || "";
     if (!name) return;
     if (groupReference(name)) return toast("该分组已被项目目标引用，请先调整项目目标。", true);
     if (action === "group-rename") return manageHostGroups(id);
@@ -2694,7 +2730,7 @@ document.addEventListener("click", async (e) => {
       if (state.group === name) state.group = next;
     }
     render();
-    manageHostGroups();
+    manageHostGroups(-1, draft);
     return;
   }
   if (action === "host-new" || action === "host-edit") return hostForm(id);
@@ -3368,6 +3404,26 @@ document.addEventListener("click", async (e) => {
     toast("容器操作完成（仅演示）。");
     return;
   }
+  if (action === "image-batch" || action === "image-batch-confirm") {
+    const host = hosts.find((item) => item.id === state.containerHost);
+    if (!host?.online || (action === "image-batch-confirm" && host.id !== id)) return close();
+    if (action === "image-batch") {
+      const tags = selectedImageTags();
+      if (!tags.length) return;
+      return modal(
+        "批量删除未使用的镜像？",
+        demoNote() + I18n.html`<p><strong>${esc(host.name)} · ${esc(host.address)}:${host.port}</strong></p><p>${I18n.t(I18n.msg`待删除标签 · ${tags.length} 个`)}</p>${tags.map((ref) => `<p class="mono" data-image-tag="${esc(ref)}">${esc(ref)}</p>`).join("")}<p>只删除所选标签。镜像没有其他引用时，Docker 会移除镜像。</p>`,
+        button("取消", "close") + button("确认删除", `image-batch-confirm:${host.id}`, "danger"),
+      );
+    }
+    const reviewed = $$("#dialog [data-image-tag]").map((item) => item.dataset.imageTag);
+    const removed = unusedDemoImages.filter(([ref]) => reviewed.includes(ref) && !state.imagesRemoved.includes(host.id + ref));
+    for (const [ref] of removed) state.imagesRemoved.push(host.id + ref);
+    close();
+    render();
+    toast(I18n.msg`${host.name} · 已删除 ${removed.length} 个镜像标签，跳过 ${reviewed.length - removed.length} 个（演示）。`);
+    return;
+  }
   if (action === "image-delete")
     return confirmAction(
       "删除镜像？",
@@ -3383,8 +3439,24 @@ document.addEventListener("click", async (e) => {
     toast("镜像已删除（演示）。");
     return;
   }
-  if (action === "image-prune")
-    return toast("需先接入发布历史保护；无标签镜像仍可能用于回滚。", true);
+  if (action === "image-prune" || action === "image-prune-confirm") {
+    const host = hosts.find((item) => item.id === state.containerHost);
+    if (!host?.online || (action === "image-prune-confirm" && id !== host.id)) return close();
+    const key = host.id + demoDanglingImage;
+    if (state.imagesRemoved.includes(key))
+      return toast("当前主机没有可清理的悬空镜像。如需删除未使用的镜像，请勾选后点击「批量删除」。");
+    if (action === "image-prune")
+      return modal(
+        "清理悬空镜像？",
+        demoNote() + I18n.html`<p><strong>${esc(host.name)} · ${esc(host.address)}:${host.port}</strong></p><p>待清理镜像 · 1 个</p><p class="mono">${demoDanglingImage}</p><p>清理前会再次检查，跳过已添加标签或被容器、发布记录引用的镜像。</p>`,
+        button("取消", "close") + button("确认清理", `image-prune-confirm:${host.id}`, "danger"),
+      );
+    state.imagesRemoved.push(key);
+    close();
+    render();
+    toast(I18n.msg`${host.name} · 已清理 1 个悬空镜像，跳过 0 个（演示）。`);
+    return;
+  }
   if (["prune", "prune-confirm-dialog", "prune-confirm"].includes(action)) {
     const host = hosts.find((item) => item.id === id);
     if (!host) return close();
@@ -3586,6 +3658,18 @@ document.addEventListener("change", (e) => {
     render();
   }
   if (name === "parallel") state.parallel = Number(el.value);
+  if (name === "image-tag" || name === "image-all") {
+    const all = $('input[name="image-all"]');
+    const rows = $$('input[name="image-tag"]');
+    if (name === "image-all") rows.forEach((item) => { item.checked = all.checked; });
+    const count = selectedImageTags().length;
+    all.checked = count === rows.length;
+    all.indeterminate = count > 0 && count < rows.length;
+    const remove = $('[data-action="image-batch"]');
+    remove.disabled = count === 0;
+    remove.textContent = I18n.t(I18n.msg`批量删除（${count}）`);
+    return;
+  }
   if (name === "container-host")
     location.hash = `#/containers/${el.value}/${state.tab || "containers"}`;
   if (name === "retention") {

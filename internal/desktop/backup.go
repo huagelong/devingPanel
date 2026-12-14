@@ -180,24 +180,30 @@ func (a *App) backupSettings() {
 			return a.t("备份保存在本机，包含主机、项目和非敏感设置。", "Backups include hosts, projects, and non-secret settings.")
 		}).Style(muted)
 		ui.Column().Style(s.Gap(8), s.Padding(12), s.Radius(6), s.Background(s.Palette.Surface)).Children(func() {
-			ui.Text(func() string { return a.t("备份加密密码", "Backup encryption password") }).Style(s.FontWeight(s.Semibold))
-			ui.Text(func() string {
-				if a.backupPassword.Get() == "" {
-					return a.t("未设置，无法创建备份", "Set a password to create backups")
-				}
-				return a.t("已设置 · 仅本次会话", "Set for this session")
-			}).Style(muted)
-			ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
-				ui.Show(func() bool { return a.backupPassword.Get() == "" }, func() {
-					ui.PrimaryButton(func() string { return a.t("设置加密密码", "Set backup password") }).
-						Disabled(disabled).OnClick(func() { open("password") })
-				}, func() {
-					ui.Button(func() string { return a.t("更改加密密码", "Change backup password") }).
-						Disabled(disabled).OnClick(func() { open("password") })
-					ghost(func() string { return a.t("清除密码", "Clear password") }).Disabled(disabled).
-						OnClick(func() { a.backupPassword.Set("") })
+			ui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Gap(8)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.MinWidth(140), s.Gap(6)).Children(func() {
+					ui.Text(a.t("备份加密密码", "Backup encryption password")).Style(s.FontWeight(s.Semibold))
+					ui.Dynamic(func() {
+						if a.backupPassword.Get() == "" {
+							a.historyResultBadge(a.t("未设置，无法创建备份", "Set a password to create backups"), "warning")
+						} else {
+							a.historyResultBadge(a.t("已设置 · 仅本次会话", "Set for this session"), "success")
+						}
+					})
+				})
+				ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
+					ui.Show(func() bool { return a.backupPassword.Get() == "" }, func() {
+						ui.PrimaryButton(func() string { return a.t("设置加密密码", "Set backup password") }).
+							Disabled(disabled).OnClick(func() { open("password") })
+					}, func() {
+						ui.Button(func() string { return a.t("更改加密密码", "Change backup password") }).
+							Disabled(disabled).OnClick(func() { open("password") })
+						ghost(func() string { return a.t("清除密码", "Clear password") }).Disabled(disabled).
+							OnClick(func() { a.backupPassword.Set("") })
+					})
 				})
 			})
+			ui.Text(a.t("密码仅在本次会话有效。恢复备份时需要输入创建备份时使用的密码。", "Passwords last for this session. To restore a backup, enter the password used to create it.")).Style(muted)
 		})
 		ui.Row().Style(s.Gap(16), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border)).Children(func() {
 			underlineTab(func() string { return a.t("本地备份", "Local backup") }, func() bool { return !cloud.Get() }, func() { cloud.Set(false) })
@@ -214,7 +220,11 @@ func (a *App) backupSettings() {
 			})
 		}, func() {
 			ui.Text(func() string { return a.t("本地配置备份", "Local configuration backup") }).Style(s.FontWeight(s.Semibold))
-			ui.Text(func() string { return a.backupCounts(len(a.hosts.entries.Get()), len(a.projects.entries.Get())) }).Style(muted)
+			ui.Text(a.t("导出主机、项目和非敏感设置。导入前可预览配置和冲突。", "Export hosts, projects and non-secret settings. Review the configuration and conflicts before importing.")).Style(muted)
+			ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
+				ui.Badge(func() string { return a.backupCounts(len(a.hosts.entries.Get()), len(a.projects.entries.Get())) })
+				ui.Badge(a.t("加密 JSON · AES-256-GCM", "Encrypted JSON · AES-256-GCM"))
+			})
 			ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
 				ui.PrimaryButton(func() string { return a.t("导出配置", "Export configuration") }).Disabled(func() bool {
 					return disabled() || a.backupPassword.Get() == ""
@@ -225,7 +235,7 @@ func (a *App) backupSettings() {
 		})
 		ui.Text(func() string {
 			return a.t("请保管加密密码。备份排除凭据、变量值、发布历史和 VPS 数据。", "Keep your password safe. Backups exclude credentials, variable values, release history, and server data.")
-		}).Style(muted)
+		}).Style(muted, s.Background(s.Palette.Surface), s.Padding(12, 16), s.Radius(6))
 		ui.Show(func() bool { return dialog.Get() == "" && message.Get() != "" }, func() {
 			ui.Text(func() string { return a.backupMessage(message.Get()) }).Style(muted)
 		})

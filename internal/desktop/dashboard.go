@@ -180,12 +180,8 @@ func (a *App) dashboardReleaseRow(record []localstate.ReleaseTask) {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
 			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
 				ui.Text(task.Project).Style(s.FontWeight(s.Semibold))
-				ui.Text(func() string {
-					if len(record) > 1 {
-						return a.projectBatchResult(record)
-					}
-					return a.buildResultLabel(task)
-				}).Style(s.FontSize(12), s.Background(func() s.Color { t := a.theme.Get(); return t.Background.Mix(dashboardResultColor(record, t), 0.12) }), s.TextColor(func() s.Color { return dashboardResultColor(record, a.theme.Get()) }), s.Radius(8), s.Padding(2, 6))
+				label, tone := a.historyResult(record)
+				a.historyResultBadge(label, tone)
 			})
 			ui.Text(task.Tag).Style(s.FontSize(12))
 			ui.Text(func() string {
@@ -196,21 +192,4 @@ func (a *App) dashboardReleaseRow(record []localstate.ReleaseTask) {
 			Label(func() string { return a.t("详情", "Details") + " · " + task.Project + " · " + task.Tag }).
 			OnClick(func() { a.openReleaseDetails(task.ID) })
 	})
-}
-
-func dashboardResultColor(record []localstate.ReleaseTask, theme *ui.Theme) s.Color {
-	color := theme.TextMuted
-	for _, task := range record {
-		switch task.Result {
-		case "failed":
-			return theme.Danger
-		case "unknown", "started":
-			color = theme.Warning
-		case "healthy", "success":
-			if color == theme.TextMuted {
-				color = theme.Success
-			}
-		}
-	}
-	return color
 }

@@ -83,11 +83,11 @@ func (a *App) hostResourceReadings(host localstate.Host, detail bool) {
 		}
 		if current.available {
 			a.hostMetricStrip(current.sample)
+			if !current.stale {
+				return
+			}
 			ui.Text(func() string {
-				label := a.t("采集时间", "Sampled at")
-				if current.stale {
-					label = a.t("有效采样", "Valid sample")
-				}
+				label := a.t("有效采样", "Valid sample")
 				return label + " · " + current.sample.CollectedAt.Local().Format(time.DateTime)
 			}).Style(muted)
 		} else {
@@ -95,9 +95,10 @@ func (a *App) hostResourceReadings(host localstate.Host, detail bool) {
 		}
 	})
 	inventory := a.watchContainerInventory(func() localstate.Host { return host })
+	expanded := ui.NewSignal(false)
+	trendTitle := func() string { return a.t("资源趋势", "Resource trends") }
 	ui.Dynamic(func() {
 		trend := func() {
-			ui.Text(func() string { return a.t("资源趋势", "Resource trends") }).Style(section)
 			ui.Text(func() string {
 				return a.t("近 10 分钟 · 仅客户端在线期间采样", "Last 10 minutes · Sampled while the app is running")
 			}).Style(muted)
@@ -113,18 +114,26 @@ func (a *App) hostResourceReadings(host localstate.Host, detail bool) {
 				a.renderContainerInventory(result, func() { a.containerInventoryRows(result, false, host, true) })
 			})
 		}
-		if a.monitorWide.Get() {
-			ui.Row().Style(s.Gap(32)).Children(func() {
-				for _, render := range []func(){trend, containers} {
-					ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Gap(8)).Children(render)
-				}
+		if !a.monitorWide.Get() {
+			containers()
+			ui.ButtonBase().Label(trendTitle).Style(ghostStyle, s.AlignSelf(s.Start)).OnClick(func() { expanded.Set(!expanded.Get()) }).Children(func() {
+				ui.Icon(func() *ui.SVG {
+					if expanded.Get() {
+						return projectUp
+					}
+					return projectDown
+				}).Style(s.Width(16), s.Height(16))
+				ui.Text(trendTitle).Style(section)
 			})
-		} else {
-			ui.Column().Style(s.Gap(24)).Children(func() {
-				ui.Column().Style(s.Gap(8)).Children(trend)
-				ui.Column().Style(s.Gap(8)).Children(containers)
-			})
+			ui.Show(expanded.Get, trend)
+			return
 		}
+		ui.Row().Style(s.Gap(32)).Children(func() {
+			for _, render := range []func(){func() { ui.Text(trendTitle).Style(section); trend() }, containers} {
+				ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Gap(8)).Children(render)
+			}
+		})
+
 	})
 }
 

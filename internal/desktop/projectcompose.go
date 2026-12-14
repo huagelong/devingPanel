@@ -42,7 +42,11 @@ func (a *App) projectComposeForm(editor *projectEditor) {
 					ui.Text(number + ".")
 					ui.TextInput(field).Style(a.projectFieldStyle()).Label(func() string { return a.t("Compose 文件 ", "Compose file ") + number }).
 						Disabled(a.projectChangesBlocked).Style(s.Grow(1), s.MinWidth(160))
-					ui.Row().Style(s.Gap(8)).Children(func() {
+					controls := ui.Row().Style(s.Gap(8), s.Justify(s.End))
+					if a.compact.Get() {
+						controls.Style(s.Width(s.Fill))
+					}
+					controls.Children(func() {
 						projectRowButton(projectUp, func() string { return a.t("上移", "Move up") }).
 							Disabled(func() bool { return index == 0 || a.projectChangesBlocked() }).
 							OnClick(func() { moveComposeFile(editor, index, index-1) })
@@ -56,31 +60,29 @@ func (a *App) projectComposeForm(editor *projectEditor) {
 				})
 			}
 		})
-		ui.Button(func() string { return a.t("添加 Compose 文件", "Add Compose files") }).
+		actionWithIcon(ui.Button(""), "plus", func() string { return a.t("添加 Compose 文件", "Add Compose files") }).
 			Disabled(func() bool { return editor.record.Directory == "" || a.projectChangesBlocked() }).
 			Style(s.AlignSelf(s.Start)).OnClick(func() { a.pickComposeFiles(editor) })
 		ui.Text(func() string {
 			return a.t("桌面端保存时会按构建服务的镜像名创建缺失的 Compose 文件。发布时自动应用本次构建标签。", "The desktop app creates missing Compose files using the configured image names. Releases apply the current build tag.")
-		}).Style(muted)
+		}).Style(muted, s.Background(s.Palette.Surface), s.Radius(6), s.Padding(12, 16))
 	})
 }
 
 func (a *App) projectComposeActionsBar(editor *projectEditor) {
-	ui.Row().Style(s.Wrap(true), s.Gap(8)).Children(func() {
-		unchanged := func() bool {
-			return a.projectChangesBlocked() || slices.Equal(editor.composeFiles(), editor.manifest.Deploy.Compose.Files)
-		}
-		ui.PrimaryButton(func() string { return a.t("保存", "Save") }).
-			Disabled(func() bool { return a.projectChangesBlocked() || editor.record.Directory == "" }).OnClick(func() {
-			manifest := editor.manifest
-			manifest.Deploy.Compose.Files = editor.composeFiles()
-			a.saveProjectManifest(editor, manifest)
-		})
-		ui.Show(func() bool { return !slices.Equal(editor.composeFiles(), editor.manifest.Deploy.Compose.Files) }, func() {
-			ui.Button(func() string { return a.t("放弃修改", "Discard changes") }).Disabled(unchanged).OnClick(func() {
-				editor.compose.Set(composeInputs(editor.manifest.Deploy.Compose.Files))
-				a.projects.message.Set(projectNoMessage)
-			})
+	unchanged := func() bool {
+		return a.projectChangesBlocked() || slices.Equal(editor.composeFiles(), editor.manifest.Deploy.Compose.Files)
+	}
+	ui.PrimaryButton(func() string { return a.t("保存", "Save") }).Style(a.saveButtonStyle()).
+		Disabled(func() bool { return a.projectChangesBlocked() || editor.record.Directory == "" }).OnClick(func() {
+		manifest := editor.manifest
+		manifest.Deploy.Compose.Files = editor.composeFiles()
+		a.saveProjectManifest(editor, manifest)
+	})
+	ui.Show(func() bool { return !slices.Equal(editor.composeFiles(), editor.manifest.Deploy.Compose.Files) }, func() {
+		ui.Button(func() string { return a.t("放弃修改", "Discard changes") }).Style(a.saveButtonStyle()).Disabled(unchanged).OnClick(func() {
+			editor.compose.Set(composeInputs(editor.manifest.Deploy.Compose.Files))
+			a.projects.message.Set(projectNoMessage)
 		})
 	})
 }

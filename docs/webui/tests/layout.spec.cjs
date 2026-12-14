@@ -2,6 +2,54 @@ const { advanceRelease } = require("./release-wizard.cjs");
 const { test, expect } = require("@playwright/test");
 const { installProjectDirectory, connectProjectDirectory } = require("./project-directory.cjs");
 
+test("renaming a group preserves the new group draft", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 850 });
+  await page.goto("/#/hosts");
+  await page.getByRole("button", { name: "管理分组" }).click();
+  const name = page.locator('[name="group-name"]');
+  await name.fill("staging");
+  await name.press("Enter");
+  await expect(name).toHaveValue("");
+  await name.fill("second");
+  await page.locator('[data-action="group-rename:1"]').click();
+  await page.locator('[name="rename-group"]').fill("renamed");
+  await page.locator('.group-entry [data-action="host-groups"]').click();
+  await expect(name).toHaveValue("second");
+  await expect(page.locator(".group-row").last()).toContainText("staging");
+  await page.locator('[data-action="group-rename:1"]').click();
+  await page.locator('[name="rename-group"]').fill("renamed");
+  await page.locator('[data-action="group-rename-save:1"]').click();
+  await expect(name).toHaveValue("second");
+  await expect(page.locator(".group-row").last()).toContainText("renamed");
+});
+
+test("monitor trends and target selectors fit desktop and narrow windows", async ({ page }) => {
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 850 });
+    await page.goto("/#/hosts/1/monitor");
+    const trend = page.locator(".monitor-trend");
+    await expect(trend).toHaveJSProperty("open", false);
+    await page.setViewportSize({ width: 1600, height: 850 });
+    await expect(trend).toHaveJSProperty("open", true);
+    const containers = await page.locator(".monitor-layout .resource-section").boundingBox();
+    expect(containers.x).toBeGreaterThan((await trend.boundingBox()).x);
+    await page.setViewportSize({ width, height: 850 });
+    await expect(trend).toHaveJSProperty("open", false);
+    await trend.locator("summary").click();
+    await expect(trend.locator("svg")).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.goto("/#/projects/1/targets");
+    const row = page.locator(".manifest-target").first();
+    await expect(row.locator("input")).toHaveCount(2);
+    await expect(row.locator("input").last()).toHaveAttribute("list", "target-aliases");
+    await expect(page.locator('#target-aliases option[value="web-1"]')).toHaveCount(1);
+    const alias = await row.locator("input").last().boundingBox();
+    const remove = await row.locator('[data-action^="manifest-target-remove"]').boundingBox();
+    if (width === 390) expect(remove.y).toBeGreaterThanOrEqual(alias.y + alias.height);
+    else expect(remove.x).toBeGreaterThan(alias.x + alias.width);
+  }
+});
+
 test("tag pattern explains when each rule applies", async ({ page }) => {
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 });

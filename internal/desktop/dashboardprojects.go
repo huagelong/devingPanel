@@ -152,7 +152,15 @@ func (a *App) dashboardProjectRow(row dashboardProject, wide bool) {
 		})
 		ui.Text(entry.Directory).Style(muted, projectCell(1, wide))
 		ui.Text(func() string { return fmt.Sprintf(a.t("%d 台", "%d hosts"), row.targets) }).Style(projectCell(2, wide))
-		ui.Text(label).Style(projectCell(3, wide))
+		ui.Column().Style(projectCell(3, wide)).Children(func() {
+			ui.Dynamic(func() {
+				tone := "warning"
+				if row.valid && row.targets > 0 && !a.releaseProjectDirty(entry.ID) {
+					tone = "success"
+				}
+				a.historyResultBadge(label(), tone)
+			})
+		})
 		ghost(func() string { return a.t("发布", "Release") }).Style(projectCell(4, wide), s.AlignSelf(s.Start)).
 			Label(func() string { return a.t("发布", "Release") + " · " + name }).
 			Disabled(func() bool {

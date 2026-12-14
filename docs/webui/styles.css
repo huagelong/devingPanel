@@ -2228,6 +2228,11 @@ main[data-page="projects"][data-detail="true"] {
 .metric-reading .stat {
   font-size: 24px;
 }
+.monitor-trend summary {
+  cursor: pointer;
+  font-weight: 600;
+  padding-block: 8px;
+}
 .monitor-layout {
   display: grid;
   gap: 32px;
@@ -2687,6 +2692,27 @@ main[data-page="projects"][data-detail="true"] {
 .image-list-head p {
   font-size: 13px;
 }
+.image-list-head:has(+ .image-selection) {
+  border-bottom: 0;
+}
+.image-selection {
+  padding: 0 16px 12px;
+  gap: 12px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid hsl(var(--border));
+}
+.image-tag {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.image-tag input {
+  flex: none;
+}
+.image-readonly {
+  display: block;
+  padding-left: 24px;
+}
 .image-list td:first-child {
   white-space: normal;
   overflow-wrap: anywhere;
@@ -2799,6 +2825,9 @@ main[data-page="projects"][data-detail="true"] {
   background: hsl(var(--muted));
 }
 @media (min-width: 1600px) {
+  .monitor-trend {
+    order: -1;
+  }
   .monitor-layout.with-trend {
     grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
   }

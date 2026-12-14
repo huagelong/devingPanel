@@ -69,6 +69,9 @@ func (a *App) releaseResult() {
 						if paused() {
 							return s.Palette.Warning
 						}
+						if a.release.busy.Get() {
+							return a.linkColor()
+						}
 						return s.Palette.TextMuted
 					}))
 					ui.Show(func() bool {
@@ -124,7 +127,7 @@ func (a *App) releaseResult() {
 	})
 }
 
-var releaseStatusBadge = s.Of(s.Background(s.Palette.Surface), s.Padding(3, 8), s.Radius(5), s.FontSize(12))
+var releaseStatusBadge = s.Of(s.Background(s.Palette.Surface), s.Padding(3, 8), s.Radius(12), s.FontSize(12))
 
 func (a *App) releaseResultIssues(id int64, targets func() []localstate.ReleaseTask) {
 	issues := func() []localstate.ReleaseTask {
@@ -259,10 +262,15 @@ func (a *App) releaseResultCell(index int, row *ui.Store[localstate.ReleaseTask]
 			case "pending":
 				return a.t("等待", "Waiting")
 			default:
+				if row.Get().Phase == "uploading" {
+					return a.t("传输中", "Transferring")
+				}
 				return a.t("进行中", "In progress")
 			}
 		}).Style(releaseStatusBadge, s.AlignSelf(s.Start), s.TextColor(func() s.Color {
 			switch row.Get().Result {
+			case "running":
+				return a.linkColor()
 			case "healthy":
 				return s.Palette.Success
 			case "failed":

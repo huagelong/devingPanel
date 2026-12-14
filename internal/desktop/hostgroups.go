@@ -16,8 +16,8 @@ import (
 )
 
 type hostGroupDialog struct {
-	name, editing, issue *ui.Signal[string]
-	busy                 *ui.Signal[bool]
+	name, editing, rename, issue *ui.Signal[string]
+	busy                         *ui.Signal[bool]
 }
 
 func normalizedHostGroup(group string) string {
@@ -27,26 +27,50 @@ func normalizedHostGroup(group string) string {
 	return group
 }
 
+// 特殊选项与用户创建的同名分组要能分别选中。
+func distinctGroupOption(label string, groups []string) string {
+	for slices.Contains(groups, label) {
+		label = "(" + label + ")"
+	}
+	return label
+}
+
 func (a *App) hostGroupToolbar() {
 	ui.Show(func() bool { return a.dataStatus.Get() == "ready" && !a.hosts.loadFailed.Get() }, func() {
 		ui.Row().Style(s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
-			ui.Button(func() string {
-				group := a.hosts.groupFilter.Get()
-				if group == nil {
-					return a.t("全部分组", "All groups")
+			ui.Dynamic(func() {
+				groups := a.hosts.groups.Get()
+				all := distinctGroupOption(a.t("全部分组", "All groups"), groups)
+				ungrouped := distinctGroupOption(a.hostGroupLabel(""), groups)
+				options := append([]string{all}, groups...)
+				if slices.ContainsFunc(a.hosts.entries.Get(), func(host localstate.Host) bool { return normalizedHostGroup(host.Group) == "" }) {
+					options = append(options, ungrouped)
 				}
-				return a.hostGroupLabel(*group)
-			}).Label(func() string { return a.t("主机分组", "Host group") }).PopoverMenuButton(func(menu *ui.Menu) {
-				menu.Item(a.t("全部分组", "All groups")).OnClick(func() { a.hosts.groupFilter.Set(nil) })
-				menu.Item(a.hostGroupLabel("")).OnClick(func() { group := ""; a.hosts.groupFilter.Set(&group) })
-				for _, group := range a.hosts.groups.Get() {
-					menu.Item(group).OnClick(func() { a.hosts.groupFilter.Set(&group) })
+				current := all
+				if group := a.hosts.groupFilter.Get(); group != nil {
+					current = *group
+					if current == "" {
+						current = ungrouped
+					}
 				}
+				selected := ui.NewSignal(current)
+				ui.Select(selected, options).Label(a.t("主机分组", "Host group")).Style(s.MaxWidth(160), a.projectFieldStyle()).OnChange(func() {
+					value := selected.Get()
+					if value == all {
+						a.hosts.groupFilter.Set(nil)
+						return
+					}
+					if value == ungrouped {
+						value = ""
+					}
+					a.hosts.groupFilter.Set(&value)
+				})
 			})
-			ui.Button(func() string { return a.t("管理分组", "Manage groups") }).
+			actionWithIcon(ui.Button(""), "settings", func() string { return a.t("管理分组", "Manage groups") }).
 				Disabled(a.releaseWorkInProgress).OnClick(func() {
 				a.hosts.groupDialog.Set(&hostGroupDialog{
-					name: ui.NewSignal(""), editing: ui.NewSignal(""), issue: ui.NewSignal(""), busy: ui.NewSignal(false),
+					name: ui.NewSignal(""), editing: ui.NewSignal(""), rename: ui.NewSignal(""),
+					issue: ui.NewSignal(""), busy: ui.NewSignal(false),
 				})
 			})
 		})
@@ -67,19 +91,19 @@ func (a *App) hostGroupField(form *hostForm) {
 		ui.Text(func() string { return a.t("分组", "Group") })
 		ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
 			ui.Button(func() string { return a.hostGroupLabel(form.group.Get()) }).
-				Label(func() string { return a.t("分组", "Group") }).Disabled(form.busy).
+				Style(s.Grow(1), s.MinWidth(0), s.Justify(s.Start)).Label(func() string { return a.t("分组", "Group") }).Disabled(form.busy).
 				PopoverMenuButton(func(menu *ui.Menu) {
 					menu.Item(a.hostGroupLabel("")).OnClick(func() { form.group.Set("") })
 					for _, group := range a.hosts.groups.Get() {
 						menu.Item(group).OnClick(func() { form.group.Set(group) })
 					}
 				})
-			ui.Button(func() string { return a.t("新建分组", "New group") }).Disabled(form.busy).
+			projectRowButton(shellIcons["plus"], func() string { return a.t("新建分组", "New group") }).Disabled(form.busy).
 				OnClick(func() { creating.Set(!creating.Get()) })
 		})
 		ui.Show(creating.Get, func() {
 			a.hostField(name, form.busy, "新分组名称", "New group name", false)
-			ui.Button(func() string { return a.t("创建分组", "Create group") }).Disabled(form.busy).
+			actionWithIcon(ui.Button(""), "plus", func() string { return a.t("创建分组", "Create group") }).Disabled(form.busy).
 				OnClick(func() {
 					a.changeHostGroup("", name.Get(), false, form.busy, form.message, func(group string) {
 						form.group.Set(group)
@@ -93,17 +117,24 @@ func (a *App) hostGroupField(form *hostForm) {
 
 func (a *App) renderHostGroupDialog() {
 	ui.DialogFor(a.hosts.groupDialog, func(form *hostGroupDialog, dialog ui.Element) {
-		dialog.Style(s.Width(s.Fill), s.MaxWidth(520), s.MaxHeight(s.Percent(94)), s.Padding(16), s.Gap(12)).
+		dialog.Style(s.Width(s.Fill), s.MaxWidth(512), s.MaxHeight(s.Percent(94)), s.Padding(24), s.Gap(16)).
 			Children(func() {
-				ui.Text(func() string { return a.t("管理分组", "Manage groups") }).Style(section)
+				a.dialogHeader(func() string { return a.t("管理分组", "Manage groups") }, func() {
+					if !form.busy.Get() {
+						a.hosts.groupDialog.Set(nil)
+					}
+				})
 				ui.ScrollView().Style(s.MinHeight(0), s.Shrink(1)).Children(func() {
 					ui.Column().Style(s.Gap(10)).Children(func() {
-						ui.Dynamic(func() {
-							if form.editing.Get() == "" {
-								a.hostField(form.name, form.busy, "新分组名称", "New group name", false)
-								ui.Button(func() string { return a.t("创建分组", "Create group") }).Disabled(form.busy).
-									OnClick(func() { a.submitHostGroup(form) })
+						ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+							label := func() string { return a.t("新分组名称", "New group name") }
+							create := func() {
+								a.changeHostGroup("", form.name.Get(), false, form.busy, form.issue, func(string) { form.name.Set("") })
 							}
+							ui.TextInput(form.name).OnSubmit(create).Placeholder(label).Label(label).Style(a.projectFieldStyle(), s.Grow(1), s.MinWidth(0)).Disabled(form.busy)
+							actionWithIcon(ui.PrimaryButton(""), "plus", func() string { return a.t("创建分组", "Create group") }).Disabled(form.busy).OnClick(create)
+						})
+						ui.Dynamic(func() {
 							for _, group := range a.hosts.groups.Get() {
 								a.hostGroupRow(form, group)
 							}
@@ -113,21 +144,23 @@ func (a *App) renderHostGroupDialog() {
 				ui.Show(func() bool { return form.issue.Get() != "" }, func() {
 					ui.Text(func() string { return a.hostGroupIssue(form.issue.Get()) }).Style(s.TextColor(s.Palette.Danger))
 				})
-				ui.Button(func() string { return a.t("关闭", "Close") }).Disabled(form.busy).
+				ui.Button(func() string { return a.t("关闭", "Close") }).Style(s.AlignSelf(s.End)).Disabled(form.busy).
 					OnClick(func() { a.hosts.groupDialog.Set(nil) })
 			})
 	})
 }
 
 func (a *App) hostGroupRow(form *hostGroupDialog, group string) {
-	ui.Row().Style(s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
+	ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 		if form.editing.Get() == group {
-			a.hostField(form.name, form.busy, "分组名称", "Group name", false)
-			ui.Button(func() string { return a.t("保存", "Save") }).Disabled(form.busy).
-				OnClick(func() { a.submitHostGroup(form) })
-			ui.Button(func() string { return a.t("取消", "Cancel") }).Disabled(form.busy).
+			save := func() {
+				a.changeHostGroup(group, form.rename.Get(), false, form.busy, form.issue, func(string) { form.editing.Set("") })
+			}
+			ui.TextInput(form.rename).OnSubmit(save).Label(func() string { return a.t("分组名称", "Group name") }).
+				Style(a.projectFieldStyle(), s.Grow(1), s.MinWidth(0)).Disabled(form.busy).AutoFocus()
+			projectRowButton(shellIcons["check"], func() string { return a.t("保存", "Save") }).Disabled(form.busy).OnClick(save)
+			projectRowButton(shellIcons["close"], func() string { return a.t("取消", "Cancel") }).Disabled(form.busy).
 				OnClick(func() {
-					form.name.Set("")
 					form.issue.Set("")
 					form.editing.Set("")
 				})
@@ -139,19 +172,12 @@ func (a *App) hostGroupRow(form *hostGroupDialog, group string) {
 				count++
 			}
 		}
-		ui.Text(group).Style(s.Grow(1))
+		ui.Text(group).Style(s.Grow(1), s.MinWidth(0), s.BreakAll(true))
 		ui.Text(func() string { return fmt.Sprintf(a.t("%d 台主机", "%d hosts"), count) }).Style(muted)
-		ui.Button(func() string { return a.t("重命名分组", "Rename group") }).Disabled(form.busy).
-			OnClick(func() { form.name.Set(group); form.issue.Set(""); form.editing.Set(group) })
-		ui.Button(func() string { return a.t("删除分组", "Delete group") }).Disabled(form.busy).
+		projectRowButton(shellIcons["edit"], func() string { return a.t("重命名分组", "Rename group") }).Disabled(form.busy).
+			OnClick(func() { form.rename.Set(group); form.issue.Set(""); form.editing.Set(group) })
+		projectRowButton(projectRemove, func() string { return a.t("删除分组", "Delete group") }).Disabled(form.busy).
 			OnClick(func() { a.changeHostGroup(group, "", true, form.busy, form.issue, nil) })
-	})
-}
-
-func (a *App) submitHostGroup(form *hostGroupDialog) {
-	a.changeHostGroup(form.editing.Get(), form.name.Get(), false, form.busy, form.issue, func(string) {
-		form.name.Set("")
-		form.editing.Set("")
 	})
 }
 

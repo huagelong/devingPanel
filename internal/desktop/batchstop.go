@@ -28,7 +28,7 @@ func (a *App) confirmStopBatch(batchID string, recovered bool) {
 		if recovered {
 			defer a.finishBatch(store, batchID, false)
 		}
-		reply, err := mygo.Dialog.Message(options)
+		reply, err := a.confirmAction(options)
 		if err == nil && reply.Button == 1 {
 			ctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
 			err = store.StopBatch(ctx, batchID)

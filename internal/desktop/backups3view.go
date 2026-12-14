@@ -224,10 +224,12 @@ func (a *App) s3BackupSettings(preview func([]byte, string) error) {
 		})
 	}
 	locked := func() bool { return busy.Get() || !canUseSaved() }
+	ui.Text(a.t("S3 备份使用上方的加密密码。请先测试连接，再上传加密备份。", "S3 backups use the backup password above. Test the connection before uploading an encrypted backup.")).Style(muted, s.Background(s.Palette.Surface), s.Padding(12, 16), s.Radius(6))
 	field := func(label string, value *ui.Signal[string], masked bool) {
 		ui.Column().Style(s.Gap(6), s.Width(s.Fill), s.MaxWidth(480)).Children(func() {
 			ui.Text(label)
-			ui.TextInput(value).Password(masked).Label(label).Style(s.Width(s.Fill)).Disabled(busy.Get)
+			hint := map[string]string{"Endpoint": "https://s3.example.com", "Bucket": "my-backups", "Prefix": "devingpanel/"}[label]
+			ui.TextInput(value).Password(masked).Placeholder(hint).Label(label).Style(a.projectFieldStyle(), s.Width(s.Fill)).Disabled(busy.Get)
 		})
 	}
 	fields := func() {
@@ -241,7 +243,7 @@ func (a *App) s3BackupSettings(preview func([]byte, string) error) {
 	window := ui.Current().Size()
 	ui.DynamicOn(func() bool { return window.Get().Width >= 1024 }, func(wide bool) {
 		if wide {
-			ui.Box().Style(s.Columns(s.Repeat(2, s.Fr(1).Min(0))), s.Gap(12)).Children(fields)
+			ui.Box().Style(s.Columns(s.Repeat(2, s.Fr(1).Min(0))), s.Gap(12), s.MaxWidth(640)).Children(fields)
 		} else {
 			ui.Column().Style(s.Gap(12)).Children(fields)
 		}

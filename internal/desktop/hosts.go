@@ -104,6 +104,26 @@ func newHostCopyForm(source localstate.Host, name string) *hostForm {
 	return form
 }
 
+// 下拉框按显示文字定位，重名主机的说明也要避开已有别名。
+func hostChoiceLabels(hosts []localstate.Host) []string {
+	counts := make(map[string]int, len(hosts))
+	for _, host := range hosts {
+		counts[host.Name]++
+	}
+	labels := make([]string, len(hosts))
+	for i, host := range hosts {
+		label := host.Name
+		if counts[label] > 1 {
+			label = fmt.Sprintf("#%d · %s · %s", host.ID, host.Name, host.NetworkAddress())
+			for counts[label] != 0 {
+				label = "#" + label
+			}
+		}
+		labels[i] = label
+	}
+	return labels
+}
+
 func (a *App) hostsPage() {
 	ui.Dynamic(func() {
 		id := a.hosts.detailID.Get()
@@ -129,6 +149,7 @@ func (a *App) hostsPage() {
 	})
 	a.renderHostGroupDialog()
 	ui.DialogFor(a.hosts.form, func(form *hostForm, dialog ui.Element) {
+		ui.OnCleanup(func() { form.clearCredentialDraft(); form.proxyPassword.Set("") })
 		dialog.Style(s.Width(s.Fill), s.MaxWidth(512), s.MaxHeight(s.Percent(94)), s.Padding(16), s.Gap(12)).
 			Children(func() {
 				ui.ScrollView().Style(s.MinHeight(0), s.Shrink(1)).Children(func() { a.renderHostForm(form) })
@@ -159,7 +180,12 @@ func (a *App) hostList() {
 	}, slices.Equal)
 	ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
 		a.hostGroupToolbar()
-		ui.TextInput(query).Placeholder(func() string { return a.t("过滤主机名、IP 或分组…", "Filter by name, IP, or group…") }).Label(func() string { return a.t("过滤主机", "Filter hosts") }).Style(s.Width(228), s.MaxWidth(s.Fill), s.Height(36))
+		ui.TextInput(query).Placeholder(func() string { return a.t("过滤主机名、IP 或分组…", "Filter by name, IP, or group…") }).Label(func() string { return a.t("过滤主机", "Filter hosts") }).Style(s.Dynamic(func() s.Attr {
+			if a.compact.Get() {
+				return s.Width(s.Fill)
+			}
+			return s.Width(228)
+		}), s.MaxWidth(s.Fill), a.projectFieldStyle())
 		ui.Box().Style(s.Grow(1))
 		ui.Text(func() string { return fmt.Sprintf(a.t("共 %d 台主机", "%d hosts"), len(filtered.Get())) }).Style(muted, s.FontSize(13))
 	})
@@ -185,7 +211,7 @@ func (a *App) hostList() {
 	})
 }
 func (a *App) addHostButton() {
-	ui.PrimaryButton(func() string { return a.t("添加主机", "Add host") }).
+	actionWithIcon(ui.PrimaryButton(""), "plus", func() string { return a.t("添加主机", "Add host") }).
 		Disabled(func() bool {
 			return a.releaseWorkInProgress() || a.dataStatus.Get() == "loading" || a.dataStatus.Get() == "error" || a.hosts.loadFailed.Get()
 		}).
@@ -307,7 +333,7 @@ func (a *App) renderHostForm(form *hostForm) {
 			form.message.Set("")
 		})
 	}
-	ui.Column().Style(s.Gap(12), s.Width(s.Fill)).Children(func() {
+	ui.Column().Style(s.Gap(12), s.Width(s.Fill), s.Padding(0, 12, 0, 0)).Children(func() {
 		titleText := func() string { return a.t("添加主机", "Add host") }
 		if form.testOnly {
 			titleText = func() string { return a.t("测试连接", "Test connection") }
@@ -316,7 +342,11 @@ func (a *App) renderHostForm(form *hostForm) {
 		} else if form.record.ID != 0 {
 			titleText = func() string { return a.t("编辑主机", "Edit host") }
 		}
-		ui.Text(titleText).Style(section)
+		a.dialogHeader(titleText, func() {
+			if !form.busy.Get() {
+				a.hosts.form.Set(nil)
+			}
+		})
 		if form.duplicate {
 			ui.Text(func() string {
 				return a.t("请为副本重新填写凭据并核对主机指纹。", "Enter credentials and verify the host fingerprint for this copy.")
@@ -324,23 +354,17 @@ func (a *App) renderHostForm(form *hostForm) {
 		}
 		if !form.testOnly {
 			a.hostField(form.name, form.busy, "名称", "Name", false)
-			a.hostField(form.address, form.busy, "地址", "Address", false)
+			ui.Column().Style(s.Gap(4)).Children(func() {
+				ui.Text(func() string { return a.t("协议", "Protocol") })
+				ui.Text("SSH").Style(a.projectFieldStyle(), s.Padding(8, 12))
+			})
 			ui.Row().Style(s.Gap(8)).Children(func() {
-				a.hostField(form.port, form.busy, "SSH 端口", "SSH port", false)
-				a.hostField(form.user, form.busy, "用户名", "Username", false)
+				a.hostField(form.address, form.busy, "地址", "Address", false)
+				ui.Column().Style(s.Width(86)).Children(func() { a.hostField(form.port, form.busy, "SSH 端口", "SSH port", false) })
 			})
 			ui.Text(func() string { return a.t("认证方式", "Authentication") })
-			ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
-				ui.Button(func() string { return a.t("密码", "Password") }).
-					Disabled(func() bool { return form.busy.Get() || form.auth.Get() == "password" }).
-					OnClick(func() { form.clearCredentialDraft(); form.auth.Set("password") })
-				ui.Button(func() string { return a.t("使用凭据", "Use credentials") }).
-					Disabled(func() bool { return form.busy.Get() || form.auth.Get() == "key" }).
-					OnClick(func() { form.clearCredentialDraft(); form.auth.Set("key") })
-				ui.Button(func() string { return a.t("无密码", "No password") }).
-					Disabled(func() bool { return form.busy.Get() || form.auth.Get() == "none" }).
-					OnClick(func() { form.clearCredentialDraft(); form.auth.Set("none") })
-			})
+			segmentedChoice(form.auth.Get, form.busy, [][2]string{{"password", a.t("密码", "Password")}, {"key", a.t("使用凭据", "Use key")}, {"none", a.t("无密码", "None")}}, func(value string) { form.clearCredentialDraft(); form.auth.Set(value) })
+			a.hostField(form.user, form.busy, "用户名", "Username", false)
 			ui.Show(func() bool { return form.auth.Get() == "key" }, func() {
 				ui.Button(func() string { return a.t("选择私钥文件", "Choose private key file") }).
 					Style(s.AlignSelf(s.Start)).Disabled(form.busy).OnClick(func() { a.selectHostKey(form) })
@@ -365,8 +389,8 @@ func (a *App) renderHostForm(form *hostForm) {
 					}).Style(muted)
 				})
 			})
-			a.hostProxyFields(form)
 			a.hostGroupField(form)
+			a.hostProxyFields(form)
 			a.hostField(form.note, form.busy, "备注", "Note", false)
 		} else {
 			ui.Text(form.record.Name + " · " + form.record.NetworkAddress()).Style(muted)
@@ -397,7 +421,20 @@ func (a *App) hostField(value *ui.Signal[string], disabled *ui.Signal[bool], zh,
 	label := func() string { return a.t(zh, en) }
 	ui.Column().Style(s.Gap(4), s.Grow(1), s.MinWidth(0)).Children(func() {
 		ui.Text(label)
-		ui.TextInput(value).Password(password).Label(label).Disabled(disabled).Style(s.Width(s.Fill))
+		if !password {
+			ui.TextInput(value).Label(label).Disabled(disabled).Style(a.projectFieldStyle(), s.Width(s.Fill))
+			return
+		}
+		visible := ui.NewSignal(false)
+		ui.Row().Style(a.projectFieldStyle(), s.Align(s.Center)).Children(func() {
+			ui.TextInput(value).Password(func() bool { return !visible.Get() }).Label(label).Disabled(disabled).Style(s.Grow(1), s.MinWidth(0), s.BorderWidth(0), s.Background(s.Palette.Background))
+			iconControl(func() *ui.SVG { return shellIcons["eye"] }, func() string {
+				if visible.Get() {
+					return a.t("隐藏密码", "Hide password")
+				}
+				return a.t("显示密码", "Show password")
+			}, func() { visible.Set(!visible.Get()) }).Disabled(disabled)
+		})
 	})
 }
 

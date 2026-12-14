@@ -15,10 +15,7 @@ func (a *App) diskCleanupDialog(review *ui.Signal[*cleanupReview], execute func(
 			action = a.t("确认清理", "Confirm cleanup")
 		}
 		dialog.Style(s.Width(s.Fill), s.MaxWidth(512), s.MaxHeight(s.Percent(94)), s.Padding(24), s.Gap(20)).Children(func() {
-			ui.Row().Style(s.Align(s.Center), s.Gap(16)).Children(func() {
-				ui.Text(heading).Style(section, s.Grow(1), s.MinWidth(0))
-				ghost(func() string { return "×" }).Label(a.t("关闭", "Close")).OnClick(closeDialog)
-			})
+			a.dialogHeader(func() string { return heading }, closeDialog)
 			ui.ScrollView().Style(s.MinHeight(0), s.Shrink(1)).Children(func() {
 				ui.Column().Style(s.Gap(16)).Children(func() {
 					ui.Row().Style(s.Wrap(true), s.Gap(6), s.Align(s.Center)).Children(func() {
@@ -35,7 +32,7 @@ func (a *App) diskCleanupDialog(review *ui.Signal[*cleanupReview], execute func(
 			})
 			ui.Row().Style(s.Gap(8), s.Wrap(true), s.Justify(s.End)).Children(func() {
 				ui.Button(a.t("取消", "Cancel")).OnClick(closeDialog)
-				ui.PrimaryButton(action).Style(s.Background(s.Palette.Danger), s.TextColor(s.RGBA(255, 255, 255, 1)), s.Hover(s.Background(s.Palette.Danger.Alpha(0.9)))).Disabled(a.releaseWorkInProgress).OnClick(func() {
+				ui.PrimaryButton(action).Style(destructiveAction).Disabled(a.releaseWorkInProgress).OnClick(func() {
 					if review.Peek() != item {
 						return
 					}
@@ -67,20 +64,35 @@ func (a *App) diskCleanupEstimates(rows []dockerDiskUsage) {
 		{a.t("未使用网络", "Unused networks"), "—"},
 		{a.t("构建缓存", "Build cache"), amounts["Build Cache"]},
 	}
-	ui.Column().Style(s.Gap(0)).Children(func() {
-		for i, row := range resources {
-			ui.Row().Style(s.Gap(12), s.Padding(10, 0), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border)).Children(func() {
-				for _, cell := range row {
-					if cell == "" {
-						cell = "—"
-					}
-					text := ui.Text(cell).Style(s.Grow(1), s.MinWidth(0), s.Basis(0))
-					if i == 0 {
-						text.Style(muted)
-					}
+	window := ui.Current().Size()
+	ui.DynamicOn(func() bool { return window.Get().Width < 600 }, func(compact bool) {
+		ui.Column().Style(s.Gap(0)).Children(func() {
+			for i, row := range resources {
+				if i == 0 && compact {
+					continue
 				}
-			})
-		}
+				line := ui.Row().Style(s.Gap(12), s.Padding(10, 8), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border))
+				if i == 0 {
+					line.Style(s.Background(s.Palette.Surface))
+				}
+				line.Children(func() {
+					for index, cell := range row {
+						if cell == "" {
+							cell = "—"
+						}
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Basis(0), s.Gap(4)).Children(func() {
+							if compact {
+								ui.Text(resources[0][index]).Style(muted, s.FontSize(12))
+							}
+							text := ui.Text(cell)
+							if i == 0 {
+								text.Style(muted)
+							}
+						})
+					}
+				})
+			}
+		})
 	})
 	ui.Text(a.t("镜像估值包含未使用的带标签镜像。实际释放空间以清理结果为准。", "The image estimate includes unused tagged images. Actual space reclaimed may differ.")).Style(muted)
 }

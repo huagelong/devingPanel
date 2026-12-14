@@ -19,6 +19,12 @@ func svg(paths string) *ui.SVG {
 }
 
 var shellIcons = map[string]*ui.SVG{
+	"check":     svg(`<path d="M5 12l4 4L19 6"/>`),
+	"monitor":   svg(`<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4M8 21h8"/>`),
+	"close":     svg(`<path d="M6 6l12 12M18 6L6 18"/>`),
+	"plus":      svg(`<path d="M12 5v14M5 12h14"/>`),
+	"edit":      svg(`<path d="M15 5l4 4M4 20l5-1L21 7l-4-4L5 15Z"/>`),
+	"eye":       svg(`<path d="M2 12q10-16 20 0q-10 16-20 0Z"/><circle cx="12" cy="12" r="3"/>`),
 	"brand":     svg(`<rect x="2" y="4" width="8" height="16" rx="1.5"/><path d="M4 8h4M4 11h4M4 14h3M12 12h3"/><rect x="17" y="3" width="5" height="18" rx="1.5"/><path d="M18 7h3"/>`),
 	"grid":      svg(`<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>`),
 	"server":    svg(`<rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.01M7 17.5h.01M11 6.5h6M11 17.5h6"/>`),
@@ -38,6 +44,13 @@ var shellIcons = map[string]*ui.SVG{
 var pageIcons = [...]string{"grid", "server", "folder", "rocket", "box", "settings"}
 var ghostStyle = s.Of(s.Height(32), s.Padding(0, 8), s.Gap(8), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover)), s.FocusVisible(s.BorderWidth(1), s.BorderColor(s.Palette.Focus)))
 
+func (a *App) linkColor() s.Color {
+	if a.theme.Get().Background == s.Hex("#09090b") {
+		return s.Hex("#93c5fd")
+	}
+	return s.Hex("#1d4ed8")
+}
+
 func ghost(label func() string) ui.Element {
 	return ui.ButtonBase().Style(ghostStyle).Label(label).Children(func() { ui.Text(label) })
 }
@@ -46,6 +59,31 @@ func sheetBackdrop(backdrop ui.Element) {
 	bar := ui.Current().TitleBar()
 	backdrop.Style(s.Align(s.End), s.Justify(s.Start), s.Background(s.RGBA(0, 0, 0, 0.35)),
 		s.Dynamic(func() s.Attr { return s.Padding(bar.Get().Height, 0, 0, 0) }))
+}
+
+func actionWithIcon(button ui.Element, icon string, label func() string) ui.Element {
+	return button.Label(label).Style(s.Height(36)).Children(func() {
+		ui.Icon(shellIcons[icon]).Style(s.Width(16), s.Height(16))
+		ui.Text(label).Style(s.SingleLine(true))
+	})
+}
+
+func segmentedChoice(selected func() string, busy *ui.Signal[bool], choices [][2]string, pick func(string)) {
+	ui.Row().Style(s.Padding(4), s.Radius(6), s.Background(s.Palette.Surface)).Children(func() {
+		for _, option := range choices {
+			active := func() bool { return selected() == option[0] }
+			ghost(func() string { return option[1] }).Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Padding(0, 3), s.Dynamic(func() s.Attr {
+				if active() {
+					return s.Background(s.Palette.Background)
+				}
+				return s.Background(s.Palette.Surface)
+			})).Disabled(busy).OnClick(func() {
+				if !active() {
+					pick(option[0])
+				}
+			})
+		}
+	})
 }
 
 func underlineTab(label func() string, active func() bool, click func()) {

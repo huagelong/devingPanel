@@ -76,31 +76,31 @@ func (a *App) releaseHistoryTable(records [][]localstate.ReleaseTask, showProjec
 				}
 				row.Children(func() {
 					expanded := ui.NewSignal(false)
-					for i, value := range values {
-						if !wide && (i == 0 || i == len(values)-3 || i == len(values)-1) {
-							continue
-						}
-						cell := ui.Column().Style(s.Gap(4), s.MinWidth(0))
-						if !wide && i == len(values)-4 {
-							cell.Style(s.ColumnSpan(2))
-						}
-						cell.Children(func() {
-							if !wide {
-								ui.Text(labels[i]).Style(muted, s.FontSize(12))
+					if !wide {
+						ui.Column().Style(s.MinWidth(0), s.Gap(4)).Children(func() {
+							if showProject {
+								ui.Text(task.Project).Style(s.FontWeight(s.Semibold), s.BreakAll(true))
 							}
-							if i == len(values)-2 {
-								a.historyResultBadge(value, tone)
-								return
-							}
-							text := ui.Text(value)
-							if i == len(values)-4 {
-								text.Style(s.Font("monospace"), s.FontSize(12))
-							}
+							ui.Text(task.Tag).Style(s.Font("monospace"), s.FontSize(12), s.BreakAll(true))
 						})
+						ui.Row().Style(s.Justify(s.End), s.MinWidth(0)).Children(func() { a.historyResultBadge(label, tone) })
+					} else {
+						for i, value := range values {
+							ui.Column().Style(s.MinWidth(0)).Children(func() {
+								if i == len(values)-2 {
+									a.historyResultBadge(value, tone)
+									return
+								}
+								text := ui.Text(value)
+								if i == len(values)-4 {
+									text.Style(s.Font("monospace"), s.FontSize(12), s.BreakAll(true))
+								}
+							})
+						}
 					}
 					actions := ui.Row().Style(s.Gap(4), s.Wrap(true), s.Justify(s.End))
 					if !wide {
-						actions.Style(s.ColumnSpan(2))
+						actions.Style(s.Justify(s.Start))
 					}
 					actions.Children(func() {
 						details := func() string { return a.t("详情", "Details") }
@@ -131,14 +131,14 @@ func (a *App) releaseHistoryTable(records [][]localstate.ReleaseTask, showProjec
 						}
 					})
 					if !wide {
-						ui.Column().Style(s.ColumnSpan(2), s.Gap(4)).Children(func() {
-							ghost(func() string {
-								if expanded.Get() {
-									return a.t("收起发布信息", "Hide release information")
-								}
-								return a.t("更多发布信息", "More release information")
-							}).Style(s.AlignSelf(s.Start)).OnClick(func() { expanded.Set(!expanded.Get()) })
-							ui.Show(expanded.Get, func() {
+						ghost(func() string {
+							if expanded.Get() {
+								return a.t("收起发布信息", "Hide release information")
+							}
+							return a.t("更多发布信息", "More release information")
+						}).Style(s.JustifySelf(s.End)).OnClick(func() { expanded.Set(!expanded.Get()) })
+						ui.Show(expanded.Get, func() {
+							ui.Column().Style(s.ColumnSpan(2), s.Gap(4)).Children(func() {
 								for _, i := range []int{0, len(values) - 3, len(values) - 1} {
 									ui.Text(labels[i] + " · " + values[i]).Style(muted)
 								}

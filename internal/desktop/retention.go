@@ -123,11 +123,11 @@ type retentionState struct {
 }
 
 func (a *App) retentionPanel() {
-	ui.Column().Style(panel).Children(func() {
+	ui.Column().Style(panel, s.Gap(16), s.Padding(24)).Children(func() {
 		ui.Text(func() string { return a.t("发布保留策略", "Release retention") }).Style(section)
 		ui.Text(func() string {
 			return a.t("按项目和主机保留已完成版本。当前运行版本和可回滚版本受保护。", "Keep completed versions per project and host. Running versions and rollback materials are protected.")
-		}).Style(muted)
+		}).Style(muted, settingsDivider)
 		ui.Dynamic(func() {
 			custom := a.t("自定义", "Custom")
 			options := []string{"1", "2", "3", "5", "10", custom}
@@ -168,6 +168,7 @@ func (a *App) retentionPanel() {
 			})
 		})
 		ui.Dynamic(func() {
+			ui.Box().Style(s.Height(1), s.Background(s.Palette.Border))
 			ui.Checkbox(a.retention.automatic, a.t("自动清理", "Automatic cleanup")).Disabled(a.retentionLocked).
 				OnChange(func() {
 					if !a.saveRetention(a.retention.count.Peek()) {
@@ -268,7 +269,7 @@ func (a *App) previewCleanup() {
 			return
 		}
 		details = append(details, fmt.Sprintf(previewCount, len(candidates), protected))
-		reply, err := mygo.Dialog.Message(mygo.MessageOptions{Parent: window, Title: title, Message: question, Detail: strings.Join(details, "\n"),
+		reply, err := a.confirmAction(mygo.MessageOptions{Parent: window, Title: title, Message: question, Detail: strings.Join(details, "\n"),
 			Buttons: buttons, DefaultButton: 0, CancelButton: 0, DestructiveButtons: []int{1}})
 		if err != nil || reply.Button != 1 {
 			a.finishCleanupPreview(nil, "")

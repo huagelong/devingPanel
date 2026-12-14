@@ -98,7 +98,7 @@ func (a *App) requestContainerAction(target containerLogTarget, action container
 				}
 			})
 		}()
-		reply, err := mygo.Dialog.Message(options)
+		reply, err := a.confirmAction(options)
 		if err != nil || reply.Button != 1 || a.ctx.Err() != nil {
 			return
 		}

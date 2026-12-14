@@ -59,10 +59,7 @@ func (a *App) releaseHistorySheet(content func(int64)) {
 			dialog.Label(func() string { return a.t("发布详情", "Release details") }).
 				Style(panel, s.Width(s.Fill), s.Height(s.Fill), s.MaxWidth(672), s.Radius(0), s.Gap(12), s.Background(s.Palette.Background),
 					s.BorderWidth(0, 0, 0, 1)).Children(func() {
-				ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-					ui.Text(func() string { return a.t("发布详情", "Release details") }).Style(section, s.FontSize(20))
-					ghost(func() string { return a.t("关闭", "Close") }).OnClick(func() { open.Set(false) })
-				})
+				a.dialogHeader(func() string { return a.t("发布详情", "Release details") }, func() { open.Set(false) })
 				ui.ScrollView().Style(s.MinHeight(0), s.Grow(1), s.Shrink(1)).Children(func() {
 					ui.Column().Style(s.Width(s.Fill), s.Gap(16)).Children(func() { content(selected) })
 				})
@@ -198,8 +195,7 @@ func (a *App) releaseHistoryContent(id int64, tasks []localstate.ReleaseTask, sh
 		})
 	})
 	ui.Column().Style(s.Gap(8), s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border), s.Padding(16, 0, 0, 0)).Children(func() {
-		ui.Text(func() string { return a.t("构建日志", "Build log") }).Style(section)
-		a.liveReleaseLog(id, func() []localstate.ReleaseTask { return tasks })
+		a.liveReleaseLog(id, func() []localstate.ReleaseTask { return tasks }, true)
 	})
 }
 

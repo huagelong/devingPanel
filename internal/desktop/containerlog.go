@@ -124,20 +124,20 @@ func (a *App) containerLogPanel(target containerLogTarget) {
 		}()
 	})
 	content := func() {
-		ui.Text(target.container.Names).Style(section)
-		ui.Text(target.host.Name + " · " + target.host.NetworkAddress()).Style(muted)
-		ui.Text(target.container.Image).Style(muted)
+		a.dialogHeader(func() string { return target.container.Names }, func() { a.containerLog.Set(nil) })
+		ui.Row().Style(s.Gap(16), s.Padding(12), s.Background(s.Palette.Surface), s.Radius(6), s.Wrap(true)).Children(func() {
+			for _, field := range [][2]string{{a.t("主机", "Host"), target.host.Name + " · " + target.host.NetworkAddress()}, {a.t("镜像", "Image"), target.container.Image}} {
+				ui.Column().Style(s.Grow(1), s.MinWidth(120), s.Gap(4)).Children(func() { ui.Text(field[0]).Style(muted); ui.Text(field[1]).Style(s.Font("monospace"), s.BreakAll(true)) })
+			}
+		})
 		ui.Row().Style(s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
 			ui.Checkbox(follow, a.t("跟随", "Follow")).OnChange(func() {
 				if follow.Get() {
 					atBottom.ScrollTo(0, math.MaxFloat32)
 				}
 			})
-			ui.Button(func() string { return a.t("回到底部", "Back to bottom") }).OnClick(func() {
-				atBottom.ScrollTo(0, math.MaxFloat32)
-				follow.Set(true)
-			})
-			ui.Button(func() string {
+			ui.Box().Style(s.Grow(1))
+			ghost(func() string {
 				if docked.Get() {
 					return a.t("弹出日志", "Pop out logs")
 				}
@@ -151,7 +151,7 @@ func (a *App) containerLogPanel(target containerLogTarget) {
 					drawer.Set(false)
 				}
 			})
-			ui.Button(func() string { return a.t("关闭", "Close") }).OnClick(func() { a.containerLog.Set(nil) })
+
 			for _, action := range []containerAction{containerStop, containerRestart} {
 				ui.Button(func() string { return a.containerActionLabel(action) }).Disabled(a.containerBusy).
 					OnClick(func() { a.requestContainerAction(target, action) })
@@ -169,7 +169,7 @@ func (a *App) containerLogPanel(target containerLogTarget) {
 				refresh.Set(refresh.Get() + 1)
 			})
 		})
-		ui.ScrollView().TrackScroll(atBottom).Style(s.Grow(1), s.MinHeight(0), s.Shrink(1)).Children(func() {
+		ui.ScrollView().TrackScroll(atBottom).Style(s.Grow(1), s.MinHeight(0), s.Shrink(1), s.Padding(12), s.Background(s.Palette.Surface), s.Radius(6)).Children(func() {
 			ui.Text(func() string {
 				if body.Get() != "" {
 					return body.Get()
@@ -181,18 +181,24 @@ func (a *App) containerLogPanel(target containerLogTarget) {
 					return ""
 				}
 				return a.t("正在读取容器日志", "Loading container logs")
-			}).Style(s.Width(s.Fill)).Selectable()
+			}).Style(s.Width(s.Fill), s.Font("monospace"), s.FontSize(12), s.BreakAll(true)).Selectable()
 		})
 		if follow.Peek() {
 			atBottom.ScrollTo(0, math.MaxFloat32)
 		}
-		ui.Text(func() string {
-			return a.t("最多显示最近 1000 行或 256 KiB。", "Shows up to the latest 1,000 lines or 256 KiB.")
-		}).Style(muted)
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Text(func() string {
+				return a.t("最多显示最近 1000 行或 256 KiB。", "Shows up to the latest 1,000 lines or 256 KiB.")
+			}).Style(muted, s.Grow(1), s.MinWidth(0))
+			ghost(func() string { return a.t("回到底部", "Back to bottom") }).OnClick(func() {
+				atBottom.ScrollTo(0, math.MaxFloat32)
+				follow.Set(true)
+			})
+		})
 	}
 	ui.DialogBase(drawer, func(backdrop, panel ui.Element) {
 		sheetBackdrop(backdrop)
-		panel.Style(s.Width(s.Fill), s.MaxWidth(690), s.Height(s.Fill), s.MinWidth(0),
+		panel.Style(s.Width(s.Fill), s.MaxWidth(672), s.Height(s.Fill), s.MinWidth(0),
 			s.Background(s.Palette.Background), s.Padding(16), s.Gap(10),
 			s.BorderWidth(0, 0, 0, 1), s.BorderColor(s.Palette.Border)).Children(content)
 	})

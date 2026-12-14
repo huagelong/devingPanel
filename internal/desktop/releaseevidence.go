@@ -250,7 +250,7 @@ func (a *App) verifyReleaseTask(task localstate.ReleaseTask, resume bool) {
 	go func() {
 		timeout := 30 * time.Second
 		if resume {
-			reply, err := mygo.Dialog.Message(confirmation)
+			reply, err := a.confirmAction(confirmation)
 			if err != nil || reply.Button != 1 {
 				mygo.RunOnMain(func() { a.release.verifying.Set(0) })
 				return

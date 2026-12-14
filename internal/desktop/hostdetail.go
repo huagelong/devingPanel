@@ -65,9 +65,9 @@ func (a *App) hostDetail(host localstate.Host) {
 			a.hostTestButton(host)
 			ui.Button(func() string { return a.t("编辑", "Edit") }).Disabled(a.releaseWorkInProgress).
 				OnClick(func() { a.hosts.form.Set(newHostForm(host)) })
-			ui.Button(func() string { return a.t("打开容器管理", "Open container management") }).
+			ghost(func() string { return a.t("打开容器管理", "Open container management") }).
 				OnClick(func() { a.openHostContainers(host, false) })
-			ui.Button(func() string { return a.t("镜像管理", "Image management") }).
+			ghost(func() string { return a.t("镜像管理", "Image management") }).
 				OnClick(func() { a.openHostContainers(host, true) })
 		})
 	}
@@ -90,7 +90,7 @@ func (a *App) hostDetail(host localstate.Host) {
 	ui.TabPanels(tab, func() {
 		ui.Column().Style(s.Gap(16)).Children(func() { a.hostMonitor(host, tab) })
 	}, func() {
-		ui.Column().Style(panel).Children(func() { a.hostBasicInfo(host) })
+		ui.Column().Style(s.Gap(20), s.Padding(16, 0)).Children(func() { a.hostBasicInfo(host) })
 	})
 }
 

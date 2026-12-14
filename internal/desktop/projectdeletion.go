@@ -42,7 +42,7 @@ func (a *App) requestProjectDeletion(project projectSummary, name string) {
 				a.projects.busy.Set(false)
 			})
 		}()
-		reply, err := mygo.Dialog.Message(options)
+		reply, err := a.confirmAction(options)
 		if err != nil {
 			message = projectDeleteFailed
 			return

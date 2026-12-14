@@ -345,6 +345,7 @@ test("release ticks keep the focused log and rendered rows with twenty hosts", a
   await page.locator(".release-log summary").click();
   await page.clock.runFor(5400);
   const log = page.locator("#build-log");
+  await expect(log).toContainText(/RUN · running[\s\S]*transforming modules[\s\S]*128 modules transformed[\s\S]*RUN · completed/);
   await log.focus();
   await page.evaluate(() => {
     window.releaseNodes = ["#topbar", "#release-run-title", "tbody tr", "#build-log"].map((selector) => document.querySelector(selector));

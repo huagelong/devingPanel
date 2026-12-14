@@ -140,11 +140,24 @@ func (a *App) registrySettings() {
 		ui.Text(func() string { return a.t("镜像仓库（可选）", "Image registry (optional)") }).Style(section)
 		ui.Text(func() string {
 			return a.t("开启后由客户端推送镜像，目标主机拉取镜像。", "When enabled, the app pushes images and target hosts pull them.")
-		}).Style(muted)
+		}).Style(muted, settingsDivider)
 		field := func(label func() string, value *ui.Signal[string], masked bool) {
-			ui.Column().Style(s.Gap(6), s.Width(s.Fill), s.MaxWidth(480)).Children(func() {
+			ui.Column().Style(s.Gap(6), s.Width(s.Fill), s.MaxWidth(640)).Children(func() {
 				ui.Text(label)
-				ui.TextInput(value).Password(masked).Label(label).Disabled(locked).Style(s.Width(s.Fill))
+				placeholder := func() string {
+					if value == address {
+						return "registry.example.com"
+					}
+					if !masked {
+						return ""
+					}
+					config := saved.Get()
+					if config.CredentialRef != "" && config.Address == address.Get() && config.Username == username.Get() {
+						return a.t("已保存，留空沿用", "Saved. Leave blank to reuse.")
+					}
+					return a.t("请输入访问令牌", "Enter an access token")
+				}
+				ui.TextInput(value).Password(masked).Placeholder(placeholder).Label(label).Disabled(locked).Style(a.projectFieldStyle(), s.Width(s.Fill))
 			})
 		}
 		field(func() string { return a.t("Registry 地址", "Registry address") }, address, false)
@@ -169,6 +182,7 @@ func (a *App) registrySettings() {
 				ghost(func() string { return a.t("移除配置", "Remove configuration") }).Disabled(locked).OnClick(func() { remove.Set(true) })
 			})
 		})
+		ui.Box().Style(s.Height(1), s.Background(s.Palette.Border))
 		ui.DynamicOn(a.english.Get, func(bool) {
 			enabled := ui.NewSignal(saved.Get().Enabled)
 			ui.Effect(func() { enabled.Set(saved.Get().Enabled) })
