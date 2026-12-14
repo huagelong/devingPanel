@@ -93,21 +93,38 @@ npm install -g @alibaba-group/open-code-review
 
 ### deai-editing
 
-来源：[仓库自带 Skill](.agents/skills/deai-editing/SKILL.md)。使用 `.agents/skills` 的工具直接读取；只有目标工具使用其他目录时才安装副本。
+只在[仓库源文件](.agents/skills/deai-editing/SKILL.md)中维护 `deai-editing`。Codex、OpenCode 和 Cursor 直接读取源文件。Claude Code 需要项目级副本。当前技能只有一个文件，首次安装、重复初始化和修改源文件后都用下面的命令同步。
 
 ```powershell
+$source = '.agents/skills/deai-editing/SKILL.md'
+$sourceHash = (Get-FileHash -LiteralPath $source -ErrorAction Stop).Hash
 foreach ($agent in $targetAgents) {
     $skillRoot = $agentSettings[$agent].Skills
     if ($skillRoot -eq '.agents/skills') { continue }
     $skillDirectory = Join-Path $skillRoot 'deai-editing'
-    if (Test-Path (Join-Path $skillDirectory 'SKILL.md')) { continue }
-    if (Test-Path $skillDirectory) { throw "请先检查残留目录：$skillDirectory" }
-    npx --yes skills add ./.agents/skills --skill deai-editing --agent $agent --yes --copy
-    if ($LASTEXITCODE -ne 0) { throw "deai-editing 安装失败：$agent" }
+    $copy = Join-Path $skillDirectory 'SKILL.md'
+    foreach ($path in @((Split-Path $skillRoot), $skillRoot, $skillDirectory, $copy)) {
+        if ((Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue).LinkType) {
+            throw "请先检查链接指向，未同步 $path"
+        }
+    }
+    if (Test-Path -LiteralPath $skillDirectory) {
+        if (-not (Test-Path -LiteralPath $copy -PathType Leaf)) { throw "请检查残留目录：$skillDirectory" }
+        if ((Get-FileHash -LiteralPath $copy -ErrorAction Stop).Hash -eq $sourceHash) { continue }
+        $blob = git hash-object --path=$source -- $copy
+        if ($LASTEXITCODE -ne 0) { throw "无法读取副本：$copy" }
+        $history = git rev-list --objects HEAD -- $source
+        if ($LASTEXITCODE -ne 0 -or $history -notcontains "$blob $source") {
+            throw "无法确认副本来自源文件历史，已保留。请比较：git diff --no-index -- $source $copy"
+        }
+    } else {
+        New-Item -ItemType Directory -Path $skillDirectory -ErrorAction Stop | Out-Null
+    }
+    Copy-Item -LiteralPath $source -Destination $copy -ErrorAction Stop
 }
 ```
 
-修改自有 Skill 时只编辑 `.agents/skills` 中的源文件。对已安装的副本先比较差异，确认没有需要保留的独立修改，再重新执行对应的 `skills add` 命令更新；更新时不执行上述跳过检查。不要把副本当作源文件，也不要对本地来源使用第三方远程更新流程。
+命令会跳过内容相同的普通文件，只自动更新能在 Git 历史中查到的旧副本。遇到链接、历史不完整或副本有独立修改时，先核对路径和差异，保留需要的改动，再同步。用户级副本可能供其他项目使用，初始化只检查，不自动覆盖或删除。
 
 ### open-code-review-delegate
 
@@ -120,16 +137,36 @@ if ($LASTEXITCODE -ne 0) { throw 'open-code-review-delegate 安装失败' }
 
 `--copy` 让 Windows 安装副本时无需符号链接权限。更新前检查用户级技能目录中的本地改动，再重新运行安装命令并验收。
 
-### karpathy-guidelines
+### Ponytail
 
-修复缺陷或重构时，用它限定改动范围、确定验证方法。初始化时，由当前 Agent 用 `skills` 命令从上游仓库安装到用户级目录。 [上游仓库](https://github.com/multica-ai/andrej-karpathy-skills)
+只为本次初始化选定的工具安装。工具已经能调用同源插件时跳过重复安装。插件及其附带技能随上游版本更新。 [官方安装说明](https://github.com/dietrichgebert/ponytail/blob/main/INSTALL.md) · [项目使用规则](AGENTS.shared.md#开发阶段技能)
+
+| 目标工具 | 安装和加载步骤 |
+| --- | --- |
+| Codex | 依次执行 `codex plugin marketplace add DietrichGebert/ponytail` 和 `codex plugin add ponytail@ponytail`。在 `/hooks` 中检查并信任 Ponytail 的会话钩子，再开启新会话。桌面版安装后重启应用。 |
+| Claude Code | 分两条消息运行 `/plugin marketplace add DietrichGebert/ponytail` 和 `/plugin install ponytail@ponytail`，再开启新会话。 |
+| OpenCode | 在项目根目录运行 `opencode plugin add @dietrichgebert/ponytail`，再开启新会话。OpenCode 1 按上游旧版说明，将包名加入现有 `opencode.json` 的 `plugin` 数组。 |
+| Cursor | 按下方命令安装用户级会话钩子和全部六个技能，再开启新的本地聊天。 |
+
+如果用户目录已有 `ponytail` 克隆，先核对来源，或把 `$ponytailCheckout` 改成已有的官方仓库克隆路径。
 
 ```powershell
-npx skills add multica-ai/andrej-karpathy-skills --skill karpathy-guidelines -a @targetAgents -g -y
-if ($LASTEXITCODE -ne 0) { throw 'karpathy-guidelines 安装失败' }
+if ($targetAgents -contains 'cursor') {
+    $ponytailCheckout = Join-Path $env:USERPROFILE 'ponytail'
+    if (-not (Test-Path -LiteralPath $ponytailCheckout)) {
+        git clone https://github.com/dietrichgebert/ponytail.git $ponytailCheckout
+        if ($LASTEXITCODE -ne 0) { throw 'Ponytail 仓库克隆失败' }
+    }
+    node (Join-Path $ponytailCheckout 'scripts/cursor-hooks.js') install
+    if ($LASTEXITCODE -ne 0) { throw 'Ponytail 钩子安装失败，请检查 Cursor 安装输出' }
+    npx --yes skills add DietrichGebert/ponytail --skill '*' --agent cursor --global --yes --copy
+    if ($LASTEXITCODE -ne 0) { throw 'Ponytail 技能安装失败，请检查 Cursor 安装输出' }
+}
 ```
 
-更新前检查用户级技能目录中的本地改动，再重新运行安装命令。更新后按下文验收。
+Cursor 的钩子会引用上面的克隆目录，更新时在原目录拉取上游代码，再运行 `skills add` 更新技能。Codex、Claude Code 和 OpenCode 通过各自的插件管理入口更新。安装或更新后按下文验收。 [Cursor 钩子说明](https://github.com/dietrichgebert/ponytail/blob/main/docs/cursor-hooks.md)
+
+Codex 先用 `codex plugin list --marketplace ponytail` 检查安装和启用状态，再在新会话运行 `$ponytail:ponytail-help`。Claude Code 和 OpenCode 在新会话运行 `/ponytail-help`。Cursor 在新聊天输入 `/ponytail` 检查钩子，再从技能入口打开 `ponytail-help`。最后用“改一下导入功能”这类范围不明的请求验证 Agent 会先问清楚，再等实施授权。 [官方命令清单](https://github.com/dietrichgebert/ponytail#commands)
 
 ### Impeccable
 
@@ -149,7 +186,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Impeccable 安装失败' }
 
 初始化时，由当前 Agent 读取 Waza 官方的 `llms.txt`，按官方方法为 `$targetAgents` 安装 `check`、`health`、`hunt`、`learn`、`read`、`think`、`ui`、`write` 八个技能。`-g` 将技能装到用户级目录，同一账号下的其他项目也能发现。 [官方安装说明](https://github.com/tw93/Waza/blob/main/llms.txt) · [产品阶段分工](AGENTS.shared.md#产品工作按阶段使用-waza)
 
-进入开发阶段后，使用 `deai-editing`、`karpathy-guidelines`、`open-code-review-delegate` 和 `impeccable` 处理对应的开发任务。 [开发阶段技能](AGENTS.shared.md#开发阶段技能)
+进入开发阶段后，按任务使用 `ponytail`、`deai-editing`、`open-code-review-delegate` 和 `impeccable`。 [开发阶段技能](AGENTS.shared.md#开发阶段技能)
 
 ```powershell
 npx skills add tw93/Waza -a @targetAgents -g -y
@@ -178,22 +215,6 @@ if ($LASTEXITCODE -ne 0) { throw 'Taste Skill 安装失败' }
 ```
 
 更新前检查用户级技能目录中的本地改动，再运行同一条安装命令。安装后检查用户级技能清单，在新会话显式调用该技能。Codex 可用 `$design-taste-frontend`。用临时示例页面运行技能目录里的 `scripts/consistency.mjs`，确认浏览器能打开桌面和手机尺寸并输出检查结果。正式制作页面时，技能可能引入网站素材，并在目标项目内生成 `.taste-skill/` 检查记录。
-
-## 可选安装 UI/UX Pro Max
-
-用户明确选择 UI/UX Pro Max 时，为指定工具将上游主技能 `ui-ux-pro-max` 安装到用户级目录。它适合在设计前查询配色、字体、布局、图表和框架建议。查询脚本使用 Python 3。 [上游使用说明](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill#usage)
-
-```powershell
-npx --yes skills add https://github.com/nextlevelbuilder/ui-ux-pro-max-skill --skill ui-ux-pro-max --agent @targetAgents --global --yes --copy
-if ($LASTEXITCODE -ne 0) { throw 'UI/UX Pro Max 安装失败' }
-```
-
-更新前检查用户级技能目录中的本地改动，再运行同一条安装命令。安装后检查用户级技能清单，在新会话显式调用该技能。Codex 可用 `$ui-ux-pro-max`。以下以 Codex 的安装路径为例，查询后台仪表盘的设计建议，确认脚本能读到随技能安装的数据，并返回布局、配色和字体建议。
-
-```powershell
-$uiUxSearch = Join-Path $env:USERPROFILE '.agents/skills/ui-ux-pro-max/scripts/search.py'
-python -X utf8 $uiUxSearch 'internal operations dashboard' --design-system -f markdown
-```
 
 ## 可选接入桌面和浏览器工具
 
@@ -257,16 +278,30 @@ ocr delegate preview --format json
 
 Claude Code 的入口应包含 `@AGENTS.shared.md` 和 `@AGENTS.md`。OCR 预览命令应成功返回审查文件信息，工作区没有改动时结果可以为空。
 
-检查每个目标 Agent 的文件与项目级 Skill 清单：
+检查项目副本和同名技能。下面列出常用目录，工具配置了其他搜索路径时也要检查。发现不同版本时，记录路径并核对来源和内容，解决冲突前将该项标为待确认。
 
 ```powershell
-$sourceHash = (Get-FileHash .agents/skills/deai-editing/SKILL.md).Hash
+$source = '.agents/skills/deai-editing/SKILL.md'
+$sourceHash = (Get-FileHash -LiteralPath $source -ErrorAction Stop).Hash
+$roots = '.codex/skills', '.claude/skills', '.cursor/skills', '.opencode/skills',
+         "$HOME/.agents/skills", "$HOME/.codex/skills", "$HOME/.claude/skills",
+         "$HOME/.cursor/skills", "$HOME/.config/opencode/skills"
+foreach ($root in $roots) {
+    $candidate = Join-Path $root 'deai-editing/SKILL.md'
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+        if ((Get-FileHash -LiteralPath $candidate -ErrorAction Stop).Hash -ne $sourceHash) {
+            Write-Warning "deai-editing 内容不同，待确认：$source / $candidate"
+        }
+    }
+}
 foreach ($agent in $targetAgents) {
     $settings = $agentSettings[$agent]
-    $skillFile = Join-Path $settings.Skills 'deai-editing/SKILL.md'
-    if (-not (Test-Path $skillFile)) { throw "缺少自有 Skill：$agent / $skillFile" }
-    $installedHash = (Get-FileHash $skillFile).Hash
-    if ($installedHash -ne $sourceHash) { throw "deai-editing 副本与源文件不一致：$agent" }
+    if ($settings.Skills -ne '.agents/skills') {
+        $skillFile = Join-Path $settings.Skills 'deai-editing/SKILL.md'
+        if ((Get-FileHash -LiteralPath $skillFile -ErrorAction Stop).Hash -ne $sourceHash) {
+            throw "deai-editing 副本与源文件不一致：$agent / $skillFile"
+        }
+    }
     npx --yes skills list --agent $agent
     if ($LASTEXITCODE -ne 0) { throw "项目级 Skill 清单查询失败：$agent" }
     npx --yes skills list --global --agent $agent
@@ -276,7 +311,9 @@ foreach ($agent in $targetAgents) {
 
 项目级清单应列出 `deai-editing`。用户级清单用于核对通过 `skills` 命令安装的开源技能及其来源。通过专属目录或安装器安装的技能，例如 Impeccable，以目标工具中的发现和调用结果为准。Cursor 的 Agent 关联信息可能为空，仍需在 Cursor 中验收。
 
-重新加载目标工具或新建会话，确认它读到了两份规则。用一条示例需求检查它能遵守首次开发需求先分析的约定，说出原型与设计文档同步要求，并给出测试命令 `npm --prefix docs/webui test`。Codex 可以用 `$impeccable`、`$think` 等名字显式选择技能，其他工具使用其命令入口或技能选择器。已启用 Hook 的工具还需确认 Hook 生效。逐项报告文件安装、工具调用和 Hook 状态，标明尚未验证的项目。
+在每个目标工具中开启新会话，用一条示例需求确认它读到了两份规则。首次收到开发需求时，工具应只做分析，能说出 devingPanel 的原型与设计文档同步要求，并给出测试命令 `npm --prefix docs/webui test`。
+
+显式调用 `deai-editing` 润色一句示例文案，核对实际加载路径和结果。Codex 可用 `$deai-editing`，其他工具使用命令入口或技能选择器。已启用 Hook 的工具还需确认 Hook 生效。逐项报告文件安装、工具调用和 Hook 状态，标明尚未验证的项目。
 
 优先在 Codex 验收用户级技能。在项目的新会话里确认常规安装清单中的开源技能都可选，再用 `$think` 对一条示例需求做只读分析，用 `$health` 的 `instructions` 范围检查静态配置。已选装的技能按各自步骤验收。分别记录技能发现、示例调用和脚本运行情况。
 
