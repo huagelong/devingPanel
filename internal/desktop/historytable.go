@@ -14,7 +14,7 @@ import (
 func (a *App) releaseHistoryTable(records [][]localstate.ReleaseTask, showProject bool) {
 	targets := ui.NewSignal[*[]localstate.ReleaseTask](nil)
 	ui.DialogFor(targets, func(tasks *[]localstate.ReleaseTask, dialog ui.Element) {
-		dialog.Style(panel, s.Width(s.Fill), s.MaxWidth(480)).Children(func() {
+		dialog.Style(panel, dialogMotion, s.Width(s.Fill), s.MaxWidth(480)).Children(func() {
 			ui.Text(func() string { return a.t("选择回滚主机", "Choose a rollback host") }).Style(section)
 			ui.ScrollView().Style(s.MaxHeight(280)).Children(func() {
 				ui.Column().Style(s.Gap(8)).Children(func() {

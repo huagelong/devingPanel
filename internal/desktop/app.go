@@ -273,10 +273,13 @@ var (
 )
 
 func (a *App) View() {
-	ui.Themed(a.theme).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+	ui.Themed(a.animatedTheme()).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.Show(func() bool {
 			return a.screenLock.checking.Get() || a.screenLock.unavailable.Get() || a.screenLock.locked.Get()
-		}, a.screenLockView, func() {
+		}, func() {
+			ui.Current().DisableAnimations()
+			a.screenLockView()
+		}, func() {
 			ui.Show(a.backupRestoring, func() {
 				ui.Column().Style(s.Height(s.Fill), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 					ui.Text(func() string { return a.t("正在恢复本机配置", "Restoring local configuration") }).Style(section)
@@ -293,7 +296,6 @@ func (a *App) workspaceView() {
 	ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Align(s.Stretch), s.Justify(s.Start)).Children(func() {
 		ui.Show(func() bool { return !a.compact.Get() }, func() { a.navigation(false) })
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Stretch), s.Justify(s.Start)).Children(func() {
-			ui.Show(func() bool { return a.compact.Get() && a.menuOpen.Get() }, func() { a.navigation(true) })
 			ui.ScrollView().Style(s.Grow(1), s.MinHeight(0)).Children(func() {
 				// 缩放窗口只更新边距，重建页面会触发表单的凭据清理。
 				padding := s.Dynamic(func() s.Attr {
@@ -304,7 +306,9 @@ func (a *App) workspaceView() {
 				})
 				ui.Column().Style(s.Width(s.Fill), s.AlignSelf(s.Center), s.MaxWidth(1280), s.Gap(20), padding).Children(func() {
 					ui.Show(a.dockerReady, func() {
-						ui.DynamicOn(a.page.Get, a.renderPage)
+						ui.DynamicOn(a.page.Get, func(current page) {
+							ui.Column().Style(pageMotion, s.Width(s.Fill), s.Gap(20)).Children(func() { a.renderPage(current) })
+						})
 					}, a.dockerSetup)
 				})
 			})
@@ -327,6 +331,14 @@ func (a *App) workspaceView() {
 		})
 	})
 	ui.Show(func() bool { return !a.compact.Get() }, a.shellFooter)
+	ui.DialogBase(a.menuOpen, func(backdrop, drawer ui.Element) {
+		bar := ui.Current().TitleBar()
+		backdrop.Style(s.Align(s.Start), s.Justify(s.Start), s.Background(s.RGBA(0, 0, 0, 0.35)),
+			s.Dynamic(func() s.Attr { return s.Padding(max(44, bar.Get().Height), 0, 0, 0) }))
+		drawer.Style(reveal(220, s.X(-32)), s.Width(224), s.Height(s.Fill), s.Background(s.Palette.Background)).Children(func() {
+			a.navigation(true)
+		})
+	})
 	a.renderDockedTerminal()
 	a.renderHostTerminal()
 	ui.DynamicOn(a.containerLog.Get, func(target *containerLogTarget) {

@@ -246,5 +246,5 @@ func (a *App) snapshotBadge(sample localstate.HostSnapshot) {
 	case sample.Status != "":
 		label, color = a.t("连接失败", "Connection failed"), s.Palette.Danger
 	}
-	ui.Text(label).Style(s.TextColor(color))
+	ui.Text(label).Style(s.TextColor(color), pageMotion)
 }

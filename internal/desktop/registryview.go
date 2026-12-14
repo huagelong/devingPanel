@@ -204,7 +204,7 @@ func (a *App) registrySettings() {
 		}).Style(muted)
 	})
 	ui.Dialog(remove, func(body ui.Element) {
-		body.Style(panel, s.Width(s.Fill), s.MaxWidth(440)).Children(func() {
+		body.Style(panel, dialogMotion, s.Width(s.Fill), s.MaxWidth(440)).Children(func() {
 			ui.Text(func() string { return a.t("移除仓库配置？", "Remove registry configuration?") }).Style(section)
 			ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
 				ghost(func() string { return a.t("取消", "Cancel") }).OnClick(func() { remove.Set(false) })
@@ -222,7 +222,7 @@ func (a *App) registryReviewAction(task localstate.ReleaseTask) {
 		Style(s.AlignSelf(s.Start)).Disabled(a.releaseWorkInProgress).OnClick(func() { confirm.Set(true) })
 	ui.Text(message).Style(muted)
 	ui.Dialog(confirm, func(panelElement ui.Element) {
-		panelElement.Style(panel, s.Width(s.Fill), s.MaxWidth(480)).Children(func() {
+		panelElement.Style(panel, dialogMotion, s.Width(s.Fill), s.MaxWidth(480)).Children(func() {
 			ui.Text(func() string {
 				return a.t("已核对仓库标签和目标主机？", "Have you checked the registry tags and target host?")
 			}).Style(section)

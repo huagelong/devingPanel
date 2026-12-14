@@ -150,7 +150,7 @@ func (a *App) hostsPage() {
 	a.renderHostGroupDialog()
 	ui.DialogFor(a.hosts.form, func(form *hostForm, dialog ui.Element) {
 		ui.OnCleanup(func() { form.clearCredentialDraft(); form.proxyPassword.Set("") })
-		dialog.Style(s.Width(s.Fill), s.MaxWidth(512), s.MaxHeight(s.Percent(94)), s.Padding(16), s.Gap(12)).
+		dialog.Style(dialogMotion, s.Width(s.Fill), s.MaxWidth(512), s.MaxHeight(s.Percent(94)), s.Padding(16), s.Gap(12)).
 			Children(func() {
 				ui.ScrollView().Style(s.MinHeight(0), s.Shrink(1)).Children(func() { a.renderHostForm(form) })
 				ui.Show(func() bool { return form.message.Get() != "" }, func() {
@@ -166,10 +166,10 @@ func (a *App) hostList() {
 		a.notice("发布相关操作进行中，配置暂时只读。", "Release work is in progress. Configuration is temporarily read-only.")
 	})
 	ui.Show(func() bool { return a.hosts.message.Get() != "" }, func() {
-		ui.Text(a.hosts.message).Style(muted)
+		ui.Text(a.hosts.message).Style(muted, toastMotion)
 	})
 	query := ui.NewSignal("")
-	samples := a.hostSnapshots
+	empty := ui.NewMemo(func() bool { return len(a.hosts.entries.Get()) == 0 })
 	filtered := ui.NewMemoFunc(func() []localstate.Host {
 		entries := a.hosts.entries.Get()
 		filter := a.hosts.groupFilter.Get()
@@ -189,24 +189,24 @@ func (a *App) hostList() {
 		ui.Box().Style(s.Grow(1))
 		ui.Text(func() string { return fmt.Sprintf(a.t("共 %d 台主机", "%d hosts"), len(filtered.Get())) }).Style(muted, s.FontSize(13))
 	})
+	noMatches := ui.NewMemo(func() bool { return len(filtered.Get()) == 0 })
 	ui.Dynamic(func() {
-		entries := a.hosts.entries.Get()
+		a.english.Get()
 		switch {
 		case a.dataStatus.Get() == "loading":
 			a.notice("正在读取主机", "Loading hosts")
 		case a.dataStatus.Get() == "error" || a.hosts.loadFailed.Get():
 			a.notice("无法读取主机列表，请重新打开应用。", "Could not load hosts. Reopen the app to try again.")
-		case len(entries) == 0:
+		case empty.Get():
 			a.hostListEmpty(func() string { return a.t("还没有主机", "No hosts yet") }, a.addHostButton)
 		default:
-			rows := filtered.Get()
-			if len(rows) == 0 {
+			if noMatches.Get() {
 				a.hostListEmpty(func() string { return a.t("没有匹配的主机", "No matching hosts") }, func() {
 					ghost(func() string { return a.t("清除筛选", "Clear filters") }).OnClick(func() { query.Set(""); a.hosts.groupFilter.Set(nil) })
 				})
 				return
 			}
-			a.hostRows(rows, a.wide.Get(), *samples.Get())
+			a.hostRows(filtered.Get, a.wide.Get())
 		}
 	})
 }
@@ -235,7 +235,7 @@ func hostCell(i int) s.Attr {
 	}
 	return s.Of(s.Basis(0), s.Grow(weights[i]), s.MinWidth(0))
 }
-func (a *App) hostRows(records []localstate.Host, wide bool, samples map[int64]localstate.HostSnapshot) {
+func (a *App) hostRows(records func() []localstate.Host, wide bool) {
 	ui.Column().Style(panel, s.Padding(0), s.Gap(0), s.MarginTop(-8)).Children(func() {
 		if wide {
 			ui.Row().Style(s.Padding(10, 12), s.Gap(6), s.Background(a.shellSurface)).Children(func() {
@@ -244,48 +244,57 @@ func (a *App) hostRows(records []localstate.Host, wide bool, samples map[int64]l
 				}
 			})
 		}
-		for _, h := range records {
-			sample := samples[h.ID]
-			values := []string{"", h.Name, h.NetworkAddress(), h.User, a.hostGroupLabel(h.Group), "—", "—", "—", "—", "—"}
-			values[9] = a.t("尚无成功连接", "Never connected")
-			if !sample.ConnectedAt.IsZero() {
-				values[9] = sample.ConnectedAt.Local().Format("01-02 15:04")
-			}
-			if !sample.CollectedAt.IsZero() {
-				if sample.RunningContainers != nil {
-					values[5] = fmt.Sprint(*sample.RunningContainers)
+		ui.For(records, func(host localstate.Host) int64 { return host.ID }, func(h localstate.Host) {
+			snapshot := func() localstate.HostSnapshot { return (*a.hostSnapshots.Get())[h.ID] }
+			fields := ui.NewMemo(func() [10]string {
+				sample := snapshot()
+				values := [10]string{"", h.Name, h.NetworkAddress(), h.User, a.hostGroupLabel(h.Group), "—", "—", "—", "—", "—"}
+				values[9] = a.t("尚无成功连接", "Never connected")
+				if !sample.ConnectedAt.IsZero() {
+					values[9] = sample.ConnectedAt.Local().Format("01-02 15:04")
 				}
-				values[6] = fmt.Sprintf("%.0f%%", sample.CPUPercent)
-				values[7] = fmt.Sprintf("%.0f%%", sample.MemoryPercent)
-				values[8] = fmt.Sprintf("%.0f%%", sample.RootDiskPercent)
+				if !sample.CollectedAt.IsZero() {
+					if sample.RunningContainers != nil {
+						values[5] = fmt.Sprint(*sample.RunningContainers)
+					}
+					values[6] = fmt.Sprintf("%.0f%%", sample.CPUPercent)
+					values[7] = fmt.Sprintf("%.0f%%", sample.MemoryPercent)
+					values[8] = fmt.Sprintf("%.0f%%", sample.RootDiskPercent)
+				}
+				return values
+			})
+			badge := func() {
+				ui.DynamicOn(func() string { return snapshot().Status }, func(status string) {
+					a.snapshotBadge(localstate.HostSnapshot{Status: status})
+				})
 			}
 			menu := func(m *ui.Menu) { a.hostListMenu(m, h) }
 			name := func() {
 				ghost(func() string { return h.Name }).Style(s.AlignSelf(s.Start), s.Padding(0), s.MaxWidth(s.Fill), s.FontWeight(s.Semibold)).OnClick(func() { a.hosts.detailID.Set(h.ID) })
 			}
 			actions := func() {
-				iconControl(func() *ui.SVG { return shellIcons["refresh"] }, func() string { return a.t("刷新主机数据", "Refresh host data") }, func() { a.refreshHostRow(h) }).Disabled(func() bool { return a.hosts.refreshing.Get()[h.ID] })
+				refreshControl(func() string { return a.t("刷新主机数据", "Refresh host data") }, func() { a.refreshHostRow(h) }, func() bool { return a.hosts.refreshing.Get()[h.ID] })
 				ui.ButtonBase().Style(ghostStyle, s.Width(32)).Label(func() string { return a.t("更多操作", "More actions") }).Disabled(a.releaseWorkInProgress).PopoverMenuButton(menu).Children(func() { ui.Icon(shellIcons["more"]) })
 			}
-			rowStyle := s.Of(s.Padding(10, 12), s.Gap(6), s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border))
+			rowStyle := s.Of(rowMotion, s.Padding(10, 12), s.Gap(6), s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border))
 			if wide {
 				ui.Row().Style(rowStyle, s.Align(s.Center)).ContextMenu(menu).Children(func() {
-					for i, value := range values {
+					for i := range 10 {
 						switch i {
 						case 0:
-							ui.Column().Style(hostCell(i)).Children(func() { a.snapshotBadge(sample) })
+							ui.Column().Style(hostCell(i)).Children(badge)
 						case 1:
 							ui.Column().Style(hostCell(i)).Children(name)
 						default:
-							ui.Text(value).Style(hostCell(i), s.FontSize(13))
+							ui.Text(func() string { return fields.Get()[i] }).Style(hostCell(i), s.FontSize(13))
 						}
 					}
 					ui.Row().Style(hostCell(10), s.Gap(4)).Children(actions)
 				})
 			} else {
 				ui.Column().Style(rowStyle).ContextMenu(menu).Children(func() {
-					ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() { ui.Column().Style(s.Grow(1)).Children(name); a.snapshotBadge(sample) })
-					ui.Text(values[2]).Style(muted)
+					ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() { ui.Column().Style(s.Grow(1)).Children(name); badge() })
+					ui.Text(h.NetworkAddress()).Style(muted)
 					more := ui.NewSignal(false)
 					ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
 						actions()
@@ -293,13 +302,13 @@ func (a *App) hostRows(records []localstate.Host, wide bool, samples map[int64]l
 						ghost(func() string { return a.t("更多主机信息", "More host information") }).OnClick(func() { more.Set(!more.Get()) })
 					})
 					ui.Show(more, func() {
-						for i := 3; i < len(values); i++ {
-							ui.Text(a.t(hostColumns[i][0], hostColumns[i][1]) + " · " + values[i]).Style(muted)
+						for i := 3; i < 10; i++ {
+							ui.Text(func() string { return a.t(hostColumns[i][0], hostColumns[i][1]) + " · " + fields.Get()[i] }).Style(muted, toastMotion)
 						}
 					})
 				})
 			}
-		}
+		})
 	})
 }
 func (a *App) hostListMenu(menu *ui.Menu, record localstate.Host) {

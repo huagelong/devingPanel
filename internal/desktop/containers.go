@@ -171,7 +171,7 @@ func (a *App) containerInventoryView(selectedHost func() localstate.Host, result
 		underlineTab(func() string { return a.t("容器", "Containers") }, func() bool { return !a.containerImages.Get() }, func() { a.containerImages.Set(false) })
 		underlineTab(func() string { return a.t("镜像", "Images") }, a.containerImages.Get, func() { a.containerImages.Set(true) })
 		ui.Box().Style(s.Grow(1))
-		iconControl(func() *ui.SVG { return shellIcons["refresh"] }, func() string { return a.t("刷新", "Refresh") }, refresh).Disabled(func() bool { return result.Get() == nil })
+		refreshControl(func() string { return a.t("刷新", "Refresh") }, refresh, func() bool { return result.Get() == nil })
 	})
 	a.containerOperationFeedback()
 	ui.Dynamic(func() {

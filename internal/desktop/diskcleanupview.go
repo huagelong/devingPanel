@@ -14,7 +14,7 @@ func (a *App) diskCleanupDialog(review *ui.Signal[*cleanupReview], execute func(
 			heading = a.t("确认清理所选主机的 Docker", "Confirm Docker cleanup")
 			action = a.t("确认清理", "Confirm cleanup")
 		}
-		dialog.Style(s.Width(s.Fill), s.MaxWidth(512), s.MaxHeight(s.Percent(94)), s.Padding(24), s.Gap(20)).Children(func() {
+		dialog.Style(dialogMotion, s.Width(s.Fill), s.MaxWidth(512), s.MaxHeight(s.Percent(94)), s.Padding(24), s.Gap(20)).Children(func() {
 			a.dialogHeader(func() string { return heading }, closeDialog)
 			ui.ScrollView().Style(s.MinHeight(0), s.Shrink(1)).Children(func() {
 				ui.Column().Style(s.Gap(16)).Children(func() {

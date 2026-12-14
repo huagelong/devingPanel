@@ -242,7 +242,7 @@ func (a *App) backupSettings() {
 	})
 	ui.DialogFor(dialog, func(kind string, body ui.Element) {
 		ui.OnCleanup(func() { password.Set(""); repeated.Set("") })
-		body.Style(panel, s.Width(s.Fill), s.MaxWidth(500)).Children(func() {
+		body.Style(panel, dialogMotion, s.Width(s.Fill), s.MaxWidth(500)).Children(func() {
 			ui.Text(func() string { return a.backupDialogTitle(kind) }).Style(section)
 			switch kind {
 			case "password":
@@ -302,7 +302,7 @@ func (a *App) restoredProjectReview(editor *projectEditor) {
 			}).OnClick(func() { confirm.Set(true) })
 	})
 	ui.Dialog(confirm, func(body ui.Element) {
-		body.Style(panel, s.Width(s.Fill), s.MaxWidth(440)).Children(func() {
+		body.Style(panel, dialogMotion, s.Width(s.Fill), s.MaxWidth(440)).Children(func() {
 			ui.Text(func() string {
 				return a.t("确认已核对项目配置并可重新发布？", "Confirm that the project is ready to release again?")
 			})

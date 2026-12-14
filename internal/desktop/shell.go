@@ -42,7 +42,7 @@ var shellIcons = map[string]*ui.SVG{
 	"lock":  svg(`<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3M12 14v3"/>`),
 }
 var pageIcons = [...]string{"grid", "server", "folder", "rocket", "box", "settings"}
-var ghostStyle = s.Of(s.Height(32), s.Padding(0, 8), s.Gap(8), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover)), s.FocusVisible(s.BorderWidth(1), s.BorderColor(s.Palette.Focus)))
+var ghostStyle = s.Of(pressMotion, s.Height(32), s.Padding(0, 8), s.Gap(8), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover)), s.FocusVisible(s.BorderWidth(1), s.BorderColor(s.Palette.Focus)))
 
 func (a *App) linkColor() s.Color {
 	if a.theme.Get().Background == s.Hex("#09090b") {
@@ -62,7 +62,7 @@ func sheetBackdrop(backdrop ui.Element) {
 }
 
 func actionWithIcon(button ui.Element, icon string, label func() string) ui.Element {
-	return button.Label(label).Style(s.Height(36)).Children(func() {
+	return button.Label(label).Style(pressMotion, s.Height(36)).Children(func() {
 		ui.Icon(shellIcons[icon]).Style(s.Width(16), s.Height(16))
 		ui.Text(label).Style(s.SingleLine(true))
 	})
@@ -87,13 +87,10 @@ func segmentedChoice(selected func() string, busy *ui.Signal[bool], choices [][2
 }
 
 func underlineTab(label func() string, active func() bool, click func()) {
-	ui.ButtonBase().Label(label).Style(ghostStyle, s.Height(36), s.Radius(0), s.BorderWidth(0, 0, 2, 0),
-		s.BorderColor(func() s.Color {
-			if active() {
-				return s.Palette.Text
-			}
-			return s.Color{}
-		})).OnClick(click).Children(func() { ui.Text(label) })
+	ui.ButtonBase().Label(label).Style(ghostStyle, s.Height(36), s.Radius(0)).OnClick(click).Children(func() {
+		ui.Text(label)
+		tabIndicator(active)
+	})
 }
 func iconControl(icon func() *ui.SVG, label func() string, click func()) ui.Element {
 	return ui.ButtonBase().Style(ghostStyle, s.Width(32)).Label(label).OnClick(click).Children(func() { ui.Icon(icon).Style(s.Width(16), s.Height(16)) })
@@ -208,28 +205,28 @@ func (a *App) navigation(compact bool) {
 	narrow := func() bool { return !compact && a.collapsed.Get() }
 	width := s.Width(func() float32 {
 		if narrow() {
-			return 56
+			return 60
 		}
 		return 224
 	})
 	if compact {
-		width = s.Width(s.Fill)
+		width = s.Of(s.Width(s.Fill), s.Height(s.Fill))
 	}
-	ui.Column().Style(width, s.Background(a.shellSurface), s.BorderWidth(0, 1, 0, 0), s.BorderColor(s.Palette.Border), s.Padding(20, 12), s.Gap(4)).Children(func() {
+	ui.Column().Style(width, sidebarMotion, s.Overflow(s.Clip), s.Background(a.shellSurface), s.BorderWidth(0, 1, 0, 0), s.BorderColor(s.Palette.Border), s.Padding(20, 12), s.Gap(4)).Children(func() {
 		for i, n := range pageNames {
 			dest := page(i)
 			label := func() string { return a.t(n[0], n[1]) }
-			if dest == settings && !compact {
+			if dest == settings {
 				ui.Box().Style(s.Grow(1))
 			}
-			ui.ButtonBase().Label(label).Disabled(a.dockerNavigationDisabled).Style(ghostStyle, s.Height(36), s.Justify(s.Start), s.Padding(0, 12), s.Background(func() s.Color {
+			ui.ButtonBase().Label(label).Disabled(a.dockerNavigationDisabled).Style(ghostStyle, s.Height(36), s.Justify(s.Start), s.Padding(0, 9), s.Overflow(s.Clip), s.Background(func() s.Color {
 				if a.page.Get() == dest {
 					return s.Palette.SurfaceHover
 				}
 				return s.Color{}
 			})).OnClick(func() { a.navigate(dest) }).Children(func() {
-				ui.Icon(shellIcons[pageIcons[i]]).Style(s.Width(16), s.Height(16))
-				ui.Show(func() bool { return !narrow() }, func() { ui.Text(label) })
+				ui.Icon(shellIcons[pageIcons[i]]).Style(s.Width(16), s.Height(16), s.NoShrink(true))
+				ui.Show(func() bool { return !narrow() }, func() { ui.Text(label).Style(s.SingleLine(true), reveal(150, s.X(-4))) })
 			})
 		}
 	})

@@ -288,7 +288,9 @@ nav a.active {
   bottom: 0;
   left: 0;
   background: hsl(var(--info));
-  width: 60%;
+  width: 100%;
+  transform-origin: left;
+  transform: scaleX(.6);
   animation: loading 1.6s ease-in-out infinite alternate;
 }
 main {
@@ -1368,7 +1370,7 @@ fieldset {
 }
 @keyframes loading {
   to {
-    width: 90%;
+    transform: scaleX(.9);
   }
 }
 @media (max-width: 1279px) {
@@ -1474,11 +1476,121 @@ fieldset {
     grid-template-columns: 1fr;
   }
 }
+:root {
+  --motion-fast: 120ms;
+  --motion-feedback: 150ms;
+  --motion-page: 180ms;
+  --motion-panel: 220ms;
+  --motion-ease: cubic-bezier(.16, 1, .3, 1);
+}
+@keyframes appear {
+  from { opacity: 0; translate: 0 var(--rise, 6px); }
+}
+@keyframes rotate-icon {
+  to { rotate: 1turn; }
+}
+@keyframes tab-travel {
+  from { transform: translateX(var(--tab-from)) scaleX(var(--tab-scale)); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  body, #topbar, #statusbar, .card, .badge, .panel, .table-wrap, th, td {
+    transition: background-color var(--motion-page), border-color var(--motion-page), color var(--motion-page);
+  }
+  button, .btn, input, select, textarea, .settings-nav a {
+    transition: background-color var(--motion-fast), border-color var(--motion-fast), color var(--motion-fast), scale var(--motion-fast);
+  }
+  :is(button:enabled, .btn):active { scale: .98; }
+  :is(input[type="checkbox"], input[type="radio"]):active { scale: .9; }
+  .tabs .moving-tab {
+    position: relative;
+    border-bottom-color: transparent !important;
+  }
+  .moving-tab::after {
+    content: "";
+    position: absolute;
+    inset: auto 0 -2px;
+    height: 2px;
+    background: currentColor;
+    transform-origin: left;
+    animation: tab-travel var(--motion-feedback) var(--motion-ease);
+  }
+  #dialog, #sheet {
+    opacity: 0;
+    transition: opacity var(--motion-fast), transform var(--motion-fast) var(--motion-ease),
+      display var(--motion-fast) allow-discrete, overlay var(--motion-fast) allow-discrete;
+  }
+  #dialog:not([open]) { transform: scale(.98); pointer-events: none; }
+  #sheet:not([open]) { transform: translateX(32px); pointer-events: none; }
+  :is(#dialog, #sheet)[open] { opacity: 1; transition-duration: var(--motion-page); }
+  #sheet[open] { transition-duration: var(--motion-panel); }
+  :is(#dialog, #sheet)::backdrop {
+    opacity: 0;
+    transition: opacity var(--motion-fast), display var(--motion-fast) allow-discrete, overlay var(--motion-fast) allow-discrete;
+  }
+  :is(#dialog, #sheet)[open]::backdrop { opacity: 1; }
+  @starting-style {
+    #dialog[open] { opacity: 0; transform: scale(.98); }
+    #sheet[open] { opacity: 0; transform: translateX(32px); }
+    :is(#dialog, #sheet)[open]::backdrop { opacity: 0; }
+  }
+  .toast, .context-menu:not([hidden]), .menu[open] .menu-list, .dock-pane:not([hidden]) {
+    animation: appear var(--motion-feedback) var(--motion-ease);
+  }
+  .dock-pane:not([hidden]) { --rise: 20px; animation-duration: 200ms; }
+  .context-menu, .menu-list { --rise: -4px; }
+  .release-targets .badge.info .dot {
+    background: transparent;
+    border: 1.5px solid currentColor;
+    border-right-color: transparent;
+    animation: rotate-icon .8s linear infinite;
+  }
+  .progress > span { transition: width var(--motion-feedback) ease-out; }
+}
+@media (min-width: 768px) {
+  #sidebar nav :is(a, .nav-disabled) { padding-inline: 8px; }
+}
+@media (min-width: 768px) and (prefers-reduced-motion: no-preference) {
+  #sidebar, .workspace {
+    transition: width var(--motion-panel) var(--motion-ease), margin-left var(--motion-panel) var(--motion-ease), background-color var(--motion-page);
+  }
+  #sidebar { overflow-x: hidden; }
+  #sidebar nav .icon { flex-shrink: 0; }
+  #sidebar .nav-label {
+    white-space: nowrap;
+    transition: opacity var(--motion-fast) 65ms, display var(--motion-fast) allow-discrete;
+  }
+  :root.sidebar-collapsed #sidebar .nav-label { opacity: 0; transition-delay: 0ms; }
+  @starting-style { #sidebar .nav-label { opacity: 0; } }
+}
+@media (max-width: 767px) and (prefers-reduced-motion: no-preference) {
+  #sidebar, .nav-scrim {
+    opacity: 0;
+    transition: opacity var(--motion-fast), translate var(--motion-fast) var(--motion-ease), display var(--motion-fast) allow-discrete;
+  }
+  #sidebar { translate: -32px; }
+  #sidebar:not(.open), .nav-scrim[hidden] { pointer-events: none; }
+  #sidebar.open, #sidebar.open ~ .nav-scrim:not([hidden]) {
+    translate: none;
+    opacity: 1;
+    transition-duration: var(--motion-panel);
+  }
+  @starting-style {
+    #sidebar.open { opacity: 0; translate: -32px; }
+    #sidebar.open ~ .nav-scrim:not([hidden]) { opacity: 0; }
+  }
+}
+:root[data-screen-locked] :is(#dialog, #sheet, #sidebar, .nav-scrim),
+:root[data-screen-locked] :is(#dialog, #sheet)::backdrop,
+:is(#dialog, #sheet):empty:not([open]),
+#dialog:has(input, textarea):not([open]) {
+  transition: none;
+}
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
     animation: none !important;
+    transition: none !important;
   }
 }
 @media (forced-colors: active) {
@@ -3159,14 +3271,10 @@ button,
   height: 100%;
   max-height: none;
 }
-@media (min-width: 1024px) {
-  #sidebar {
-    bottom: 44px;
-    transition: width 0.15s ease;
-  }
+@media (min-width: 768px) {
   :root.sidebar-collapsed #sidebar {
     width: 60px;
-    padding: 0 8px 12px;
+    padding: 0 12px 16px;
   }
   :root.sidebar-collapsed .nav-label,
   :root.sidebar-collapsed .sidebar-foot {
@@ -3174,11 +3282,16 @@ button,
   }
   :root.sidebar-collapsed nav a,
   :root.sidebar-collapsed nav .nav-disabled {
-    justify-content: center;
-    padding: 0;
+    justify-content: flex-start;
+    overflow: hidden;
   }
   :root.sidebar-collapsed .workspace {
     margin-left: 60px;
+  }
+}
+@media (min-width: 1024px) {
+  #sidebar {
+    bottom: 44px;
   }
   .workspace {
     display: flex;

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/huagelong/devingPanel/internal/localstate"
@@ -103,6 +104,12 @@ func TestReleaseHistoryDetailSheet(t *testing.T) {
 				t.Fatal(err)
 			}
 			tester.Frame()
+			moving, found := tester.Find("发布详情")
+			left := float32(max(0, width-672))
+			if !found || moving.X <= left || moving.X > left+32 || moving.Y < 44 {
+				t.Fatalf("unexpected opening position: %v", moving)
+			}
+			tester.Advance(220 * time.Millisecond)
 			for _, label := range []string{"发布详情", task.Project, task.Tag, "1/1 台通过健康检查", "目标主机（1 台）", task.Host, "构建日志", "关闭"} {
 				bounds, found := tester.Find(label)
 				if !found || bounds.X < float32(max(0, width-672)) || bounds.X+bounds.W > float32(width)+1 {

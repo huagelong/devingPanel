@@ -323,13 +323,45 @@ const TOAST_TONES = ["success", "info", "warning", "error"];
 // Enough time to read on touch screens, where there is no hover.
 const TOAST_DURATION = { success: 5000, info: 8000, warning: 10000, error: 12000 };
 const toastEntries = new Map();
-function removeToast(el) {
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+function transitionFrom(element, from, duration = 150) {
+  if (!element || reducedMotion.matches || ScreenLock.isLocked || !element.animate) return;
+  element.getAnimations().filter((item) => item.id === "panel-feedback").forEach((item) => item.cancel());
+  element.animate([from, {}], { duration, easing: "cubic-bezier(.16,1,.3,1)", id: "panel-feedback" });
+}
+function logCopied(button) {
+  toast("日志已复制。", { tone: "success" });
+  const symbol = $(".icon", button);
+  if (!symbol) return;
+  symbol.outerHTML = icon("check");
+  const check = $(".icon", button);
+  transitionFrom(check, { scale: .8, opacity: 0 });
+  setTimeout(() => {
+    if (check.isConnected) check.outerHTML = icon("copy");
+  }, 1500);
+}
+reducedMotion.addEventListener("change", () => {
+  if (reducedMotion.matches) document.getAnimations().filter((item) => item.id === "panel-feedback").forEach((item) => item.finish());
+});
+function removeToast(el, expired = false) {
   for (const [key, entry] of toastEntries)
     if (entry.el === el) {
       clearTimeout(entry.timer);
       toastEntries.delete(key);
     }
-  el.remove();
+  const remove = () => {
+    const others = $$(".toast").filter((notice) => notice !== el);
+    const tops = others.map((notice) => notice.getBoundingClientRect().top);
+    el.remove();
+    others.forEach((notice, index) => {
+      const offset = tops[index] - notice.getBoundingClientRect().top;
+      if (offset) transitionFrom(notice, { translate: `0 ${offset}px` });
+    });
+  };
+  if (expired && !reducedMotion.matches && el.isConnected && el.animate) {
+    el.inert = true;
+    el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 120, id: "panel-feedback" }).finished.then(remove, remove);
+  } else remove();
 }
 function toast(text, errorOrOptions = false) {
   // Keep the boolean signature: true was and remains an error toast.
@@ -344,7 +376,7 @@ function toast(text, errorOrOptions = false) {
   if (recent?.el.isConnected && now - recent.at < 3000) {
     clearTimeout(recent.timer);
     recent.at = now;
-    recent.timer = setTimeout(() => removeToast(recent.el), TOAST_DURATION[tone]);
+    recent.timer = setTimeout(() => removeToast(recent.el, true), TOAST_DURATION[tone]);
     return recent.el;
   }
   for (const [k, entry] of toastEntries)
@@ -359,7 +391,7 @@ function toast(text, errorOrOptions = false) {
   const regions = $$(".toast-region", $("#toasts"));
   (regions[tone === "error" ? 1 : 0] || $("#toasts")).append(el);
   const entry = { el, at: now, timer: 0 };
-  entry.timer = setTimeout(() => removeToast(el), TOAST_DURATION[tone]);
+  entry.timer = setTimeout(() => removeToast(el, true), TOAST_DURATION[tone]);
   toastEntries.set(key, entry);
   const live = [...toastEntries.values()];
   while (live.length > 3) removeToast(live.shift().el);
@@ -375,6 +407,7 @@ function modal(
 ) {
   BackupUI.cancelRead();
   const el = $(sheet ? "#sheet" : "#dialog");
+  el.inert = false;
   el.classList.toggle("wide", wide);
   el.classList.remove("host-dialog", "terminal-dialog");
   el.setAttribute("aria-labelledby", el.id + "-title");
@@ -389,7 +422,11 @@ function close() {
     BackupUI.onClose();
     ScreenLock.onDialogDismiss();
   }
-  $$("#dialog[open],#sheet[open]").forEach((d) => d.close());
+  $$("#dialog[open],#sheet[open]").forEach((dialog) => {
+    dialog.close();
+    dialog.inert = true;
+    if (dialog.querySelector("input, textarea")) dialog.replaceChildren();
+  });
 }
 function confirmAction(title, message, action, label = "确认", demo = false) {
   modal(
@@ -489,7 +526,43 @@ function refreshLayout() {
   });
 }
 window.addEventListener("resize", refreshLayout);
+function captureMotion() {
+  if (firstRender || reducedMotion.matches || ScreenLock.isLocked) return;
+  const previousTab = $('.tabs [aria-selected="true"]');
+  const previousRect = previousTab?.getBoundingClientRect();
+  const rows = new Map($$(".host-list tr[data-context], .project-list tr[data-context]")
+    .map((row) => [row.dataset.context, row.getBoundingClientRect().top]));
+  return () => {
+    const selected = $('.tabs [aria-selected="true"]');
+    if (selected && previousTab && previousTab.id !== selected.id && document.getElementById(previousTab.id)) {
+      const rect = selected.getBoundingClientRect();
+      if (rect.width && previousRect.width && Math.abs(rect.top - previousRect.top) < 2) {
+        selected.style.setProperty("--tab-from", `${previousRect.left - rect.left}px`);
+        selected.style.setProperty("--tab-scale", previousRect.width / rect.width);
+        selected.classList.add("moving-tab");
+        const restoreTab = () => selected.classList.remove("moving-tab");
+        selected.addEventListener("animationend", restoreTab, { once: true });
+        selected.addEventListener("animationcancel", restoreTab, { once: true });
+      }
+      transitionFrom(document.getElementById(selected.getAttribute("aria-controls")), { opacity: .4 });
+    } else if (location.hash !== renderedHash) {
+      transitionFrom($("#content"), { opacity: .3, translate: "0 6px" }, 180);
+    } else if (rows.size) {
+      const current = $$(".host-list tr[data-context], .project-list tr[data-context]");
+      if (current.length === rows.size) return;
+      for (const row of current) {
+        const top = rows.get(row.dataset.context);
+        if (top === undefined) transitionFrom(row, { opacity: 0 });
+        else {
+          const offset = top - row.getBoundingClientRect().top;
+          if (offset) transitionFrom(row, { translate: `0 ${offset}px` }, 180);
+        }
+      }
+    }
+  };
+}
 function render() {
+  const animateChanges = captureMotion();
   const focused = document.activeElement;
   const focusKey = (el) => el.name
     ? `name:${el.name}${(el.type === "radio" || el.name === "deploy-target") ? ":" + el.value : ""}`
@@ -605,6 +678,7 @@ function render() {
     $$('[role="tab"]', $("#content")).find((tab) => tab.dataset.action === pendingTabFocus)?.focus();
     pendingTabFocus = "";
   }
+  animateChanges?.();
 }
 function historyTable(records, projectScoped = false) {
   if (!records.length)
@@ -1078,7 +1152,7 @@ async function commitManifest(p) {
       render();
       if (envForm) $("#env-form")?.replaceWith(envForm);
     }
-    toast(pending.sourceTab === "env" ? "YAML 配置已保存；环境变量值未保存。" : "已写入项目目录中的 devingpanel.yaml。");
+    toast(pending.sourceTab === "env" ? "YAML 配置已保存；环境变量值未保存。" : "已写入项目目录中的 devingpanel.yaml。", { tone: "success" });
   } catch (error) {
     const message = error.message || "保存项目配置失败。";
     showManifestErrors(p, [{ field: error.manifestField || "", tab: error.manifestTab || "", message }]);
@@ -2248,12 +2322,25 @@ function updateReleaseRun(d) {
       $("#release-run-title", run).focus({ preventScroll: true });
     stop.hidden = !locked || d.stopping;
     next.hidden = locked;
-    updateReleaseMarkup(status, releaseStatus(d));
+    if (updateReleaseMarkup(status, releaseStatus(d)) && !d.running && d.tone === "success")
+      transitionFrom(status, { scale: 1.06 });
     updateReleaseMarkup(message, esc(I18n.t(String(d.message))));
     message.className = "release-message " + (d.tone || "");
     $$(".table-wrap tbody tr", run).forEach((row, i) => {
       const cells = $$(".release-cell", row);
-      releaseRowCells(d.rows[i]).forEach((markup, column) => updateReleaseMarkup(cells[column], markup));
+      const target = d.rows[i];
+      releaseRowCells(target).forEach((markup, column) => {
+        const cell = cells[column];
+        const bar = column === 2 && target.status === "传输中" && $(".progress", cell);
+        if (bar) {
+          bar.setAttribute("aria-valuenow", target.percent);
+          bar.firstElementChild.style.width = `${target.percent}%`;
+          $("small", cell).textContent = `${target.percent}%`;
+          releaseMarkup.set(cell, markup);
+        } else if (updateReleaseMarkup(cell, markup) && column === 0 && target.tone === "success") {
+          transitionFrom($(".badge", cell), { scale: 1.06 });
+        }
+      });
     });
     const impact = $("#release-impact", run);
     const details = $(".deploy-diagnostics", impact);
@@ -2566,7 +2653,8 @@ document.addEventListener("click", async (e) => {
     );
   if (action === "sidebar-toggle") {
     state.sidebarCollapsed = !state.sidebarCollapsed;
-    render();
+    document.documentElement.classList.toggle("sidebar-collapsed", state.sidebarCollapsed);
+    el.setAttribute("aria-pressed", String(state.sidebarCollapsed));
     return;
   }
   if (action === "command-palette") {
@@ -2852,7 +2940,9 @@ document.addEventListener("click", async (e) => {
       host.checked = true;
       if (host.online) host.refreshedAt = new Date().toLocaleString();
     }
-    return render();
+    render();
+    transitionFrom($(`[data-action="host-refresh:${host?.id}"] .icon`), { rotate: "-1turn" }, 240);
+    return;
   }
   if (action === "host-test") return testHost(id);
   if (action === "host-docker-install")
@@ -3200,7 +3290,7 @@ document.addEventListener("click", async (e) => {
     ].join("\n");
     try {
       await navigator.clipboard.writeText(text);
-      toast("诊断已复制。");
+      toast("诊断已复制。", { tone: "success" });
     } catch {
       toast("浏览器不允许访问剪贴板，请手动选择诊断文字。", true);
     }
@@ -3287,7 +3377,7 @@ document.addEventListener("click", async (e) => {
       await navigator.clipboard.writeText(
         state.deploy?.logs.join("\n") || I18n.t("等待开始发布…"),
       );
-      toast("日志已复制。");
+      logCopied(el);
     } catch {
       toast("浏览器不允许访问剪贴板，请选中日志手动复制。", true);
     }
@@ -3298,7 +3388,7 @@ document.addEventListener("click", async (e) => {
     if (!record?.logs?.length) return;
     try {
       await navigator.clipboard.writeText(record.logs.join("\n"));
-      toast("日志已复制。");
+      logCopied(el);
     } catch {
       toast("浏览器不允许访问剪贴板，请选中日志手动复制。", true);
     }
@@ -3875,10 +3965,12 @@ window.addEventListener("resize", () => {
 });
 $$("dialog").forEach((d) =>
   d.addEventListener("close", () => {
-    if (!d.open) {
-      d.innerHTML = "";
-    }
+    if (d.open) return;
     if (d.id === "sheet") clearInterval(logTimer);
+    const clear = () => { if (!d.open) d.replaceChildren(); };
+    const exit = d.getAnimations().find((item) => item.transitionProperty === "opacity");
+    if (exit && !d.querySelector("input, textarea")) exit.finished.then(clear, clear);
+    else clear();
   }),
 );
 $("#dialog").addEventListener("cancel", () => BackupUI.onClose());

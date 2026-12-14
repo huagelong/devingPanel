@@ -69,7 +69,7 @@ func (a *App) confirmationDialog() {
 		ui.OnCleanup(func() {
 			item.resolve(item.choice)
 		})
-		body.Style(s.Width(s.Fill), s.MaxWidth(512), s.MaxHeight(s.Percent(90)), s.Padding(24), s.Gap(20)).Children(func() {
+		body.Style(dialogMotion, s.Width(s.Fill), s.MaxWidth(512), s.MaxHeight(s.Percent(90)), s.Padding(24), s.Gap(20)).Children(func() {
 			a.dialogHeader(func() string { return opts.Title }, closeDialog)
 			ui.ScrollView().Style(s.MinHeight(0), s.Shrink(1)).Children(func() {
 				ui.Column().Style(s.Gap(12)).Children(func() {

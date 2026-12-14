@@ -117,7 +117,7 @@ func (a *App) hostGroupField(form *hostForm) {
 
 func (a *App) renderHostGroupDialog() {
 	ui.DialogFor(a.hosts.groupDialog, func(form *hostGroupDialog, dialog ui.Element) {
-		dialog.Style(s.Width(s.Fill), s.MaxWidth(512), s.MaxHeight(s.Percent(94)), s.Padding(24), s.Gap(16)).
+		dialog.Style(dialogMotion, s.Width(s.Fill), s.MaxWidth(512), s.MaxHeight(s.Percent(94)), s.Padding(24), s.Gap(16)).
 			Children(func() {
 				a.dialogHeader(func() string { return a.t("管理分组", "Manage groups") }, func() {
 					if !form.busy.Get() {

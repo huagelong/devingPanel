@@ -57,7 +57,7 @@ func (a *App) releaseHistorySheet(content func(int64)) {
 		ui.DialogBase(open, func(backdrop, dialog ui.Element) {
 			sheetBackdrop(backdrop)
 			dialog.Label(func() string { return a.t("发布详情", "Release details") }).
-				Style(panel, s.Width(s.Fill), s.Height(s.Fill), s.MaxWidth(672), s.Radius(0), s.Gap(12), s.Background(s.Palette.Background),
+				Style(panel, sheetMotion, s.Width(s.Fill), s.Height(s.Fill), s.MaxWidth(672), s.Radius(0), s.Gap(12), s.Background(s.Palette.Background),
 					s.BorderWidth(0, 0, 0, 1)).Children(func() {
 				a.dialogHeader(func() string { return a.t("发布详情", "Release details") }, func() { open.Set(false) })
 				ui.ScrollView().Style(s.MinHeight(0), s.Grow(1), s.Shrink(1)).Children(func() {

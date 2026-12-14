@@ -300,7 +300,7 @@ func (a *App) s3BackupSettings(preview func([]byte, string) error) {
 		}
 	})
 	ui.DialogFor(remove, func(key string, panelElement ui.Element) {
-		panelElement.Style(panel, s.Width(s.Fill), s.MaxWidth(480)).Children(func() {
+		panelElement.Style(panel, dialogMotion, s.Width(s.Fill), s.MaxWidth(480)).Children(func() {
 			ui.Text(func() string { return a.t("删除此云端备份？", "Delete this cloud backup?") }).Style(section)
 			ui.Text(key).Style(muted)
 			ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {

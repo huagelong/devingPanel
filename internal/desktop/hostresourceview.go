@@ -76,13 +76,15 @@ func (a *App) hostResourceReadings(host localstate.Host, detail bool) {
 		})
 		return
 	}
+	ui.Show(func() bool { return readings.Get() != nil && readings.Get().available }, func() {
+		a.hostMetricStrip(func() localstate.HostResourceSample { return readings.Get().sample })
+	})
 	ui.DynamicOn(readings.Get, func(current *snapshot) {
 		if current == nil {
 			ui.Text(func() string { return a.t("正在读取资源采样", "Reading resource samples") }).Style(muted)
 			return
 		}
 		if current.available {
-			a.hostMetricStrip(current.sample)
 			if !current.stale {
 				return
 			}
@@ -117,12 +119,12 @@ func (a *App) hostResourceReadings(host localstate.Host, detail bool) {
 		if !a.monitorWide.Get() {
 			containers()
 			ui.ButtonBase().Label(trendTitle).Style(ghostStyle, s.AlignSelf(s.Start)).OnClick(func() { expanded.Set(!expanded.Get()) }).Children(func() {
-				ui.Icon(func() *ui.SVG {
+				ui.Icon(projectDown).Style(controlMotion, s.Width(16), s.Height(16), s.Rotate(func() float32 {
 					if expanded.Get() {
-						return projectUp
+						return 180
 					}
-					return projectDown
-				}).Style(s.Width(16), s.Height(16))
+					return 0
+				}))
 				ui.Text(trendTitle).Style(section)
 			})
 			ui.Show(expanded.Get, trend)
@@ -137,8 +139,14 @@ func (a *App) hostResourceReadings(host localstate.Host, detail bool) {
 	})
 }
 
-func (a *App) hostMetricStrip(sample localstate.HostResourceSample) {
+func (a *App) hostMetricStrip(read func() localstate.HostResourceSample) {
+	meters := []func() float64{
+		progressRatio(func() float32 { return min(100, float32(read().CPUPercent)) }),
+		progressRatio(func() float32 { return min(100, float32(read().MemoryPercent)) }),
+		progressRatio(func() float32 { return min(100, float32(read().RootDiskPercent)) }),
+	}
 	ui.Dynamic(func() {
+		sample := read()
 		type metric struct {
 			label, value string
 			percent      float64
@@ -160,7 +168,7 @@ func (a *App) hostMetricStrip(sample localstate.HostResourceSample) {
 		ui.Column().Style(s.Padding(20, 0), s.Gap(16), s.BorderWidth(1, 0), s.BorderColor(s.Palette.Border)).Children(func() {
 			for start := 0; start < len(metrics); start += columns {
 				ui.Row().Style(s.Gap(16)).Children(func() {
-					for _, metric := range metrics[start : start+columns] {
+					for index, metric := range metrics[start : start+columns] {
 						ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Gap(6)).Children(func() {
 							ui.Text(metric.label).Style(muted)
 							color := s.Palette.Text
@@ -171,7 +179,7 @@ func (a *App) hostMetricStrip(sample localstate.HostResourceSample) {
 							}
 							ui.Text(metric.value).Style(title, s.TextColor(color))
 							if metric.percent >= 0 {
-								ui.ProgressBar(min(100, metric.percent) / 100).Style(s.Height(6))
+								ui.ProgressBar(meters[start+index]).Style(s.Height(6))
 							} else {
 								ui.Text(fmt.Sprintf("↓ %.1f KiB/s", sample.ReceiveBytesPerSecond/1024)).Style(muted)
 							}

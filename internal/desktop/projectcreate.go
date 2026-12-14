@@ -14,7 +14,7 @@ import (
 
 func (a *App) projectCreationDialog() {
 	ui.DialogFor(a.projects.creationName, func(name *ui.Signal[string], dialog ui.Element) {
-		dialog.Style(panel, s.Width(s.Fill), s.MaxWidth(512), s.Padding(24), s.Gap(20)).Children(func() {
+		dialog.Style(panel, dialogMotion, s.Width(s.Fill), s.MaxWidth(512), s.Padding(24), s.Gap(20)).Children(func() {
 			a.dialogHeader(func() string { return a.t("新建项目", "New project") }, func() { a.projects.creationName.Set(nil) })
 			a.buildField(name, "项目名", "Project name")
 			ui.Row().Style(s.Gap(8), s.Wrap(true), s.Justify(s.End)).Children(func() {

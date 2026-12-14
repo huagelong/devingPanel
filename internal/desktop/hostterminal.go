@@ -158,7 +158,7 @@ func (a *App) renderHostTerminal() {
 				dialog.close()
 			}
 		})
-		element.Style(s.Width(s.Fill), s.MaxWidth(960), s.Height(s.Percent(86)), s.Padding(16), s.Gap(12)).
+		element.Style(dialogMotion, s.Width(s.Fill), s.MaxWidth(960), s.Height(s.Percent(86)), s.Padding(16), s.Gap(12)).
 			Children(func() {
 				ui.Text(func() string { return a.t("连接", "Connect") }).Style(section)
 				ui.Text(dialog.host.Name + " · " + dialog.host.User + "@" + dialog.host.NetworkAddress()).Style(muted)
@@ -201,7 +201,7 @@ func (a *App) renderDockedTerminal() {
 		if dialog == nil {
 			return
 		}
-		ui.Column().Style(s.Width(s.Fill), s.Height(func() s.Length {
+		ui.Column().Style(dockMotion, s.Width(s.Fill), s.Height(func() s.Length {
 			if a.hosts.terminalCollapsed.Get() {
 				return s.Auto
 			}

@@ -54,7 +54,7 @@ func (a *App) releaseUploadProgress(taskID int64) {
 		return present
 	}, func() {
 		ui.Column().Style(s.Gap(6)).Children(func() {
-			ui.ProgressBar(func() float64 { return float64(percent()) / 100 }).Label(label).Style(s.Width(s.Fill), s.TextColor(a.linkColor))
+			ui.ProgressBar(progressRatio(func() float32 { return float32(percent()) })).Label(label).Style(s.Width(s.Fill), s.TextColor(a.linkColor))
 			ui.Text(func() string { return strconv.Itoa(percent()) + "%" }).Style(muted)
 		})
 	})

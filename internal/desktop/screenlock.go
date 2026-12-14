@@ -330,7 +330,7 @@ func (a *App) securitySettings() {
 					confirmation.Set("")
 					message.Set("")
 				})
-				dialog.Style(panel, s.Width(s.Fill), s.MaxWidth(480)).Children(func() {
+				dialog.Style(panel, dialogMotion, s.Width(s.Fill), s.MaxWidth(480)).Children(func() {
 					heading := func() string {
 						switch action {
 						case "change":

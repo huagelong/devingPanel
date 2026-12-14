@@ -52,6 +52,9 @@ func (a *App) releaseResult() {
 					ui.Text(active.Tag).Style(muted)
 				})
 				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Show(func() bool { return a.release.busy.Get() && !paused() }, func() {
+						ui.Spinner().Style(s.Width(14), s.Height(14))
+					})
 					ui.Text(func() string {
 						switch {
 						case paused():
@@ -127,7 +130,7 @@ func (a *App) releaseResult() {
 	})
 }
 
-var releaseStatusBadge = s.Of(s.Background(s.Palette.Surface), s.Padding(3, 8), s.Radius(12), s.FontSize(12))
+var releaseStatusBadge = s.Of(controlMotion, s.Background(s.Palette.Surface), s.Padding(3, 8), s.Radius(12), s.FontSize(12))
 
 func (a *App) releaseResultIssues(id int64, targets func() []localstate.ReleaseTask) {
 	issues := func() []localstate.ReleaseTask {

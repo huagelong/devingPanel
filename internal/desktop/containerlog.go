@@ -198,12 +198,12 @@ func (a *App) containerLogPanel(target containerLogTarget) {
 	}
 	ui.DialogBase(drawer, func(backdrop, panel ui.Element) {
 		sheetBackdrop(backdrop)
-		panel.Style(s.Width(s.Fill), s.MaxWidth(672), s.Height(s.Fill), s.MinWidth(0),
+		panel.Style(sheetMotion, s.Width(s.Fill), s.MaxWidth(672), s.Height(s.Fill), s.MinWidth(0),
 			s.Background(s.Palette.Background), s.Padding(16), s.Gap(10),
 			s.BorderWidth(0, 0, 0, 1), s.BorderColor(s.Palette.Border)).Children(content)
 	})
 	ui.Show(docked, func() {
-		ui.Column().Style(s.Width(s.Fill), s.Height(s.Percent(48)), s.MinHeight(0), s.Padding(10, 16), s.Gap(6),
+		ui.Column().Style(dockMotion, s.Width(s.Fill), s.Height(s.Percent(48)), s.MinHeight(0), s.Padding(10, 16), s.Gap(6),
 			s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border)).Children(content)
 	})
 }

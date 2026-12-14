@@ -122,20 +122,28 @@ func (a *App) projectList() {
 	a.projectFeedback()
 	status := a.watchProjectListStatus()
 	history := a.loadDashboardHistory()
+	loading := ui.NewMemo(func() bool { return status.Get() == nil })
+	failed := ui.NewMemo(func() bool { return status.Get() != nil && status.Get().err != nil })
+	noProjects := ui.NewMemo(func() bool { return status.Get() == nil || len(status.Get().projects) == 0 })
+	rows := func() []dashboardProject {
+		if loaded := status.Get(); loaded != nil {
+			return loaded.projects
+		}
+		return nil
+	}
 	ui.Dynamic(func() {
-		loaded := status.Get()
 		switch {
-		case a.dataStatus.Get() == "error" || loaded != nil && loaded.err != nil:
+		case a.dataStatus.Get() == "error" || failed.Get():
 			a.notice("无法读取项目列表", "Could not read projects")
 			return
-		case loaded == nil:
+		case loading.Get():
 			a.notice("正在读取项目", "Loading projects")
 			return
 		}
 		ui.Text(func() string {
-			return fmt.Sprintf(a.t("项目 · %d 项", "Projects · %d items"), len(loaded.projects))
+			return fmt.Sprintf(a.t("项目 · %d 项", "Projects · %d items"), len(rows()))
 		}).Style(muted)
-		if len(loaded.projects) == 0 {
+		if noProjects.Get() {
 			ui.Column().Style(panel, s.Align(s.Center), s.Padding(32), s.Gap(12)).Children(func() {
 				ui.Text(func() string { return a.t("还没有项目", "No projects yet") }).Style(section)
 				actionWithIcon(ui.PrimaryButton(""), "plus", func() string { return a.t("新建项目", "New project") }).
@@ -159,9 +167,9 @@ func (a *App) projectList() {
 					ui.Row().Style(s.Width(108), s.Justify(s.End)).Children(func() { ui.Text(a.t("操作", "Actions")).Style(muted) })
 				})
 			}
-			for _, row := range loaded.projects {
+			ui.For(rows, func(row dashboardProject) int64 { return row.entry.ID }, func(row dashboardProject) {
 				a.projectListRow(row, latest[row.entry.ID], wide)
-			}
+			})
 		})
 	})
 }
@@ -209,7 +217,7 @@ func (a *App) projectListRow(row dashboardProject, latest string, wide bool) {
 				OnClick(func() { a.requestProjectDeletion(entry, name) })
 		})
 	}
-	divider := s.Of(s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border), s.Padding(10, 14), s.Gap(8))
+	divider := s.Of(rowMotion, s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border), s.Padding(10, 14), s.Gap(8))
 	if wide {
 		ui.Row().Style(divider, s.Align(s.Center)).Children(func() {
 			for _, render := range cells {
@@ -242,7 +250,7 @@ func (a *App) projectListRow(row dashboardProject, latest string, wide bool) {
 }
 
 func (a *App) projectFieldStyle() s.Attr {
-	return s.Of(s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.TextMuted), s.Radius(6), s.Dynamic(func() s.Attr {
+	return s.Of(controlMotion, s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.TextMuted), s.Focused(s.BorderColor(s.Palette.Focus)), s.Radius(6), s.Dynamic(func() s.Attr {
 		if a.compact.Get() {
 			return s.Height(44)
 		}
@@ -315,13 +323,9 @@ func (a *App) projectDetails(editor *projectEditor) {
 				ui.Row().Style(s.Gap(8)).Children(func() {
 					for _, tab := range tabs[i : i+columns] {
 						label := func() string { return a.t(tab[1], tab[2]) }
-						button := ui.ButtonBase().Label(label).Style(s.NoShrink(true), s.Padding(8, 4), s.MinWidth(44), s.Radius(0), s.BorderWidth(0, 0, 2, 0), s.BorderColor(func() s.Color {
-							if editor.tab.Get() == tab[0] {
-								return s.Palette.Text
-							}
-							return s.Color{}
-						})).OnClick(func() { editor.tab.Set(tab[0]) }).Children(func() {
-							ui.Text(label).Style(s.TextColor(func() s.Color {
+						button := ui.ButtonBase().Label(label).Style(pressMotion, s.NoShrink(true), s.Padding(8, 4, 10, 4), s.MinWidth(44), s.Radius(0)).OnClick(func() { editor.tab.Set(tab[0]) }).Children(func() {
+							tabIndicator(func() bool { return editor.tab.Get() == tab[0] })
+							ui.Text(label).Style(controlMotion, s.TextColor(func() s.Color {
 								if editor.tab.Get() == tab[0] {
 									return s.Palette.Text
 								}
@@ -346,7 +350,7 @@ func (a *App) projectDetails(editor *projectEditor) {
 			return
 		}
 		a.projectFeedback()
-		ui.Row().Style(s.Gap(32), s.Align(s.Start)).Children(func() {
+		ui.Row().Style(pageMotion, s.Gap(32), s.Align(s.Start)).Children(func() {
 			ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.MaxWidth(760), s.Gap(16)).Children(func() {
 					switch tab {
@@ -520,7 +524,10 @@ func (a *App) projectGeneralActions(editor *projectEditor, blockLeaving func() b
 
 func (a *App) projectFeedback() {
 	ui.Show(func() bool { return a.projects.busy.Get() || a.dataStatus.Get() == "loading" }, func() {
-		ui.Text(func() string { return a.t("正在读取或保存项目", "Reading or saving project") }).Style(muted)
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Spinner().Style(s.Width(16), s.Height(16))
+			ui.Text(func() string { return a.t("正在读取或保存项目", "Reading or saving project") }).Style(muted)
+		})
 	})
 	ui.Show(func() bool {
 		return a.projects.message.Get() == projectSaved || a.projects.message.Get() == projectDeleted || a.projects.message.Get() == projectDeletePending
@@ -534,7 +541,7 @@ func (a *App) projectFeedback() {
 			default:
 				return a.t("项目配置已保存。", "Project configuration saved.")
 			}
-		}).Style(muted)
+		}).Style(muted, toastMotion)
 	})
 	ui.Show(func() bool {
 		message := a.projects.message.Get()

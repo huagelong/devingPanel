@@ -105,7 +105,7 @@ func (a *App) liveReleaseLog(id int64, targets func() []localstate.ReleaseTask, 
 			return a.t("无法读取发布日志，请收起后重试。", "Could not read the release log. Close and reopen it.")
 		}).Style(muted)
 	})
-	ui.Show(func() bool { return feedback.Get() != "" }, func() { ui.Text(feedback).Style(muted) })
+	ui.Show(func() bool { return feedback.Get() != "" }, func() { ui.Text(feedback).Style(muted, toastMotion) })
 	ui.ScrollView().TrackScroll(scroll).Style(panel, s.BorderWidth(0), s.Background(s.Palette.Surface), s.Height(260), s.MinHeight(200)).Children(func() {
 		ui.Text(func() string {
 			if body.Get() != "" || failed.Get() {
