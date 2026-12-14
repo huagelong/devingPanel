@@ -54,6 +54,11 @@ func TestGroupRenameKeepsCreateDraft(t *testing.T) {
 			a.hosts.groups.Set([]string{"staging"})
 			tester := ui.NewTester(a.View, float32(width), 850)
 			defer tester.Close()
+			if width < 1100 {
+				if err := tester.Click("切换侧栏"); err != nil {
+					t.Fatal(err)
+				}
+			}
 			for _, label := range []string{"管理分组", "新分组名称"} {
 				if err := tester.Click(label); err != nil {
 					t.Fatal(err)

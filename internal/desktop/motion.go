@@ -26,7 +26,6 @@ var (
 	sheetMotion   = reveal(220, s.X(32))
 	dockMotion    = reveal(200, s.Y(20))
 	toastMotion   = reveal(150, s.Y(6))
-	sidebarMotion = ui.Animate(&ui.Transition{Animation: easeOut(220), Width: true, Colors: true})
 	rowMotion     = s.Of(ui.Animate(&ui.Transition{Animation: easeOut(150), Opacity: true, Position: true, ExitDuration: 100 * time.Millisecond}),
 		s.Enter(s.Opacity(0)), s.Exit(s.Opacity(0)))
 )

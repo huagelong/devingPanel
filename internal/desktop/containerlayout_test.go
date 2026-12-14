@@ -99,13 +99,18 @@ func TestContainerLogSheetTitleBar(t *testing.T) {
 func TestContainerHostSwitch(t *testing.T) {
 	app := New(context.Background())
 	records := []localstate.Host{{ID: 1, Name: "web-1"}, {ID: 2, Name: "web-2"}}
-	tester := ui.NewTester(func() { app.containerInventoryPanel(records) }, 390, 850)
+	app.page.Set(containers)
+	app.hosts.entries.Set(records)
+	app.dataStatus.Set("ready")
+	app.docker.Set(dockerStatus{version: "test"})
+	tester := ui.NewTester(app.View, 390, 850)
 	defer tester.Close()
-	if err := tester.Click("主机"); err != nil {
+	if err := tester.Click("切换侧栏"); err != nil {
 		t.Fatal(err)
 	}
-	tester.Key(0, ui.KeyDown)
-	tester.Key(0, ui.KeyEnter)
+	if err := tester.Click("web-2"); err != nil {
+		t.Fatal(err)
+	}
 	if app.containerHost.Get() != records[1].ID {
 		t.Fatalf("wrong host after switching: %v", tester.Texts())
 	}

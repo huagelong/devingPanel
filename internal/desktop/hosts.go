@@ -23,19 +23,16 @@ import (
 )
 
 type hostPageState struct {
-	refreshing        *ui.Signal[map[int64]bool]
-	entries           *ui.Signal[[]localstate.Host]
-	detailID          *ui.Signal[int64]
-	terminal          *ui.Signal[*hostTerminal]
-	terminalDock      *ui.Signal[*hostTerminal]
-	terminalCollapsed *ui.Signal[bool]
-	checks            *ui.Signal[map[int64]hostObservation]
-	groups            *ui.Signal[[]string]
-	groupFilter       *ui.Signal[*string]
-	groupDialog       *ui.Signal[*hostGroupDialog]
-	form              *ui.Signal[*hostForm]
-	loadFailed        *ui.Signal[bool]
-	message           *ui.Signal[string]
+	refreshing  *ui.Signal[map[int64]bool]
+	entries     *ui.Signal[[]localstate.Host]
+	detailID    *ui.Signal[int64]
+	terminal    *ui.Signal[*hostTerminal]
+	checks      *ui.Signal[map[int64]hostObservation]
+	groups      *ui.Signal[[]string]
+	groupDialog *ui.Signal[*hostGroupDialog]
+	form        *ui.Signal[*hostForm]
+	loadFailed  *ui.Signal[bool]
+	message     *ui.Signal[string]
 }
 
 type hostForm struct {
@@ -57,19 +54,16 @@ type hostForm struct {
 
 func newHostPageState() hostPageState {
 	return hostPageState{
-		refreshing:        ui.NewSignalFunc(map[int64]bool{}, maps.Equal),
-		entries:           ui.NewSignalFunc([]localstate.Host{}, slices.Equal),
-		detailID:          ui.NewSignal(int64(0)),
-		terminal:          ui.NewSignal[*hostTerminal](nil),
-		terminalDock:      ui.NewSignal[*hostTerminal](nil),
-		terminalCollapsed: ui.NewSignal(false),
-		checks:            ui.NewSignalFunc(map[int64]hostObservation{}, maps.Equal),
-		groups:            ui.NewSignalFunc([]string{}, slices.Equal),
-		groupFilter:       ui.NewSignal[*string](nil),
-		groupDialog:       ui.NewSignal[*hostGroupDialog](nil),
-		form:              ui.NewSignal[*hostForm](nil),
-		loadFailed:        ui.NewSignal(false),
-		message:           ui.NewSignal(""),
+		refreshing:  ui.NewSignalFunc(map[int64]bool{}, maps.Equal),
+		entries:     ui.NewSignalFunc([]localstate.Host{}, slices.Equal),
+		detailID:    ui.NewSignal(int64(0)),
+		terminal:    ui.NewSignal[*hostTerminal](nil),
+		checks:      ui.NewSignalFunc(map[int64]hostObservation{}, maps.Equal),
+		groups:      ui.NewSignalFunc([]string{}, slices.Equal),
+		groupDialog: ui.NewSignal[*hostGroupDialog](nil),
+		form:        ui.NewSignal[*hostForm](nil),
+		loadFailed:  ui.NewSignal(false),
+		message:     ui.NewSignal(""),
 	}
 }
 
@@ -125,27 +119,18 @@ func hostChoiceLabels(hosts []localstate.Host) []string {
 }
 
 func (a *App) hostsPage() {
+	ui.Show(func() bool { return a.hosts.message.Get() != "" }, func() { ui.Text(a.hosts.message).Style(muted) })
 	ui.Dynamic(func() {
-		id := a.hosts.detailID.Get()
-		if id == 0 {
-			ui.Row().Style(s.Align(s.Center)).Children(func() {
-				ui.Text(func() string { return a.t("主机", "Hosts") }).Style(title, s.FontSize(26), s.Grow(1))
-				a.addHostButton()
-			})
-			ui.Text(func() string {
-				return a.t("通过 SSH 管理本机工作区中的主机。", "Manage workspace hosts over SSH.")
-			}).Style(muted, s.FontSize(13), s.MarginTop(-8))
-			a.hostList()
+		if a.hosts.loadFailed.Get() {
+			a.notice("无法读取主机，请重新打开应用。", "Could not load hosts. Reopen the app.")
 			return
 		}
-		entries := a.hosts.entries.Get()
-		index := slices.IndexFunc(entries, func(host localstate.Host) bool { return host.ID == id })
-		if index < 0 {
-			a.hostListBackButton()
-			a.notice("主机不存在", "Host not found")
+		host := selectedHostRecord(a.hosts.entries.Get(), a.hosts.detailID.Get())
+		if host.ID == 0 {
+			a.hostListEmpty(func() string { return a.t("还没有主机", "No hosts yet") }, a.addHostButton)
 			return
 		}
-		a.hostDetail(entries[index])
+		a.hostDetail(host)
 	})
 	a.renderHostGroupDialog()
 	ui.DialogFor(a.hosts.form, func(form *hostForm, dialog ui.Element) {
@@ -161,60 +146,12 @@ func (a *App) hostsPage() {
 	})
 }
 
-func (a *App) hostList() {
-	ui.Show(a.releaseWorkInProgress, func() {
-		a.notice("发布相关操作进行中，配置暂时只读。", "Release work is in progress. Configuration is temporarily read-only.")
-	})
-	ui.Show(func() bool { return a.hosts.message.Get() != "" }, func() {
-		ui.Text(a.hosts.message).Style(muted, toastMotion)
-	})
-	query := ui.NewSignal("")
-	empty := ui.NewMemo(func() bool { return len(a.hosts.entries.Get()) == 0 })
-	filtered := ui.NewMemoFunc(func() []localstate.Host {
-		entries := a.hosts.entries.Get()
-		filter := a.hosts.groupFilter.Get()
-		term := strings.ToLower(strings.TrimSpace(query.Get()))
-		return slices.DeleteFunc(slices.Clone(entries), func(h localstate.Host) bool {
-			return filter != nil && normalizedHostGroup(h.Group) != *filter || !(strings.Contains(strings.ToLower(h.Name), term) || strings.Contains(strings.ToLower(h.NetworkAddress()), term) || strings.Contains(strings.ToLower(a.hostGroupLabel(h.Group)), term))
-		})
-	}, slices.Equal)
-	ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
-		a.hostGroupToolbar()
-		ui.TextInput(query).Placeholder(func() string { return a.t("过滤主机名、IP 或分组…", "Filter by name, IP, or group…") }).Label(func() string { return a.t("过滤主机", "Filter hosts") }).Style(s.Dynamic(func() s.Attr {
-			if a.compact.Get() {
-				return s.Width(s.Fill)
-			}
-			return s.Width(228)
-		}), s.MaxWidth(s.Fill), a.projectFieldStyle())
-		ui.Box().Style(s.Grow(1))
-		ui.Text(func() string { return fmt.Sprintf(a.t("共 %d 台主机", "%d hosts"), len(filtered.Get())) }).Style(muted, s.FontSize(13))
-	})
-	noMatches := ui.NewMemo(func() bool { return len(filtered.Get()) == 0 })
-	ui.Dynamic(func() {
-		a.english.Get()
-		switch {
-		case a.dataStatus.Get() == "loading":
-			a.notice("正在读取主机", "Loading hosts")
-		case a.dataStatus.Get() == "error" || a.hosts.loadFailed.Get():
-			a.notice("无法读取主机列表，请重新打开应用。", "Could not load hosts. Reopen the app to try again.")
-		case empty.Get():
-			a.hostListEmpty(func() string { return a.t("还没有主机", "No hosts yet") }, a.addHostButton)
-		default:
-			if noMatches.Get() {
-				a.hostListEmpty(func() string { return a.t("没有匹配的主机", "No matching hosts") }, func() {
-					ghost(func() string { return a.t("清除筛选", "Clear filters") }).OnClick(func() { query.Set(""); a.hosts.groupFilter.Set(nil) })
-				})
-				return
-			}
-			a.hostRows(filtered.Get, a.wide.Get())
-		}
-	})
+func (a *App) hostChangesBlocked() bool {
+	return a.releaseWorkInProgress() || a.dataStatus.Get() == "loading" || a.dataStatus.Get() == "error" || a.hosts.loadFailed.Get()
 }
 func (a *App) addHostButton() {
 	ui.PrimaryButton(func() string { return a.t("添加主机", "Add host") }).
-		Disabled(func() bool {
-			return a.releaseWorkInProgress() || a.dataStatus.Get() == "loading" || a.dataStatus.Get() == "error" || a.hosts.loadFailed.Get()
-		}).
+		Disabled(a.hostChangesBlocked).
 		Style(a.actionButtonStyle()).
 		OnClick(func() { a.hosts.form.Set(newHostForm(localstate.Host{})) })
 }
@@ -226,91 +163,6 @@ func (a *App) hostListEmpty(label func() string, action func()) {
 	})
 }
 
-var hostColumns = [][2]string{{"状态", "Status"}, {"别名", "Name"}, {"地址", "Address"}, {"用户", "User"}, {"分组", "Group"}, {"容器数", "Containers"}, {"CPU", "CPU"}, {"内存", "Memory"}, {"磁盘", "Disk"}, {"最近连接", "Last connection"}, {"操作", "Actions"}}
-
-func hostCell(i int) s.Attr {
-	weights := [...]float32{1, 1.2, 1.65, .8, 1, .65, .65, .65, .65, 1.15}
-	if i == len(weights) {
-		return s.Width(76)
-	}
-	return s.Of(s.Basis(0), s.Grow(weights[i]), s.MinWidth(0))
-}
-func (a *App) hostRows(records func() []localstate.Host, wide bool) {
-	ui.Column().Style(panel, s.Padding(0), s.Gap(0), s.MarginTop(-8)).Children(func() {
-		if wide {
-			ui.Row().Style(s.Padding(10, 12), s.Gap(6), s.Background(a.shellSurface)).Children(func() {
-				for i, n := range hostColumns {
-					ui.Text(a.t(n[0], n[1])).Style(hostCell(i), muted, s.FontSize(12))
-				}
-			})
-		}
-		ui.For(records, func(host localstate.Host) int64 { return host.ID }, func(h localstate.Host) {
-			snapshot := func() localstate.HostSnapshot { return (*a.hostSnapshots.Get())[h.ID] }
-			fields := ui.NewMemo(func() [10]string {
-				sample := snapshot()
-				values := [10]string{"", h.Name, h.NetworkAddress(), h.User, a.hostGroupLabel(h.Group), "—", "—", "—", "—", "—"}
-				values[9] = a.t("尚无成功连接", "Never connected")
-				if !sample.ConnectedAt.IsZero() {
-					values[9] = sample.ConnectedAt.Local().Format("01-02 15:04")
-				}
-				if !sample.CollectedAt.IsZero() {
-					if sample.RunningContainers != nil {
-						values[5] = fmt.Sprint(*sample.RunningContainers)
-					}
-					values[6] = fmt.Sprintf("%.0f%%", sample.CPUPercent)
-					values[7] = fmt.Sprintf("%.0f%%", sample.MemoryPercent)
-					values[8] = fmt.Sprintf("%.0f%%", sample.RootDiskPercent)
-				}
-				return values
-			})
-			badge := func() {
-				ui.DynamicOn(func() string { return snapshot().Status }, func(status string) {
-					a.snapshotBadge(localstate.HostSnapshot{Status: status})
-				})
-			}
-			menu := func(m *ui.Menu) { a.hostListMenu(m, h) }
-			name := func() {
-				ghost(func() string { return h.Name }).Style(s.AlignSelf(s.Start), s.Padding(0), s.MaxWidth(s.Fill), s.FontWeight(s.Semibold)).OnClick(func() { a.hosts.detailID.Set(h.ID) })
-			}
-			actions := func() {
-				refreshControl(func() string { return a.t("刷新主机数据", "Refresh host data") }, func() { a.refreshHostRow(h) }, func() bool { return a.hosts.refreshing.Get()[h.ID] })
-				ui.ButtonBase().Style(ghostStyle, s.Width(32)).Label(func() string { return a.t("更多操作", "More actions") }).Disabled(a.releaseWorkInProgress).PopoverMenuButton(menu).Children(func() { ui.Icon(shellIcons["more"]) })
-			}
-			rowStyle := s.Of(rowMotion, s.Padding(10, 12), s.Gap(6), s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border))
-			if wide {
-				ui.Row().Style(rowStyle, s.Align(s.Center)).ContextMenu(menu).Children(func() {
-					for i := range 10 {
-						switch i {
-						case 0:
-							ui.Column().Style(hostCell(i)).Children(badge)
-						case 1:
-							ui.Column().Style(hostCell(i)).Children(name)
-						default:
-							ui.Text(func() string { return fields.Get()[i] }).Style(hostCell(i), s.FontSize(13))
-						}
-					}
-					ui.Row().Style(hostCell(10), s.Gap(4)).Children(actions)
-				})
-			} else {
-				ui.Column().Style(rowStyle).ContextMenu(menu).Children(func() {
-					ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() { ui.Column().Style(s.Grow(1)).Children(name); badge() })
-					ui.Text(h.NetworkAddress()).Style(muted)
-					more := ui.NewSignal(false)
-					ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-						actions()
-						ui.Box().Style(s.Grow(1))
-						ghost(func() string { return a.t("更多主机信息", "More host information") }).OnClick(func() { more.Set(!more.Get()) })
-					})
-					ui.Show(more, func() {
-						for i := 3; i < 10; i++ {
-							ui.Text(func() string { return a.t(hostColumns[i][0], hostColumns[i][1]) + " · " + fields.Get()[i] }).Style(muted, toastMotion)
-						}
-					})
-				})
-			}
-		})
-	})
-}
 func (a *App) hostListMenu(menu *ui.Menu, record localstate.Host) {
 	if a.releaseWorkInProgress() {
 		menu.Item(a.t("详情", "Details")).OnClick(func() { a.hosts.detailID.Set(record.ID) })
@@ -840,6 +692,7 @@ func (a *App) updateHostEntry(host localstate.Host) {
 	index := slices.IndexFunc(entries, func(existing localstate.Host) bool { return existing.ID == host.ID })
 	if index < 0 {
 		entries = append(entries, host)
+		a.hosts.detailID.Set(host.ID)
 	} else {
 		entries[index] = host
 	}

@@ -18,7 +18,6 @@ func TestProjectEditorLayout(t *testing.T) {
 			a := New(context.Background())
 			a.page.Set(projects)
 			a.compact.Set(width < 768)
-			a.projectSummaryVisible.Set(width >= 1280)
 			a.docker.Set(dockerStatus{version: "test"})
 			a.dataStatus.Set("ready")
 			e := makeProjectEditor(localstate.Project{Directory: `D:\code\devinggo`}, projectconfig.Manifest{Name: "devinggo", Tag: "{timestamp}", Builds: []projectconfig.Build{{Service: "web", Dockerfile: "Dockerfile", Image: "devinggo", Platform: "auto"}}, Deploy: projectconfig.Deploy{Compose: projectconfig.Compose{Files: []string{"compose.yaml"}}}}, nil, nil)
@@ -26,8 +25,11 @@ func TestProjectEditorLayout(t *testing.T) {
 			a.projects.editor.Set(e)
 			tt := ui.NewTester(a.View, float32(width), 850)
 			defer tt.Close()
-			if _, visible := tt.Find("配置摘要"); visible != (width >= 1280) {
-				t.Fatal("incorrect summary visibility")
+			if err := tt.Click("配置摘要"); err != nil || !tt.HasText("项目文件") {
+				t.Fatalf("could not expand project summary: %v", err)
+			}
+			if err := tt.Click("配置摘要"); err != nil || tt.HasText("项目文件") {
+				t.Fatalf("could not collapse project summary: %v", err)
 			}
 			for _, label := range []string{"选择目录", "全部保存", "Compose"} {
 				r, ok := tt.Find(label)

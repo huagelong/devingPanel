@@ -81,16 +81,19 @@ func (a *App) confirmationDialog() {
 			})
 			ui.Row().Style(s.Gap(8), s.Wrap(true), s.Justify(s.End)).Children(func() {
 				ui.Button(opts.Buttons[0]).OnClick(closeDialog)
-				action := ui.PrimaryButton(opts.Buttons[1])
-				if slices.Contains(opts.DestructiveButtons, 1) {
-					action.Style(destructiveAction)
-				}
-				action.OnClick(func() {
-					if pending.Peek() == item {
-						item.choice = 1
-						closeDialog()
+				for index := 1; index < len(opts.Buttons); index++ {
+					choice := index
+					action := ui.PrimaryButton(opts.Buttons[choice])
+					if slices.Contains(opts.DestructiveButtons, choice) {
+						action.Style(destructiveAction)
 					}
-				})
+					action.OnClick(func() {
+						if pending.Peek() == item {
+							item.choice = choice
+							closeDialog()
+						}
+					})
+				}
 			})
 		})
 	})

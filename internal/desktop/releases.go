@@ -3,7 +3,6 @@ package desktop
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"time"
@@ -34,6 +33,7 @@ type releasePageState struct {
 	message          *ui.Signal[string]
 	busy             *ui.Signal[bool]
 	history          *ui.Signal[bool]
+	historyProject   *ui.Signal[int64]
 	historyDetails   *ui.Signal[int64]
 	openReleaseLog   *ui.Signal[int64]
 	uploadProgress   *ui.Signal[map[int64]int]
@@ -79,6 +79,7 @@ func newReleasePageState() releasePageState {
 		message:          ui.NewSignal(""),
 		busy:             ui.NewSignal(false),
 		history:          ui.NewSignal(false),
+		historyProject:   ui.NewSignal(int64(0)),
 		historyDetails:   ui.NewSignal(int64(0)),
 		openReleaseLog:   ui.NewSignal(int64(0)),
 		uploadProgress:   ui.NewSignalFunc(map[int64]int{}, nil),
@@ -97,6 +98,38 @@ func newReleasePageState() releasePageState {
 	}
 }
 
+func (a *App) releaseSelection(entries []projectSummary) projectSummary {
+	selected := a.release.project.Get()
+	for _, entry := range entries {
+		if entry.ID == selected.ID {
+			return entry
+		}
+	}
+	if len(entries) > 0 {
+		return entries[0]
+	}
+	return projectSummary{}
+}
+
+func (a *App) releaseSelectionLocked() bool {
+	return a.releaseWorkInProgress() || a.releaseRunning() || a.release.batchWaiting.Get() != "" || a.release.batchVerifying.Get() != ""
+}
+
+func (a *App) chooseRelease(entry projectSummary) {
+	if a.releaseSelectionLocked() {
+		return
+	}
+	if a.release.project.Get().ID != entry.ID {
+		a.release.review.Set(nil)
+		a.release.targets.Set(nil)
+		a.release.message.Set("")
+		a.release.step.Set(releaseProjectStep)
+		a.release.project.Set(entry)
+	}
+	a.release.history.Set(false)
+	a.menuOpen.Set(false)
+}
+
 func (a *App) releasePage() {
 	ui.Row().Style(s.Gap(16), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border)).Children(func() {
 		for i, label := range [][2]string{{"执行", "Execution"}, {"历史", "History"}} {
@@ -105,12 +138,21 @@ func (a *App) releasePage() {
 			underlineTab(text, func() bool { return a.release.history.Get() == history }, func() {
 				if history {
 					a.release.historyDetails.Set(0)
+					a.release.historyProject.Set(a.releaseSelection(a.projects.entries.Get()).ID)
 				}
 				a.release.history.Set(history)
 			})
 		}
 	})
-	ui.Show(a.release.history, a.releaseHistory, a.releaseExecution)
+	ui.Show(a.release.history, func() {
+		ui.DynamicOn(a.release.historyProject.Get, func(id int64) {
+			if id == 0 {
+				a.releaseHistory()
+			} else {
+				a.projectReleaseHistory(id)
+			}
+		})
+	}, a.releaseExecution)
 }
 
 func (a *App) releaseExecution() {
@@ -201,27 +243,7 @@ func (a *App) releaseProjects() {
 			})
 			return
 		}
-		options := make([]string, len(entries))
-		names := make(map[string]int, len(entries))
-		initial := 0
-		for index, entry := range entries {
-			name := entry.name
-			if name == "" {
-				name = filepath.Base(entry.Directory)
-			}
-			options[index] = name
-			names[name]++
-			if entry.ID == a.release.project.Peek().ID {
-				initial = index
-			}
-		}
-		for index, entry := range entries {
-			if names[options[index]] > 1 {
-				options[index] += " · " + entry.Directory
-			}
-		}
-		selected := ui.NewSignal(options[initial])
-		project := func() projectSummary { return entries[max(0, slices.Index(options, selected.Get()))] }
+		project := func() projectSummary { return a.releaseSelection(entries) }
 		a.releaseWorkspace("项目与版本", "Project and version", func() {
 			columnWidth := s.Dynamic(func() s.Attr {
 				if a.compact.Get() {
@@ -239,7 +261,7 @@ func (a *App) releaseProjects() {
 				ui.Column().Style(columnWidth, s.MinWidth(0), s.Gap(8)).Children(func() {
 					label := func() string { return a.t("项目", "Project") }
 					ui.Text(label)
-					ui.Select(selected, options).Label(label).Disabled(a.release.busy).Style(a.projectFieldStyle())
+					ghost(func() string { return projectName(project()) }).Style(s.AlignSelf(s.Start), s.MaxWidth(s.Fill)).OnClick(a.showResources)
 				})
 				ui.Column().Style(columnWidth, s.MinWidth(0)).Children(func() {
 					ui.Column().Style(s.Gap(4), s.Padding(8, 12), s.Radius(6), s.Background(s.Palette.Surface)).Children(func() {

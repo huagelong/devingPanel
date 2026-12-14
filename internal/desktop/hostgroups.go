@@ -35,48 +35,6 @@ func distinctGroupOption(label string, groups []string) string {
 	return label
 }
 
-func (a *App) hostGroupToolbar() {
-	ui.Show(func() bool { return a.dataStatus.Get() == "ready" && !a.hosts.loadFailed.Get() }, func() {
-		ui.Row().Style(s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
-			ui.Dynamic(func() {
-				groups := a.hosts.groups.Get()
-				all := distinctGroupOption(a.t("全部分组", "All groups"), groups)
-				ungrouped := distinctGroupOption(a.hostGroupLabel(""), groups)
-				options := append([]string{all}, groups...)
-				if slices.ContainsFunc(a.hosts.entries.Get(), func(host localstate.Host) bool { return normalizedHostGroup(host.Group) == "" }) {
-					options = append(options, ungrouped)
-				}
-				current := all
-				if group := a.hosts.groupFilter.Get(); group != nil {
-					current = *group
-					if current == "" {
-						current = ungrouped
-					}
-				}
-				selected := ui.NewSignal(current)
-				ui.Select(selected, options).Label(a.t("主机分组", "Host group")).Style(s.MaxWidth(160), a.projectFieldStyle()).OnChange(func() {
-					value := selected.Get()
-					if value == all {
-						a.hosts.groupFilter.Set(nil)
-						return
-					}
-					if value == ungrouped {
-						value = ""
-					}
-					a.hosts.groupFilter.Set(&value)
-				})
-			})
-			ui.Button(func() string { return a.t("管理分组", "Manage groups") }).Style(a.actionButtonStyle()).
-				Disabled(a.releaseWorkInProgress).OnClick(func() {
-				a.hosts.groupDialog.Set(&hostGroupDialog{
-					name: ui.NewSignal(""), editing: ui.NewSignal(""), rename: ui.NewSignal(""),
-					issue: ui.NewSignal(""), busy: ui.NewSignal(false),
-				})
-			})
-		})
-	})
-}
-
 func (a *App) hostGroupLabel(group string) string {
 	if normalizedHostGroup(group) == "" {
 		return a.t("未分组", "Ungrouped")
@@ -241,13 +199,6 @@ func (a *App) updateHostGroup(previous, name string) {
 	a.hosts.groups.Set(groups)
 	if previous == "" {
 		return
-	}
-	if filter := a.hosts.groupFilter.Get(); filter != nil && *filter == previous {
-		if name == "" {
-			a.hosts.groupFilter.Set(nil)
-		} else {
-			a.hosts.groupFilter.Set(&name)
-		}
 	}
 	hosts := slices.Clone(a.hosts.entries.Get())
 	for i := range hosts {

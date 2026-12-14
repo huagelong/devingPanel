@@ -14,7 +14,11 @@ func dashboardMetric(label, value, suffix, note string) {
 	ui.Column().Style(s.Basis(0), s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
 		ui.Text(label).Style(s.FontSize(12))
 		ui.Row().Style(s.Align(s.Baseline), s.Gap(4)).Children(func() {
-			ui.Text(value).Style(s.FontWeight(s.Semibold), s.FontSize(29))
+			fontSize := float32(29)
+			if note == "" {
+				fontSize = 18
+			}
+			ui.Text(value).Style(s.FontWeight(s.Semibold), s.FontSize(fontSize))
 			if suffix != "" {
 				ui.Text(suffix).Style(muted, s.FontSize(15), s.FontWeight(s.Semibold))
 			}

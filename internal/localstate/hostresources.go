@@ -39,13 +39,19 @@ type HostResourceSample struct {
 	CPUPercent, MemoryPercent, RootDiskPercent    float64
 	MemoryUsedKiB, MemoryTotalKiB                 float64
 	ReceiveBytesPerSecond, TransmitBytesPerSecond float64
+	Disk                                          *DiskRates `json:",omitempty"`
 }
 
-type HostCPUPoint struct {
+type DiskRates struct {
+	Read, Write float64
+}
+
+type HostResourcePoint struct {
 	CollectedAt time.Time
 	Run         string
 	Sequence    int64
 	Percent     float64
+	Sample      *HostResourceSample
 }
 
 func (s *Store) SaveHostResourceSample(ctx context.Context, hostID int64, source, run string, sequence int64, sample HostResourceSample) error {
@@ -59,27 +65,33 @@ func (s *Store) SaveHostResourceSample(ctx context.Context, hostID int64, source
 			ON CONFLICT(host_id) DO UPDATE SET source=excluded.source,sample=CASE WHEN source=excluded.source AND json_extract(excluded.sample,'$.RunningContainers') IS NULL
             AND json_extract(sample,'$.RunningContainers') IS NOT NULL THEN json_set(excluded.sample,'$.RunningContainers',json_extract(sample,'$.RunningContainers'))
             ELSE excluded.sample END`, Args: []any{source, string(data), hostID}},
-		{SQL: `INSERT OR REPLACE INTO host_resource_history(host_id,source,collected_ms,run,sequence,cpu)
-			SELECT id,?,?,?,?,? FROM hosts WHERE id=?`, Args: []any{source, sample.CollectedAt.UnixMilli(), run, sequence, sample.CPUPercent, hostID}},
+		{SQL: `INSERT OR REPLACE INTO host_resource_history(host_id,source,collected_ms,run,sequence,cpu,sample)
+			SELECT id,?,?,?,?,?,? FROM hosts WHERE id=?`, Args: []any{source, sample.CollectedAt.UnixMilli(), run, sequence, sample.CPUPercent, string(data), hostID}},
 		{SQL: "DELETE FROM host_resource_history WHERE host_id=? AND collected_ms<?",
 			Args: []any{hostID, sample.CollectedAt.Add(-24 * time.Hour).UnixMilli()}},
 	})
 	return err
 }
 
-func (s *Store) HostCPUHistory(ctx context.Context, hostID int64, source string, from, until time.Time) ([]HostCPUPoint, error) {
-	rows, err := s.db.Query(ctx, `SELECT collected_ms,run,sequence,CAST(cpu AS REAL) FROM host_resource_history
+func (s *Store) HostResourceHistory(ctx context.Context, hostID int64, source string, from, until time.Time) ([]HostResourcePoint, error) {
+	rows, err := s.db.Query(ctx, `SELECT collected_ms,run,sequence,CAST(cpu AS REAL),sample FROM host_resource_history
 		WHERE host_id=? AND source=? AND collected_ms BETWEEN ? AND ? ORDER BY collected_ms`,
 		hostID, source, from.UnixMilli(), until.UnixMilli())
 	if err != nil {
 		return nil, err
 	}
-	points := make([]HostCPUPoint, 0, len(rows.Values))
+	points := make([]HostResourcePoint, 0, len(rows.Values))
 	for _, row := range rows.Values {
-		points = append(points, HostCPUPoint{
+		point := HostResourcePoint{
 			CollectedAt: time.UnixMilli(row[0].(int64)), Run: row[1].(string),
 			Sequence: row[2].(int64), Percent: row[3].(float64),
-		})
+		}
+		if data, ok := row[4].(string); ok {
+			if err := json.Unmarshal([]byte(data), &point.Sample); err != nil {
+				return nil, err
+			}
+		}
+		points = append(points, point)
 	}
 	return points, nil
 }

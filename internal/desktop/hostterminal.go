@@ -72,14 +72,6 @@ func (a *App) openHostTerminal(host localstate.Host) {
 	if a.store == nil || a.hosts.terminal.Get() != nil {
 		return
 	}
-	if docked := a.hosts.terminalDock.Get(); docked != nil {
-		if docked.host.ID == host.ID {
-			a.popOutTerminal(docked)
-			return
-		}
-		a.hosts.message.Set(a.t("请先关闭底部的 SSH 会话。", "Close the docked SSH session first."))
-		return
-	}
 	ctx, cancel := context.WithCancel(a.ctx)
 	dialog := &hostTerminal{host: host, cancel: cancel, view: ui.NewSignal[*terminal.Terminal](nil), status: ui.NewSignal("connecting")}
 	a.hosts.terminal.Set(dialog)
@@ -89,7 +81,7 @@ func (a *App) openHostTerminal(host localstate.Host) {
 		defer timer.Stop()
 		report := func(status string) {
 			mygo.RunOnMain(func() {
-				if a.hosts.terminal.Get() == dialog || a.hosts.terminalDock.Get() == dialog {
+				if a.hosts.terminal.Get() == dialog {
 					dialog.status.Set(status)
 				}
 			})
@@ -123,7 +115,7 @@ func (a *App) openHostTerminal(host localstate.Host) {
 		}
 		timer.Stop()
 		mygo.RunOnMain(func() {
-			if a.hosts.terminal.Get() != dialog && a.hosts.terminalDock.Get() != dialog {
+			if a.hosts.terminal.Get() != dialog {
 				_ = conn.Close()
 				return
 			}
@@ -153,23 +145,14 @@ func statusOrSSHFailure(status hostcheck.Status) hostcheck.Status {
 
 func (a *App) renderHostTerminal() {
 	ui.DialogFor(a.hosts.terminal, func(dialog *hostTerminal, element ui.Element) {
-		ui.OnCleanup(func() {
-			if a.hosts.terminalDock.Peek() != dialog {
-				dialog.close()
-			}
-		})
+		ui.OnCleanup(dialog.close)
 		element.Style(dialogMotion, s.Width(s.Fill), s.MaxWidth(960), s.Height(s.Percent(86)), s.Padding(16), s.Gap(12)).
 			Children(func() {
 				ui.Text(func() string { return a.t("连接", "Connect") }).Style(section)
 				ui.Text(dialog.host.Name + " · " + dialog.host.User + "@" + dialog.host.NetworkAddress()).Style(muted)
 				renderTerminalView(dialog)
 				ui.Text(func() string { return a.terminalStatusLabel(dialog.status.Get()) }).Style(muted)
-				ui.Row().Style(s.Gap(8), s.Wrap(true), s.Justify(s.End)).Children(func() {
-					ui.Button(func() string { return a.t("停靠到底部", "Dock at bottom") }).OnClick(func() {
-						a.hosts.terminalCollapsed.Set(false)
-						a.hosts.terminalDock.Set(dialog)
-						a.hosts.terminal.Set(nil)
-					})
+				ui.Row().Style(s.Justify(s.End)).Children(func() {
 					ui.Button(func() string { return a.t("关闭", "Close") }).OnClick(func() { a.hosts.terminal.Set(nil) })
 				})
 			})
@@ -188,45 +171,6 @@ func renderTerminalView(dialog *hostTerminal) {
 		if view != nil {
 			terminal.View(view).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Focus()
 		}
-	})
-}
-
-func (a *App) popOutTerminal(dialog *hostTerminal) {
-	a.hosts.terminalDock.Set(nil)
-	a.hosts.terminal.Set(dialog)
-}
-
-func (a *App) renderDockedTerminal() {
-	ui.DynamicOn(a.hosts.terminalDock.Get, func(dialog *hostTerminal) {
-		if dialog == nil {
-			return
-		}
-		ui.Column().Style(dockMotion, s.Width(s.Fill), s.Height(func() s.Length {
-			if a.hosts.terminalCollapsed.Get() {
-				return s.Auto
-			}
-			return s.Percent(42)
-		}), s.Padding(10, 16), s.Gap(8), s.MinHeight(0),
-			s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border)).Children(func() {
-			ui.Row().Style(s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
-				ui.Text(dialog.host.Name).Style(s.Grow(1), s.MinWidth(0))
-				ui.Button(func() string {
-					if a.hosts.terminalCollapsed.Get() {
-						return a.t("展开", "Expand")
-					}
-					return a.t("收起", "Collapse")
-				}).OnClick(func() { a.hosts.terminalCollapsed.Set(!a.hosts.terminalCollapsed.Get()) })
-				ui.Button(func() string { return a.t("弹出窗口", "Pop out") }).OnClick(func() { a.popOutTerminal(dialog) })
-				ui.Button(func() string { return a.t("关闭", "Close") }).OnClick(func() {
-					a.hosts.terminalDock.Set(nil)
-					dialog.close()
-				})
-			})
-			ui.Show(func() bool { return !a.hosts.terminalCollapsed.Get() }, func() {
-				renderTerminalView(dialog)
-				ui.Text(func() string { return a.terminalStatusLabel(dialog.status.Get()) }).Style(muted)
-			})
-		})
 	})
 }
 

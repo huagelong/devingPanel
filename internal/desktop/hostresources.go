@@ -38,6 +38,14 @@ snapshot() {
       split(fields, n, /[[:space:]]+/); rx+=n[1]; tx+=n[9]
     }
   } END { printf "%.0f %.0f\n", rx, tx }' /proc/net/dev
+  if [ -r /proc/diskstats ] && [ -d /sys/block ]; then
+    awk -v disks="$(ls /sys/block)" 'BEGIN { split(disks,list); for (i in list) whole[list[i]]=1 }
+    NF >= 14 && ($3 in whole) && $3 !~ /^(loop|ram|zram|dm-|md[0-9]|sr[0-9])/ {
+      devices++; reads+=$6; writes+=$10
+    } END { if (devices) printf "%.0f %.0f\n", reads, writes; else print "- -" }' /proc/diskstats
+  else
+    echo '- -'
+  fi
 }
 snapshot
 sleep 1
@@ -145,9 +153,11 @@ func runningContainerCount(output []byte, err error) *int {
 
 func parseHostResources(output string) (localstate.HostResourceSample, error) {
 	fields := strings.Fields(output)
-	if len(fields) != 13 {
+	if len(fields) != 17 {
 		return localstate.HostResourceSample{}, errors.New("invalid host resource output")
 	}
+	sectors := []string{fields[5], fields[6], fields[12], fields[13]}
+	fields = append(append(fields[:5], fields[7:12]...), fields[14:]...)
 	var values [13]float64
 	for i, field := range fields {
 		number, err := strconv.ParseFloat(field, 64)
@@ -163,12 +173,24 @@ func parseHostResources(output string) (localstate.HostResourceSample, error) {
 		values[10] == 0 || values[11] > values[10] {
 		return localstate.HostResourceSample{}, errors.New("inconsistent host resource counters")
 	}
-	return localstate.HostResourceSample{
+	sample := localstate.HostResourceSample{
 		CollectedAt: time.Now(), CPUPercent: 100 * (1 - idleCPU/totalCPU),
 		MemoryPercent: 100 * (1 - values[11]/values[10]), RootDiskPercent: values[12],
 		MemoryUsedKiB: values[10] - values[11], MemoryTotalKiB: values[10],
 		ReceiveBytesPerSecond: rx / elapsed, TransmitBytesPerSecond: tx / elapsed,
-	}, nil
+	}
+	var counts [4]uint64
+	for index, field := range sectors {
+		count, err := strconv.ParseUint(field, 10, 64)
+		if err != nil {
+			return sample, nil
+		}
+		counts[index] = count
+	}
+	if counts[2] >= counts[0] && counts[3] >= counts[1] {
+		sample.Disk = &localstate.DiskRates{Read: float64(counts[2]-counts[0]) * 512 / elapsed, Write: float64(counts[3]-counts[1]) * 512 / elapsed}
+	}
+	return sample, nil
 }
 
 // 列表刷新复用同一条已验证的 SSH 连接，完成后只更新对应主机。

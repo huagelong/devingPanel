@@ -117,7 +117,7 @@ func (a *App) shellToolbar() func() {
 			}
 			return shellIcons["panelLeft"]
 		}, func() string { return a.t("切换侧栏", "Toggle sidebar") }, func() {
-			if a.compact.Get() {
+			if a.resources.temporary.Get() {
 				a.menuOpen.Set(!a.menuOpen.Get())
 			} else {
 				a.collapsed.Set(!a.collapsed.Get())
@@ -187,8 +187,7 @@ func (a *App) shellToolbar() func() {
 				if name == "" {
 					name = filepath.Base(project.Directory)
 				}
-				editor := a.projects.editor.Get()
-				items = append(items, command.Item{ID: "project/" + strconv.FormatInt(project.ID, 10), Title: name, Detail: project.Directory, Disabled: a.projects.busy.Get() || editor != nil && editor.record.ID != project.ID && editor.dirty()})
+				items = append(items, command.Item{ID: "project/" + strconv.FormatInt(project.ID, 10), Title: name, Detail: project.Directory, Disabled: a.projects.busy.Get()})
 			}
 
 			return items
@@ -201,10 +200,7 @@ func (a *App) shellToolbar() func() {
 			}
 			for _, p := range a.projects.entries.Get() {
 				if id == "project/"+strconv.FormatInt(p.ID, 10) {
-					a.navigate(projects)
-					if editor := a.projects.editor.Get(); editor == nil || editor.record.ID != p.ID {
-						a.openProject(p.Project)
-					}
+					a.chooseProject(p.Project)
 					return
 				}
 			}
@@ -217,44 +213,6 @@ func (a *App) shellToolbar() func() {
 		})
 	})
 	return open
-}
-func (a *App) navigation(compact bool, openQuickJump func()) {
-	narrow := func() bool { return !compact && a.collapsed.Get() }
-	width := s.Width(func() float32 {
-		if narrow() {
-			return 60
-		}
-		return 224
-	})
-	if compact {
-		width = s.Of(s.Width(s.Fill), s.Height(s.Fill))
-	}
-	ui.Column().Style(width, sidebarMotion, s.Overflow(s.Clip), s.Background(a.shellSurface), s.BorderWidth(0, 1, 0, 0), s.BorderColor(s.Palette.Border), s.Padding(20, 12), s.Gap(4)).Children(func() {
-		for i, n := range pageNames {
-			dest := page(i)
-			label := func() string { return a.t(n[0], n[1]) }
-			if dest == settings {
-				if compact {
-					label := func() string { return a.t("快速跳转", "Quick jump") }
-					ui.ButtonBase().Label(label).Style(ghostStyle, s.Justify(s.Start), s.Padding(0, 9), s.Height(44)).
-						Disabled(a.dockerNavigationDisabled).OnClick(openQuickJump).Children(func() {
-						ui.Icon(shellIcons["search"]).Style(s.Width(16), s.Height(16))
-						ui.Text(label)
-					})
-				}
-				ui.Box().Style(s.Grow(1))
-			}
-			ui.ButtonBase().Label(label).Disabled(a.dockerNavigationDisabled).Style(ghostStyle, s.Height(36), s.Justify(s.Start), s.Padding(0, 9), s.Overflow(s.Clip), s.Background(func() s.Color {
-				if a.page.Get() == dest {
-					return s.Palette.SurfaceHover
-				}
-				return s.Color{}
-			})).OnClick(func() { a.navigate(dest) }).Children(func() {
-				ui.Icon(shellIcons[pageIcons[i]]).Style(s.Width(16), s.Height(16), s.NoShrink(true))
-				ui.Show(func() bool { return !narrow() }, func() { ui.Text(label).Style(s.SingleLine(true), reveal(150, s.X(-4))) })
-			})
-		}
-	})
 }
 func (a *App) onlineHosts() int {
 	online := 0

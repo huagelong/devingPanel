@@ -132,15 +132,9 @@ func (a *App) containerHeading(cleanup func()) {
 }
 
 func (a *App) containerInventoryPanel(hosts []localstate.Host) {
-	labels := hostChoiceLabels(hosts)
-	selectedIndex := max(0, slices.IndexFunc(hosts, func(host localstate.Host) bool { return host.ID == a.containerHost.Peek() }))
-	selected := ui.NewSignal(labels[selectedIndex])
 	refresh := ui.NewSignal(0)
 	selectedHost := func() localstate.Host {
-		if index := slices.Index(labels, selected.Get()); index >= 0 {
-			return hosts[index]
-		}
-		return localstate.Host{}
+		return selectedHostRecord(hosts, a.containerHost.Get())
 	}
 	result := a.watchContainerInventory(func() localstate.Host {
 		refresh.Get()
@@ -152,14 +146,7 @@ func (a *App) containerInventoryPanel(hosts []localstate.Host) {
 	a.diskCleanupDialog(review, a.executeDiskCleanup)
 	a.containerHeading(func() { a.requestDiskCleanup(page, selectedHost(), review) })
 	a.containerInventoryView(selectedHost, result, func() { refresh.Set(refresh.Get() + 1) }, func() {
-		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			label := func() string { return a.t("主机", "Host") }
-			ui.Text(label)
-			ui.Select(selected, labels).Label(label).Style(a.projectFieldStyle(), s.MinWidth(92), s.MaxWidth(156)).OnChange(func() {
-				a.containerFeedback.Set("")
-				a.containerHost.Set(selectedHost().ID)
-			})
-		})
+		ghost(func() string { return selectedHost().Name }).Style(s.MaxWidth(180)).OnClick(a.showResources)
 	})
 }
 
@@ -350,7 +337,7 @@ func (a *App) containerInventoryRows(inventory *containerInventory, images bool,
 		}
 		return
 	}
-	wide := a.wide.Get() && (!summary || !a.monitorWide.Get())
+	wide := a.wide.Get()
 	nameLink := func(name string, click func()) {
 		if summary {
 			click = func() { a.openHostContainers(host, false) }

@@ -140,15 +140,7 @@ func (a *App) dashboardProjectRow(row dashboardProject, wide bool) {
 	}
 	contents := func() {
 		ui.Column().Style(projectCell(0, wide)).Children(func() {
-			ghost(func() string { return name }).Style(s.AlignSelf(s.Start)).Disabled(func() bool {
-				editor := a.projects.editor.Get()
-				return a.projects.busy.Get() || editor != nil && editor.record.ID != entry.ID && editor.dirty()
-			}).OnClick(func() {
-				a.navigate(projects)
-				if editor := a.projects.editor.Get(); editor == nil || editor.record.ID != entry.ID {
-					a.openProject(entry.Project)
-				}
-			})
+			ghost(func() string { return name }).Style(s.AlignSelf(s.Start)).Disabled(a.projects.busy).OnClick(func() { a.chooseProject(entry.Project) })
 		})
 		ui.Text(entry.Directory).Style(muted, projectCell(1, wide))
 		ui.Text(func() string { return fmt.Sprintf(a.t("%d 台", "%d hosts"), row.targets) }).Style(projectCell(2, wide))

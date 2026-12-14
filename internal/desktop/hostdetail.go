@@ -20,16 +20,6 @@ type hostObservation struct {
 	fingerprint bool
 }
 
-func (a *App) hostListBackButton() {
-	ui.Button(func() string { return a.t("返回主机列表", "Back to hosts") }).
-		Style(s.AlignSelf(s.Start)).
-		OnClick(func() { a.hosts.detailID.Set(0) })
-}
-
-func (a *App) hostTestButton(host localstate.Host) {
-	ui.Button(func() string { return a.t("测试连接", "Test connection") }).OnClick(func() { a.openHostTest(host) })
-}
-
 func (a *App) openHostTest(host localstate.Host) {
 	form := newHostForm(host)
 	form.testOnly = true
@@ -45,11 +35,6 @@ func (a *App) openHostContainers(host localstate.Host, images bool) {
 
 func (a *App) hostDetail(host localstate.Host) {
 	tab := ui.NewSignal(0)
-	ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-		ghost(func() string { return a.t("主机", "Hosts") }).
-			OnClick(func() { a.hosts.detailID.Set(0) })
-		ui.Text("› " + host.Name).Style(muted)
-	})
 	heading := func() {
 		ui.Text(host.Name).Style(title, s.FontSize(26))
 		ui.Row().Style(s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
@@ -62,9 +47,13 @@ func (a *App) hostDetail(host localstate.Host) {
 		ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
 			ui.PrimaryButton(func() string { return a.t("连接", "Connect") }).
 				OnClick(func() { a.openHostTerminal(host) })
-			a.hostTestButton(host)
+			refreshControl(func() string { return a.t("刷新", "Refresh") }, func() { a.refreshHostRow(host) }, func() bool { return a.hosts.refreshing.Get()[host.ID] })
 			ui.Button(func() string { return a.t("编辑", "Edit") }).Disabled(a.releaseWorkInProgress).
 				OnClick(func() { a.hosts.form.Set(newHostForm(host)) })
+			projectRowButton(shellIcons["more"], func() string { return a.t("更多操作", "More actions") }).PopoverMenuButton(func(menu *ui.Menu) {
+				menu.Item(a.t("测试连接", "Test connection")).OnClick(func() { a.openHostTest(host) })
+				a.hostListMenu(menu, host)
+			})
 			ghost(func() string { return a.t("打开容器管理", "Open container management") }).
 				OnClick(func() { a.openHostContainers(host, false) })
 			ghost(func() string { return a.t("镜像管理", "Image management") }).
@@ -96,6 +85,12 @@ func (a *App) hostDetail(host localstate.Host) {
 
 func (a *App) hostBadge(host localstate.Host) {
 	ui.Dynamic(func() {
+		if a.hostSnapshots != nil {
+			if snapshot := (*a.hostSnapshots.Get())[host.ID]; snapshot.Status != "" {
+				a.snapshotBadge(snapshot)
+				return
+			}
+		}
 		observation := a.currentHostObservation(host)
 		label, color := a.t("未检测", "Not checked"), s.Palette.Text
 		switch {
@@ -137,10 +132,9 @@ func (a *App) hostMonitor(host localstate.Host, tab *ui.Signal[int]) {
 				ui.Button(func() string { return a.t("重连", "Reconnect") }).
 					Style(s.AlignSelf(s.Start)).OnClick(func() { a.openHostTest(host) })
 			})
-		default:
-			a.hostResourceReadings(host, true)
 		}
 	})
+	a.hostResourceReadings(host)
 }
 
 func (a *App) hostBasicInfo(host localstate.Host) {

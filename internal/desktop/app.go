@@ -4,7 +4,6 @@ import (
 	"context"
 	"log"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"time"
 
@@ -43,7 +42,7 @@ type App struct {
 	compact                 *ui.Signal[bool]
 	wide                    *ui.Signal[bool]
 	projectSummaryVisible   *ui.Signal[bool]
-	monitorWide             *ui.Signal[bool]
+	resources               resourceState
 	menuOpen                *ui.Signal[bool]
 	collapsed               *ui.Signal[bool]
 	english                 *ui.Signal[bool]
@@ -79,7 +78,7 @@ func New(ctx context.Context) *App {
 	return &App{
 		ctx: ctx, page: ui.NewSignal(overview),
 		compact: ui.NewSignal(false), wide: ui.NewSignal(true), menuOpen: ui.NewSignal(false), collapsed: ui.NewSignal(false),
-		projectSummaryVisible: ui.NewSignal(false), monitorWide: ui.NewSignal(false),
+		projectSummaryVisible: ui.NewSignal(false), resources: newResourceState(),
 		themeMode: ui.NewSignal("system"), settingsSection: ui.NewSignal(0),
 		screenLock:     newScreenLockState(),
 		backupPassword: ui.NewSignal(""), backupRestoring: ui.NewSignal(false), backupNotice: ui.NewSignal(""),
@@ -113,10 +112,7 @@ func (a *App) Start(window *mygo.Window) {
 	resize := func() {
 		width, _ := window.ContentSize()
 		a.compact.Set(width < 768)
-		a.wide.Set(width >= 1100)
-		a.monitorWide.Set(width >= 1600)
-		a.projectSummaryVisible.Set(width >= 1280)
-		if width >= 768 {
+		if width >= 1100 {
 			a.menuOpen.Set(false)
 		}
 	}
@@ -150,6 +146,7 @@ func (a *App) loadSettings() {
 		return
 	}
 	themeMode := store.ThemeMode(ctx)
+	workspace := store.Workspace(ctx)
 	lock, lockErr := store.ScreenLock(ctx)
 	entries, projectErr := store.Projects(ctx)
 	hostEntries, hostErr := store.Hosts(ctx)
@@ -162,6 +159,7 @@ func (a *App) loadSettings() {
 	adopted := false
 	mygo.RunOnMain(func() {
 		a.store = store
+		a.restoreWorkspace(workspace)
 		adopted = true
 		a.setScreenLock(lock, lockErr)
 		a.resourceInterval.Set(resourceSeconds)
@@ -209,13 +207,15 @@ func (a *App) settingsLoadFailed() {
 }
 
 func (a *App) Close() {
-	if docked := a.hosts.terminalDock.Peek(); docked != nil {
-		docked.close()
-	}
 	if a.stopTheme != nil {
 		a.stopTheme()
 	}
 	if a.store != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := a.store.SaveWorkspace(ctx, a.workspace()); err != nil {
+			log.Print(err)
+		}
 		_ = a.store.Close()
 	}
 }
@@ -243,14 +243,8 @@ func (a *App) t(zh, en string) string {
 }
 
 func (a *App) navigate(to page) {
-	if to == hosts {
-		a.hosts.detailID.Set(0)
-	}
 	a.page.Set(to)
 	a.menuOpen.Set(false)
-	if to == settings {
-		a.settingsSection.Set(0)
-	}
 }
 
 func (a *App) dockerLabel() string {
@@ -293,10 +287,21 @@ func (a *App) View() {
 
 func (a *App) workspaceView() {
 	a.hostSnapshots = a.watchHostSamples()
+	windowSize := ui.Current().Size()
+	ui.Effect(func() {
+		width := windowSize.Get().Width
+		a.resources.temporary.Set(width < 1100)
+		a.compact.Set(width < 768)
+		if width >= 1100 && !a.collapsed.Get() {
+			width -= float32(a.resources.width.Get())
+		}
+		a.wide.Set(width >= 830)
+	})
 	openQuickJump := a.shellToolbar()
 	a.confirmationDialog()
 	ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Align(s.Stretch), s.Justify(s.Start)).Children(func() {
 		ui.Show(func() bool { return !a.compact.Get() }, func() { a.navigation(false, openQuickJump) })
+		ui.Show(func() bool { return a.dockerReady() && !a.resources.temporary.Get() && !a.collapsed.Get() }, func() { a.resourcePane(false) })
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Stretch), s.Justify(s.Start)).Children(func() {
 			ui.ScrollView().Style(s.Grow(1), s.MinHeight(0)).Children(func() {
 				// 缩放窗口只更新边距，重建页面会触发表单的凭据清理。
@@ -306,7 +311,7 @@ func (a *App) workspaceView() {
 					}
 					return s.Padding(24, 32)
 				})
-				ui.Column().Style(s.Width(s.Fill), s.AlignSelf(s.Center), s.MaxWidth(1280), s.Gap(20), padding).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.AlignSelf(s.Center), s.Gap(20), padding).Children(func() {
 					ui.Show(a.dockerReady, func() {
 						ui.DynamicOn(a.page.Get, func(current page) {
 							ui.Column().Style(pageMotion, s.Width(s.Fill), s.Gap(20)).Children(func() { a.renderPage(current) })
@@ -337,11 +342,11 @@ func (a *App) workspaceView() {
 		bar := ui.Current().TitleBar()
 		backdrop.Style(s.Align(s.Start), s.Justify(s.Start), s.Background(s.RGBA(0, 0, 0, 0.35)),
 			s.Dynamic(func() s.Attr { return s.Padding(max(44, bar.Get().Height), 0, 0, 0) }))
-		drawer.Style(reveal(220, s.X(-32)), s.Width(224), s.Height(s.Fill), s.Background(s.Palette.Background)).Children(func() {
+		drawer.Style(reveal(220, s.X(-8)), s.Width(308), s.Height(s.Fill), s.Direction(s.Horizontal), s.Align(s.Stretch), s.Background(s.Palette.Background)).Children(func() {
 			a.navigation(true, openQuickJump)
+			a.resourcePane(true)
 		})
 	})
-	a.renderDockedTerminal()
 	a.renderHostTerminal()
 	ui.DynamicOn(a.containerLog.Get, func(target *containerLogTarget) {
 		if target != nil {
@@ -534,68 +539,6 @@ const (
 	settingsEnvironment = 4
 	settingsSecurity    = 5
 )
-
-func (a *App) settingsPage() {
-	sections := []struct {
-		zh, en, icon string
-		render       func()
-	}{
-		{"发布保留策略", "Release retention", "box", a.retentionPanel},
-		{"外观", "Appearance", "sun", a.appearanceSettings},
-		{"镜像仓库", "Image registry", "server", a.registrySettings},
-		{"备份与恢复", "Backup and restore", "box", a.backupSettings},
-		{"本地环境", "Local environment", "settings", a.localEnvironmentSettings},
-		{"安全", "Security", "lock", a.securitySettings},
-	}
-	window := ui.Current().Size()
-	ui.DynamicOn(func() bool { return window.Get().Width < 1024 }, func(compact bool) {
-		content := func() {
-			ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.MaxWidth(880), s.MinWidth(0), s.Gap(12)).Children(func() {
-				ui.DynamicOn(a.settingsSection.Get, func(index int) { sections[index].render() })
-			})
-		}
-		if compact {
-			labels := func() []string {
-				options := make([]string, 0, len(sections))
-				for _, item := range sections {
-					options = append(options, a.t(item.zh, item.en))
-				}
-				return options
-			}
-			selected := ui.NewSignal(labels()[a.settingsSection.Get()])
-			ui.Effect(func() { selected.Set(labels()[a.settingsSection.Get()]) })
-			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-				label := func() string { return a.t("设置分类", "Settings category") }
-				ui.Text(label)
-				ui.Select(selected, labels).Label(label).Style(s.Width(s.Fill), s.Height(36)).OnChange(func() {
-					if index := slices.Index(labels(), selected.Get()); index >= 0 {
-						a.settingsSection.Set(index)
-					}
-				})
-			})
-			content()
-		} else {
-			ui.Row().Style(s.Gap(24), s.Align(s.Start)).Children(func() {
-				ui.Column().Style(s.Width(184), s.NoShrink(true), s.Gap(4)).Children(func() {
-					for i, item := range sections {
-						label := func() string { return a.t(item.zh, item.en) }
-						ui.ButtonBase().Label(label).Style(ghostStyle, s.Height(36), s.Justify(s.Start), s.Padding(0, 10),
-							s.Background(func() s.Color {
-								if a.settingsSection.Get() == i {
-									return s.Palette.SurfaceHover
-								}
-								return s.Color{}
-							})).OnClick(func() { a.settingsSection.Set(i) }).Children(func() {
-							ui.Icon(shellIcons[item.icon]).Style(s.Width(16), s.Height(16))
-							ui.Text(label)
-						})
-					}
-				})
-				content()
-			})
-		}
-	})
-}
 
 func (a *App) databaseLocation() {
 	directory, err := mygo.App.Path(mygo.PathUserData)

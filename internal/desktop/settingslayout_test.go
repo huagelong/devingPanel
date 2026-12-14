@@ -14,22 +14,16 @@ func TestSettingsCategoryLayout(t *testing.T) {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
 			a := New(context.Background())
 			a.dataStatus.Set("ready")
-			tester := ui.NewTester(a.settingsPage, float32(width), 850)
+			a.page.Set(settings)
+			a.docker.Set(dockerStatus{version: "test"})
+			tester := ui.NewTester(a.View, float32(width), 850)
 			defer tester.Close()
-			_, dropdown := tester.Find("设置分类")
-			if dropdown != (width < 1024) {
-				t.Fatalf("unexpected category control at width %d", width)
-			}
-			if dropdown {
-				if err := tester.Click("设置分类"); err != nil {
+			if width < 1100 {
+				if err := tester.Click("切换侧栏"); err != nil {
 					t.Fatal(err)
 				}
-				tester.Key(0, ui.KeyDown)
-				tester.Key(0, ui.KeyEnter)
-				if !tester.Focused("设置分类") {
-					t.Fatal("category select lost focus after choosing a category")
-				}
-			} else if err := tester.Click("外观"); err != nil {
+			}
+			if err := tester.Click("外观"); err != nil {
 				t.Fatal(err)
 			}
 			if a.settingsSection.Get() != 1 {
@@ -45,7 +39,7 @@ func TestSettingsCategoryLayout(t *testing.T) {
 			}
 			a.english.Set(true)
 			tester.Frame()
-			if _, ok := tester.Find("Appearance"); !ok || a.settingsSection.Get() != 1 {
+			if _, ok := tester.Find("Theme"); !ok || a.settingsSection.Get() != 1 {
 				t.Fatal("language change lost the active category")
 			}
 		})

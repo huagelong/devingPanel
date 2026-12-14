@@ -3,6 +3,7 @@ package desktop
 import (
 	"context"
 	"fmt"
+	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 	"github.com/huagelong/devingPanel/internal/hostcheck"
 	"github.com/huagelong/devingPanel/internal/localstate"
@@ -11,6 +12,34 @@ import (
 	"path/filepath"
 	"testing"
 )
+
+func TestHostTerminalDialog(t *testing.T) {
+	for _, width := range []int{1440, 390} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			app := New(t.Context())
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			app.hosts.terminal.Set(&hostTerminal{
+				host:   localstate.Host{Name: "web-1", Endpoint: hostcheck.Endpoint{Address: "203.0.113.10", Port: 22, User: "root"}},
+				cancel: cancel,
+				view:   ui.NewSignal[*terminal.Terminal](nil),
+				status: ui.NewSignal("connecting"),
+			})
+			tester := ui.NewTester(app.renderHostTerminal, float32(width), 850)
+			defer tester.Close()
+			captureDesktopLayout(t, tester, fmt.Sprintf("terminal-%d.png", width))
+			if tester.HasText("停靠到底部") || !tester.HasText("正在建立 SSH 会话…") {
+				t.Fatalf("unexpected terminal actions or status: %v", tester.Texts())
+			}
+			if err := tester.Click("关闭"); err != nil {
+				t.Fatal(err)
+			}
+			if app.hosts.terminal.Peek() != nil || ctx.Err() == nil {
+				t.Fatal("closing the terminal did not cancel the pending session")
+			}
+		})
+	}
+}
 
 func TestHostListLayout(t *testing.T) {
 	t.Setenv("DEVINGPANEL_BATCH_ACCEPTANCE", "")
@@ -29,29 +58,20 @@ func TestHostListLayout(t *testing.T) {
 			}
 			a.hosts.entries.Set([]localstate.Host{{ID: 1, Name: "web-1", Endpoint: hostcheck.Endpoint{Address: "203.0.113.10", Port: 22, User: "root"}}})
 			tt.Frame()
-			if _, ok := tt.Find("共 1 台主机"); !ok {
-				t.Fatal("missing host count")
+			if !tt.HasText("资源监控") || !tt.HasText("web-1") {
+				t.Fatal("first host not opened")
 			}
-			buttonHeight := float32(36)
+			buttonHeight := float32(32)
 			if width < 768 {
-				buttonHeight = 44
+				if err := tt.Click("切换侧栏"); err != nil {
+					t.Fatal(err)
+				}
 			}
 			for _, label := range []string{"添加主机", "管理分组"} {
 				bounds, found := tt.Find(label)
 				if !found || bounds.H != buttonHeight || bounds.X+bounds.W > float32(width) {
 					t.Fatalf("unexpected button bounds for %s: %v", label, bounds)
 				}
-			}
-			if width < 768 {
-				if err := tt.Click("更多主机信息"); err != nil {
-					t.Fatal(err)
-				}
-				if _, ok := tt.Find("用户 · root"); !ok {
-					t.Fatal("missing expanded fields")
-				}
-			}
-			if !tt.HasText("容器数") {
-				t.Fatalf("missing container count: %v", tt.Texts())
 			}
 			if dir := os.Getenv("PANEL_LAYOUT_CAPTURE"); dir != "" {
 				f, err := os.Create(filepath.Join(dir, fmt.Sprintf("hosts-%d.png", width)))

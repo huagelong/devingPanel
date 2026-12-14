@@ -5,6 +5,52 @@ import (
 	"time"
 )
 
+func TestResourceHistoryUpgradeAndWorkspace(t *testing.T) {
+	ctx, dir := t.Context(), t.TempDir()
+	store, err := Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := store.AddHost(ctx, Host{Name: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.db.Execute(ctx, "ALTER TABLE host_resource_history DROP COLUMN sample"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Truncate(time.Millisecond)
+	if _, err = store.db.Execute(ctx, "INSERT INTO host_resource_history(host_id,source,collected_ms,run,sequence,cpu) VALUES(?,?,?,?,?,?)", host.ID, "source", now.Add(-time.Minute).UnixMilli(), "run", 0, 12.5); err != nil {
+		t.Fatal(err)
+	}
+	prefs := Workspace{Width: 315, Collapsed: true, HostID: host.ID, ProjectID: 3, ContainerHostID: host.ID}
+	if err = store.SaveWorkspace(ctx, prefs); err != nil {
+		t.Fatal(err)
+	}
+	if err = store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err = Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if got := store.Workspace(ctx); got != prefs {
+		t.Fatalf("workspace after restart: %+v", got)
+	}
+	sample := HostResourceSample{CollectedAt: now, CPUPercent: 22, MemoryPercent: 64, ReceiveBytesPerSecond: 90, TransmitBytesPerSecond: 40, Disk: &DiskRates{Read: 0, Write: 512}}
+	if err = store.SaveHostResourceSample(ctx, host.ID, "source", "run", 1, sample); err != nil {
+		t.Fatal(err)
+	}
+	points, err := store.HostResourceHistory(ctx, host.ID, "source", now.Add(-time.Hour), now)
+	if err != nil || len(points) != 2 || points[0].Sample != nil || points[0].Percent != 12.5 {
+		t.Fatalf("upgraded points: %+v %v", points, err)
+	}
+	got := points[1].Sample
+	if got == nil || got.MemoryPercent != 64 || got.ReceiveBytesPerSecond != 90 || got.TransmitBytesPerSecond != 40 || got.Disk == nil || *got.Disk != *sample.Disk {
+		t.Fatalf("sample: %+v", got)
+	}
+}
+
 func TestHostCPUHistoryPreservesSamplingGaps(t *testing.T) {
 	ctx := t.Context()
 	store, err := Open(ctx, t.TempDir())
@@ -28,7 +74,7 @@ func TestHostCPUHistoryPreservesSamplingGaps(t *testing.T) {
 	save(now.Add(-3*time.Minute), "new-address", "first", 2, 20)
 	save(now.Add(-2*time.Minute), "source", "first", 3, 50.5)
 	save(now, "source", "second", 1, 10)
-	points, err := store.HostCPUHistory(ctx, host.ID, "source", now.Add(-26*time.Hour), now)
+	points, err := store.HostResourceHistory(ctx, host.ID, "source", now.Add(-26*time.Hour), now)
 	if err != nil {
 		t.Fatal(err)
 	}

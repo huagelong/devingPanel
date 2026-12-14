@@ -48,7 +48,7 @@ func Open(ctx context.Context, directory string) (*Store, error) {
             host_id INTEGER PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE,
             source TEXT NOT NULL, status TEXT NOT NULL, checked_ms INTEGER NOT NULL, connected_ms INTEGER NOT NULL
         )`},
-        {SQL: `CREATE TABLE IF NOT EXISTS host_resource_samples (
+		{SQL: `CREATE TABLE IF NOT EXISTS host_resource_samples (
 			host_id INTEGER PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE,
 			source TEXT NOT NULL,
 			sample TEXT NOT NULL
@@ -192,6 +192,14 @@ func Open(ctx context.Context, directory string) (*Store, error) {
 	if err := addReleaseTaskColumns(ctx, db); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("初始化发布任务字段: %w", err)
+	}
+	columns, err := db.Query(ctx, "SELECT name FROM pragma_table_info('host_resource_history') WHERE name='sample'")
+	if err == nil && len(columns.Values) == 0 {
+		_, err = db.Execute(ctx, "ALTER TABLE host_resource_history ADD COLUMN sample TEXT")
+	}
+	if err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("初始化资源历史: %w", err)
 	}
 	if _, err := db.Execute(ctx, "CREATE TRIGGER IF NOT EXISTS registry_release_settings BEFORE INSERT ON release_tasks WHEN NEW.registry_ref<>'' AND NOT EXISTS (SELECT 1 FROM settings WHERE key='release-registry' AND json_extract(value,'$.Enabled')=1 AND json_extract(value,'$.CredentialRef')=NEW.registry_ref) BEGIN SELECT RAISE(ABORT,'registry settings changed'); END"); err != nil {
 		_ = db.Close()

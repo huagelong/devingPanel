@@ -93,10 +93,6 @@ func (a *App) lockScreen() {
 	}
 	a.projects.creationName.Set(nil)
 	a.hosts.terminal.Set(nil)
-	if docked := a.hosts.terminalDock.Peek(); docked != nil {
-		docked.close()
-		a.hosts.terminalDock.Set(nil)
-	}
 	a.containerLog.Set(nil)
 	a.release.openReleaseLog.Set(0)
 	a.menuOpen.Set(false)

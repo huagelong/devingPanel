@@ -3,7 +3,6 @@ package desktop
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -61,6 +60,7 @@ type projectEditor struct {
 }
 
 type projectPageState struct {
+	afterSave    func()
 	entries      *ui.Signal[[]projectSummary]
 	editor       *ui.Signal[*projectEditor]
 	busy         *ui.Signal[bool]
@@ -90,6 +90,14 @@ func readProjectSummaries(records []localstate.Project) []projectSummary {
 }
 
 func (a *App) projectsPage() {
+	a.projectCreationDialog()
+	if a.store != nil && a.projects.editor.Peek() == nil && !a.projects.busy.Peek() {
+		entries := a.projects.entries.Peek()
+		if len(entries) > 0 {
+			index := slices.IndexFunc(entries, func(entry projectSummary) bool { return entry.ID == a.resources.projectID })
+			a.openProject(entries[max(0, index)].Project)
+		}
+	}
 	ui.Show(a.releaseWorkInProgress, func() {
 		a.notice("发布相关操作进行中，配置暂时只读。", "Release work is in progress. Configuration is temporarily read-only.")
 	})
@@ -97,156 +105,25 @@ func (a *App) projectsPage() {
 		if editor != nil {
 			a.projectDetails(editor)
 		} else {
-			a.projectList()
+			a.projectFeedback()
+			ui.Show(func() bool { return !a.projects.busy.Get() }, func() {
+				ui.Text(func() string {
+					if len(a.projects.entries.Get()) == 0 {
+						return a.t("还没有项目", "No projects yet")
+					}
+					return a.t("请选择项目", "Choose a project")
+				}).Style(title)
+				ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
+					ui.PrimaryButton(func() string { return a.t("新建项目", "New project") }).Disabled(a.projectChangesBlocked).OnClick(a.newProjectFromPane)
+					ui.Button(func() string { return a.t("导入已配置项目", "Import configured project") }).Disabled(a.projectChangesBlocked).OnClick(a.importFromPane)
+				})
+			})
 		}
 	})
 }
 
 func (a *App) projectChangesBlocked() bool {
 	return a.projects.busy.Get() || a.releaseWorkInProgress()
-}
-
-func (a *App) projectList() {
-	ui.Row().Style(s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
-		ui.Text(func() string { return a.t("项目", "Projects") }).Style(title, s.Grow(1))
-		blocked := func() bool {
-			status := a.dataStatus.Get()
-			return a.projectChangesBlocked() || (status != "ready" && status != "save-error")
-		}
-		ui.Button(func() string { return a.t("导入已配置项目", "Import configured project") }).
-			Style(a.actionButtonStyle()).Disabled(blocked).OnClick(a.importProject)
-		ui.PrimaryButton(func() string { return a.t("新建项目", "New project") }).Style(a.actionButtonStyle()).
-			Disabled(blocked).OnClick(func() { a.projects.creationName.Set(ui.NewSignal("")) })
-	})
-	a.projectCreationDialog()
-	a.projectFeedback()
-	status := a.watchProjectListStatus()
-	history := a.loadDashboardHistory()
-	loading := ui.NewMemo(func() bool { return status.Get() == nil })
-	failed := ui.NewMemo(func() bool { return status.Get() != nil && status.Get().err != nil })
-	noProjects := ui.NewMemo(func() bool { return status.Get() == nil || len(status.Get().projects) == 0 })
-	rows := func() []dashboardProject {
-		if loaded := status.Get(); loaded != nil {
-			return loaded.projects
-		}
-		return nil
-	}
-	ui.Dynamic(func() {
-		switch {
-		case a.dataStatus.Get() == "error" || failed.Get():
-			a.notice("无法读取项目列表", "Could not read projects")
-			return
-		case loading.Get():
-			a.notice("正在读取项目", "Loading projects")
-			return
-		}
-		ui.Text(func() string {
-			return fmt.Sprintf(a.t("项目 · %d 项", "Projects · %d items"), len(rows()))
-		}).Style(muted)
-		if noProjects.Get() {
-			ui.Column().Style(panel, s.Align(s.Center), s.Padding(32), s.Gap(12)).Children(func() {
-				ui.Text(func() string { return a.t("还没有项目", "No projects yet") }).Style(section)
-				ui.PrimaryButton(func() string { return a.t("新建项目", "New project") }).Style(a.actionButtonStyle()).
-					Disabled(a.projectChangesBlocked).OnClick(func() { a.projects.creationName.Set(ui.NewSignal("")) })
-			})
-			return
-		}
-		latest := map[int64]string{}
-		if data := history.Get(); data != nil && data.latestErr == nil {
-			for _, task := range data.latest {
-				latest[task.ProjectID] = task.Tag
-			}
-		}
-		wide := a.wide.Get()
-		ui.Column().Style(panel, s.Padding(0), s.Gap(0)).Children(func() {
-			if wide {
-				ui.Row().Style(s.Gap(8), s.Padding(10, 14), s.Background(s.Palette.Surface)).Children(func() {
-					for _, label := range [][2]string{{"项目名", "Name"}, {"本地路径", "Local path"}, {"绑定主机数", "Bound hosts"}, {"最近发布", "Last release"}, {"状态", "Status"}} {
-						ui.Text(func() string { return a.t(label[0], label[1]) }).Style(muted, s.Grow(1), s.Basis(0), s.MinWidth(0))
-					}
-					ui.Row().Style(s.Width(108), s.Justify(s.End)).Children(func() { ui.Text(a.t("操作", "Actions")).Style(muted) })
-				})
-			}
-			ui.For(rows, func(row dashboardProject) int64 { return row.entry.ID }, func(row dashboardProject) {
-				a.projectListRow(row, latest[row.entry.ID], wide)
-			})
-		})
-	})
-}
-
-func (a *App) projectListRow(row dashboardProject, latest string, wide bool) {
-	entry := row.entry
-	name := entry.name
-	if name == "" {
-		name = filepath.Base(entry.Directory)
-	}
-	if latest == "" {
-		latest = "—"
-	}
-	ready := row.valid && row.targets > 0
-	cells := []func(){
-		func() {
-			ghost(func() string { return name }).Disabled(a.projects.busy).Style(s.AlignSelf(s.Start), s.MaxWidth(s.Fill)).
-				OnClick(func() { a.openProject(entry.Project) })
-		},
-		func() { ui.Text(entry.Directory).Style(muted, s.Width(s.Fill)) },
-		func() { ui.Text(strconv.Itoa(row.targets)).Style(muted) },
-		func() { ui.Text(latest).Style(muted) },
-		func() {
-			if ready {
-				a.historyResultBadge(a.t("就绪", "Ready"), "success")
-			} else {
-				a.historyResultBadge(a.t("待完善", "Needs setup"), "warning")
-			}
-		},
-	}
-	actions := func() {
-		ui.Button(func() string { return a.t("发布", "Release") }).Disabled(func() bool {
-			return !ready || a.projectChangesBlocked() || a.release.batchWaiting.Get() != "" || a.release.batchVerifying.Get() != ""
-		}).OnClick(func() {
-			a.release.history.Set(false)
-			a.release.step.Set(1)
-			a.navigate(deploy)
-			a.selectReleaseProject(entry)
-		})
-		projectRowButton(shellIcons["more"], func() string { return a.t("更多操作", "More actions") }).
-			Label(func() string { return a.t("更多操作", "More actions") + " · " + name }).
-			Disabled(a.projects.busy).PopoverMenuButton(func(menu *ui.Menu) {
-			menu.Item(a.t("编辑", "Edit")).OnClick(func() { a.openProject(entry.Project) })
-			menu.Item(a.t("删除", "Delete")).Danger().Disabled(a.releaseWorkInProgress()).
-				OnClick(func() { a.requestProjectDeletion(entry, name) })
-		})
-	}
-	divider := s.Of(rowMotion, s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border), s.Padding(10, 14), s.Gap(8))
-	if wide {
-		ui.Row().Style(divider, s.Align(s.Center)).Children(func() {
-			for _, render := range cells {
-				ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(render)
-			}
-			ui.Row().Style(s.Width(108), s.Justify(s.End), s.Gap(4), s.Wrap(true)).Children(actions)
-		})
-	} else {
-		ui.Column().Style(divider).Children(func() {
-			ui.Row().Style(s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
-				cells[0]()
-				ui.Box().Style(s.Grow(1))
-				cells[4]()
-			})
-			cells[3]()
-			details := ui.NewSignal(false)
-			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
-				actions()
-				ui.Box().Style(s.Grow(1))
-				ghost(func() string { return a.t("更多项目信息", "More project information") }).
-					Style(s.AlignSelf(s.Start)).OnClick(func() { details.Set(!details.Get()) })
-			})
-			ui.Show(details, func() {
-				cells[1]()
-				ui.Text(func() string { return fmt.Sprintf(a.t("%d 台目标主机", "%d target hosts"), row.targets) }).Style(muted)
-				ui.Text(func() string { return a.t("最近发布", "Last release") + " · " + latest }).Style(muted)
-			})
-		})
-	}
 }
 
 func (a *App) projectFieldStyle() s.Attr {
@@ -277,11 +154,6 @@ func (a *App) projectDetails(editor *projectEditor) {
 	ready := func() bool {
 		return editor.record.ID != 0 && editor.baseline != nil && len(editor.targets.Get()) > 0 && !editor.dirty() && !editor.needsReview.Get()
 	}
-	ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-		ghost(func() string { return a.t("项目", "Projects") }).Style(s.Padding(0)).Label(func() string { return a.t("返回项目列表", "Back to projects") }).Disabled(blockLeaving).OnClick(func() { a.projects.message.Set(projectNoMessage); a.projects.editor.Set(nil) })
-		ui.Text("›").Style(muted)
-		ui.Text(name).Style(muted)
-	})
 	ui.Row().Style(s.Dynamic(func() s.Attr {
 		if a.compact.Get() {
 			return s.Of(s.Direction(s.Vertical), s.Align(s.Start))
@@ -350,7 +222,9 @@ func (a *App) projectDetails(editor *projectEditor) {
 			return
 		}
 		a.projectFeedback()
-		ui.Row().Style(pageMotion, s.Gap(32), s.Align(s.Start)).Children(func() {
+		ui.Column().Style(pageMotion, s.Gap(12)).Children(func() {
+			ghost(func() string { return a.t("配置摘要", "Configuration summary") }).Style(s.AlignSelf(s.Start)).OnClick(func() { a.projectSummaryVisible.Set(!a.projectSummaryVisible.Peek()) })
+			ui.Show(a.projectSummaryVisible, func() { a.projectSidebar(editor) })
 			ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.MaxWidth(760), s.Gap(16)).Children(func() {
 					switch tab {
@@ -368,7 +242,6 @@ func (a *App) projectDetails(editor *projectEditor) {
 					}
 				})
 			})
-			ui.Show(a.projectSummaryVisible, func() { a.projectSidebar(editor) })
 		})
 		if tab == "environment" {
 			a.projectSaveAllControls(editor, blockLeaving)
@@ -377,8 +250,7 @@ func (a *App) projectDetails(editor *projectEditor) {
 }
 
 func (a *App) projectSidebar(e *projectEditor) {
-	ui.Column().Style(panel, s.Gap(17), s.Width(260), s.Background(a.shellSurface)).Children(func() {
-		ui.Text(func() string { return a.t("配置摘要", "Configuration summary") }).Style(section, s.FontSize(16))
+	ui.Column().Style(panel, s.Gap(8), s.MaxWidth(760), s.Width(s.Fill), s.Background(a.shellSurface)).Children(func() {
 		row := func(zh, en string, value func() string) {
 			ui.Row().Style(s.Gap(8), s.Padding(0, 0, 10, 0), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border)).Children(func() {
 				ui.Text(func() string { return a.t(zh, en) }).Style(muted, s.FontSize(12), s.Grow(1))
@@ -737,6 +609,7 @@ func (a *App) finishProject(editor *projectEditor, message projectMessage, detai
 		a.projects.detail.Set(detail)
 		a.projects.message.Set(message)
 		if editor != nil && editor.record.ID != 0 {
+			a.resources.projectID = editor.record.ID
 			entry := projectSummary{Project: editor.record, name: editor.manifest.Name}
 			entries := slices.Clone(a.projects.entries.Get())
 			index := slices.IndexFunc(entries, func(old projectSummary) bool { return old.ID == entry.ID })
@@ -751,5 +624,10 @@ func (a *App) finishProject(editor *projectEditor, message projectMessage, detai
 			a.projects.editor.Set(editor)
 		}
 		a.projects.busy.Set(false)
+		next := a.projects.afterSave
+		a.projects.afterSave = nil
+		if next != nil && message == projectSaved && editor != nil && !editor.dirty() {
+			next()
+		}
 	})
 }

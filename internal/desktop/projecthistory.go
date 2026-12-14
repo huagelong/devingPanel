@@ -30,6 +30,7 @@ func releaseHistoryRecords(tasks []localstate.ReleaseTask) [][]localstate.Releas
 }
 
 func (a *App) openReleaseDetails(id int64) {
+	a.release.historyProject.Set(0)
 	a.release.historyDetails.Set(id)
 	a.release.history.Set(true)
 	a.navigate(deploy)
@@ -65,6 +66,10 @@ func (a *App) projectHistoryFoot(total, current, last int, change func(int)) {
 }
 
 func (a *App) projectReleaseHistory(projectID int64) {
+	if a.store == nil {
+		a.notice("无法读取发布历史，请重新打开应用。", "Could not load release history. Reopen the app.")
+		return
+	}
 	const pageSize = 20
 	page := ui.NewSignal(0)
 	type pageResult struct {

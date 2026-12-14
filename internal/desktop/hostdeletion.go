@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 
 	"github.com/huagelong/devingPanel/internal/localstate"
 )
@@ -70,7 +71,19 @@ func (a *App) requestHostDeletion(host localstate.Host) {
 func (a *App) removeDeletedHost(deleted localstate.Host) {
 	id := deleted.ID
 	matches := func(host localstate.Host) bool { return host.ID == id }
-	a.hosts.entries.Set(slices.DeleteFunc(slices.Clone(a.hosts.entries.Get()), matches))
+	entries := a.hosts.entries.Get()
+	position := slices.IndexFunc(entries, matches)
+	remaining := slices.DeleteFunc(slices.Clone(entries), matches)
+	for _, selection := range []*ui.Signal[int64]{a.hosts.detailID, a.containerHost} {
+		if position >= 0 && selectedHostRecord(entries, selection.Get()).ID == id {
+			next := int64(0)
+			if len(remaining) > 0 {
+				next = remaining[min(position, len(remaining)-1)].ID
+			}
+			selection.Set(next)
+		}
+	}
+	a.hosts.entries.Set(remaining)
 	if editor := a.projects.editor.Get(); editor != nil {
 		removeID := func(value int64) bool { return value == id }
 		editor.targets.Set(slices.DeleteFunc(slices.Clone(editor.targets.Get()), removeID))

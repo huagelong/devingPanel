@@ -61,15 +61,21 @@ func TestHostCollectionReschedulesAfterIntervalChange(t *testing.T) {
 }
 
 func TestParseHostResources(t *testing.T) {
-	sample, err := parseHostResources("100 100000000 75000000 2000 3000\n102 100000400 75000300 2400 3600\n8000 6000\n81")
+	sample, err := parseHostResources("100 100000000 75000000 2000 3000 50 10\n102 100000400 75000300 2400 3600 54 12\n8000 6000\n81")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if sample.CPUPercent != 25 || sample.MemoryPercent != 25 || sample.RootDiskPercent != 81 ||
-		sample.ReceiveBytesPerSecond != 200 || sample.TransmitBytesPerSecond != 300 {
+		sample.ReceiveBytesPerSecond != 200 || sample.TransmitBytesPerSecond != 300 || sample.Disk == nil || sample.Disk.Read != 1024 || sample.Disk.Write != 512 {
 		t.Fatalf("unexpected sample: %+v", sample)
 	}
-	if _, err := parseHostResources("100 100000000 75000000 2000 3000\n102 100000400 75000300 1000 3600\n8000 6000\n81"); err == nil {
+	if _, err := parseHostResources("100 100000000 75000000 2000 3000 - -\n102 100000400 75000300 1000 3600 - -\n8000 6000\n81"); err == nil {
 		t.Fatal("expected reset network counters to be rejected")
+	}
+	for _, counters := range []string{"- -", "10 2", "20 0"} {
+		sample, err := parseHostResources("100 100 75 2000 3000 20 2\n102 500 375 2400 3600 " + counters + "\n8000 6000\n81")
+		if err != nil || sample.Disk != nil || sample.CPUPercent != 25 {
+			t.Fatalf("invalid disk fallback: %+v %v", sample, err)
+		}
 	}
 }

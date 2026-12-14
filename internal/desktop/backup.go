@@ -393,11 +393,8 @@ func (a *App) restoreBackup(store *localstate.Store, backup localstate.BackupCon
 			a.hosts.groups.Set(groups)
 			a.hosts.checks.Set(map[int64]hostObservation{})
 			a.hosts.detailID.Set(0)
-			a.hosts.groupFilter.Set(nil)
-			if terminal := a.hosts.terminalDock.Peek(); terminal != nil {
-				terminal.close()
-				a.hosts.terminalDock.Set(nil)
-			}
+			a.resources.projectID = 0
+			a.hosts.terminal.Set(nil)
 			a.hosts.loadFailed.Set(hostErr != nil || groupErr != nil)
 			a.projects.editor.Set(nil)
 			a.projects.creationName.Set(nil)

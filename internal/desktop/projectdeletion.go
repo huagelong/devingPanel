@@ -26,10 +26,19 @@ func (a *App) requestProjectDeletion(project projectSummary, name string) {
 		message := projectNoMessage
 		defer func() {
 			mygo.RunOnMain(func() {
+				var next *projectSummary
 				if message == projectDeleted || message == projectDeletePending {
+					position := slices.IndexFunc(a.projects.entries.Get(), func(entry projectSummary) bool { return entry.ID == project.ID })
 					a.projects.entries.Set(slices.DeleteFunc(slices.Clone(a.projects.entries.Get()), func(entry projectSummary) bool {
 						return entry.ID == project.ID
 					}))
+					if editor := a.projects.editor.Get(); editor != nil && editor.record.ID == project.ID {
+						a.projects.editor.Set(nil)
+						a.resources.projectID = 0
+						if entries := a.projects.entries.Get(); len(entries) > 0 && position >= 0 {
+							next = &entries[min(position, len(entries)-1)]
+						}
+					}
 					if a.release.project.Get().ID == project.ID && a.release.step.Get() < releaseResultStep {
 						a.release.review.Set(nil)
 						a.release.targets.Set(nil)
@@ -40,6 +49,9 @@ func (a *App) requestProjectDeletion(project projectSummary, name string) {
 				}
 				a.projects.message.Set(message)
 				a.projects.busy.Set(false)
+				if next != nil {
+					a.openProject(next.Project)
+				}
 			})
 		}()
 		reply, err := a.confirmAction(options)
