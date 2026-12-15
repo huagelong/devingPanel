@@ -49,6 +49,7 @@ func archiveDigest(archive string) (string, error) {
 }
 
 type rollbackPlan struct {
+	redactor  *strings.Replacer
 	host      localstate.Host
 	evidence  localstate.ReleaseEvidence
 	materials localstate.ReleaseMaterials
@@ -146,6 +147,7 @@ func validateRollbackRemote(client *ssh.Client, plan *rollbackPlan, source local
 		}
 	}
 	plan.compose = compose
+	plan.redactor = composeRedactor(data, nil, nil)
 	return nil
 }
 
@@ -158,7 +160,6 @@ func (a *App) requestRollback(source localstate.ReleaseTask) {
 	store, hosts, window := a.store, a.hosts.entries.Get(), a.window
 	options := mygo.MessageOptions{
 		Parent: window, Title: a.t("确认回滚", "Confirm rollback"),
-		Message:       source.Project + "\n" + source.Host + "\n" + source.Tag,
 		Detail:        a.t("目标主机将使用该版本重新启动服务。", "Services on the target host will restart using this version."),
 		Buttons:       []string{a.t("取消", "Cancel"), a.t("确认回滚", "Roll back")},
 		DefaultButton: 0, CancelButton: 0, DestructiveButtons: []int{1},
@@ -178,6 +179,7 @@ func (a *App) requestRollback(source localstate.ReleaseTask) {
 			a.finishRollbackRequest(issue)
 			return
 		}
+		options.Message = source.Project + "\n" + environmentHostLabel(plan.host) + "\n" + source.Tag
 		reply, err := a.confirmAction(options, "undo")
 		if err != nil || reply.Button != 1 {
 			a.finishRollbackRequest("")
@@ -219,11 +221,22 @@ func (a *App) executeRollback(store *localstate.Store, source localstate.Release
 		return
 	}
 	a.showBuild(task)
-	_, err = remoteCommand(client, append(plan.compose, "up", "-d", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "60")...)
+	diagnostic := composeDiagnostic{Step: "rollback", redactor: plan.redactor}
+	_, err = runRemoteCommand(client, &diagnostic, append(slices.Clone(plan.compose), "up", "-d", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "60")...)
 	if err != nil {
-		a.finishRemoteTask(store, task, "rollback", remoteOutcome(ctx, err))
+		result := remoteOutcome(ctx, err)
+		if result == "failed" {
+			diagnostic.captureStatus(ctx, client, plan.compose)
+		}
+		diagnostic.save(ctx, store, &task, err)
+		a.finishRemoteTask(store, task, "rollback", result)
 		return
 	}
 	phase, result := deploymentResult("rollback", checkDeploymentEvidence(client, plan.evidence))
+	if result == "failed" || result == "unknown" {
+		diagnostic.Step = "verify"
+		diagnostic.captureStatus(ctx, client, plan.compose)
+		diagnostic.save(ctx, store, &task, nil)
+	}
 	a.finishRemoteTask(store, task, phase, result)
 }

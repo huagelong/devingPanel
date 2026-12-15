@@ -105,15 +105,16 @@ func (a *App) dashboardRecentReleases(result *ui.Signal[*dashboardHistory]) {
 	})
 }
 
+var releaseAttentionPriority = map[string]int{"unknown": 3, "failed": 2, "started": 1}
+
 func attentionTask(record []localstate.ReleaseTask) (localstate.ReleaseTask, int) {
-	severity := map[string]int{"unknown": 3, "failed": 2, "started": 1}
 	var worst localstate.ReleaseTask
 	count := 0
 	for _, task := range record {
-		if severity[task.Result] > 0 {
+		if releaseAttentionPriority[task.Result] > 0 {
 			count++
 		}
-		if severity[task.Result] > severity[worst.Result] {
+		if releaseAttentionPriority[task.Result] > releaseAttentionPriority[worst.Result] {
 			worst = task
 		}
 	}
@@ -124,16 +125,17 @@ func (a *App) dashboardAttention(result *ui.Signal[*dashboardHistory]) {
 	expanded := ui.NewSignal(false)
 	ui.Dynamic(func() {
 		type reminder struct {
-			name   string
-			reason func() string
-			open   func()
+			priority int
+			name     string
+			reason   func() string
+			open     func()
 		}
 		var reminders []reminder
 		for _, host := range a.hosts.entries.Get() {
 			observation := a.currentHostObservation(host)
 			if observation.fingerprint || observation.message != "" ||
 				observation.result.Status != "" && observation.result.Status != "online" && observation.result.Status != hostcheck.Ready {
-				reminders = append(reminders, reminder{host.Name, func() string {
+				reminders = append(reminders, reminder{0, host.Name, func() string {
 					return a.hostObservationLabel(observation)
 				}, func() { a.openHostDetail(host.ID) }})
 			}
@@ -142,7 +144,8 @@ func (a *App) dashboardAttention(result *ui.Signal[*dashboardHistory]) {
 		if history != nil {
 			for _, record := range releaseHistoryRecords(history.latest) {
 				if task, count := attentionTask(record); count > 0 {
-					reminders = append(reminders, reminder{task.Project, func() string {
+					priority := releaseAttentionPriority[task.Result]
+					reminders = append(reminders, reminder{priority, task.Project, func() string {
 						if len(record) > 1 {
 							return fmt.Sprintf(a.t("%s · %d 台待处理", "%s · %d to review"), a.buildResultLabel(task), count)
 						}
@@ -152,6 +155,7 @@ func (a *App) dashboardAttention(result *ui.Signal[*dashboardHistory]) {
 			}
 		}
 		hasReadError := history != nil && history.latestErr != nil
+		slices.SortStableFunc(reminders, func(left, right reminder) int { return right.priority - left.priority })
 		if len(reminders) == 0 && !hasReadError {
 			return
 		}

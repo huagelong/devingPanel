@@ -89,7 +89,7 @@ func (a *App) requestContainerAction(target containerLogTarget, action container
 	options := mygo.MessageOptions{
 		Parent:  a.window,
 		Title:   a.t("确认操作", "Confirm operation"),
-		Message: verb + " · " + target.container.Names + "\n" + target.host.Name + " · " + target.host.NetworkAddress(),
+		Message: verb + " · " + target.container.Names + "\n" + environmentHostLabel(target.host),
 		Detail:  detail,
 		Buttons: []string{a.t("取消", "Cancel"), verb}, DefaultButton: 0, CancelButton: 0,
 	}

@@ -715,4 +715,5 @@ func (a *App) updateHostEntry(host localstate.Host) {
 		entries[index] = host
 	}
 	a.hosts.entries.Set(entries)
+	a.refreshReleaseLabels(entries)
 }

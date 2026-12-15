@@ -106,7 +106,7 @@ func (a *App) releaseHistoryTable(records [][]localstate.ReleaseTask, showProjec
 						actions.Style(s.Justify(s.Start))
 					}
 					actions.Children(func() {
-						a.toolIcon("info", "详情", "Details").OnClick(func() { a.openReleaseDetails(task.ID) })
+						a.toolIcon("info", "详情", "Details").OnClick(func() { a.release.rollbackMessage.Set(""); a.release.historyDetails.Set(task.ID) })
 						if showProject {
 							eligible := func() []localstate.ReleaseTask {
 								var available []localstate.ReleaseTask

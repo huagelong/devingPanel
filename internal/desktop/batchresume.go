@@ -48,6 +48,7 @@ func (a *App) resumeBatch(task localstate.ReleaseTask) {
 				a.replaceReleaseTask(target)
 			}
 			a.release.active.Set(&task)
+			a.release.openReleaseLog.Set(task.ID)
 			a.release.history.Set(false)
 			a.release.step.Set(releaseResultStep)
 		})

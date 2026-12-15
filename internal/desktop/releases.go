@@ -23,6 +23,7 @@ const (
 )
 
 type releasePageState struct {
+	cancelPreflight  context.CancelFunc
 	step             *ui.Signal[int]
 	project          *ui.Signal[projectSummary]
 	targets          *ui.Signal[[]localstate.Host]
@@ -332,13 +333,7 @@ func (a *App) selectReleaseProject(project projectSummary) {
 		ctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
 		defer cancel()
 		ids, err := store.ProjectTargets(ctx, project.ID)
-		targets := make([]localstate.Host, 0, len(ids))
-		for _, id := range ids {
-			index := slices.IndexFunc(hosts, func(host localstate.Host) bool { return host.ID == id })
-			if index >= 0 {
-				targets = append(targets, hosts[index])
-			}
-		}
+		targets := orderedTargets(ids, hosts)
 		mygo.RunOnMain(func() {
 			a.release.readingTargets.Set(false)
 			a.release.busy.Set(false)
@@ -350,6 +345,78 @@ func (a *App) selectReleaseProject(project projectSummary) {
 			a.reviewRelease()
 		})
 	}()
+}
+
+func orderedTargets(ids []int64, hosts []localstate.Host) []localstate.Host {
+	byID := make(map[int64]localstate.Host, len(hosts))
+	for _, host := range hosts {
+		byID[host.ID] = host
+	}
+	ordered := make([]localstate.Host, 0, len(ids))
+	for _, id := range ids {
+		if host, ok := byID[id]; ok {
+			ordered = append(ordered, host)
+		}
+	}
+	return ordered
+}
+
+func (a *App) refreshReleaseBindings(projectID int64, ids []int64) {
+	if a.release.step.Get() != releaseConfirmStep || a.release.project.Get().ID != projectID {
+		return
+	}
+	a.release.targets.Set(orderedTargets(ids, a.hosts.entries.Get()))
+	a.setReleaseBatchTargets(orderedTargets(ids, a.release.batchHosts.Get()))
+	a.release.review.Set(nil)
+	a.release.adjustingTargets.Set(true)
+	a.release.message.Set("bindings-changed")
+}
+
+func (a *App) refreshReleaseLabels(hosts []localstate.Host) {
+	if a.release.step.Get() != releaseConfirmStep {
+		return
+	}
+	byID := make(map[int64]localstate.Host, len(hosts))
+	for _, host := range hosts {
+		byID[host.ID] = host
+	}
+	connectionChanged := false
+	refresh := func(host localstate.Host) localstate.Host {
+		if current, ok := byID[host.ID]; ok {
+			if !sameConnection(host, current) {
+				connectionChanged = true
+			}
+			return current
+		}
+		return host
+	}
+	refreshList := func(original []localstate.Host) []localstate.Host {
+		rows := slices.Clone(original)
+		for index, host := range rows {
+			rows[index] = refresh(host)
+		}
+		return rows
+	}
+	a.release.targets.Set(refreshList(a.release.targets.Get()))
+	a.release.batchHosts.Set(refreshList(a.release.batchHosts.Get()))
+	a.release.host.Set(refresh(a.release.host.Get()))
+	if previous := a.release.review.Get(); previous != nil {
+		updated := *previous
+		updated.host = refresh(previous.host)
+		updated.check.jumpHosts = refreshList(previous.check.jumpHosts)
+		updated.batch = slices.Clone(previous.batch)
+		for index, target := range updated.batch {
+			updated.batch[index].Host = refresh(target.Host)
+			updated.batch[index].Check.jumpHosts = refreshList(target.Check.jumpHosts)
+		}
+		if connectionChanged {
+			a.release.review.Set(nil)
+			a.release.message.Set("host-changed")
+			return
+		}
+		updated.omittedHosts = omittedReleaseHosts(updated.boundIDs, hosts, updated.host, a.release.batchHosts.Get())
+		a.release.review.Set(&updated)
+	}
 }
 
 func (a *App) prepareReleaseTargets(project projectSummary, targets []localstate.Host) {
@@ -408,8 +475,16 @@ func (a *App) releaseTargets() {
 				for index := range options {
 					options[index] = strconv.Itoa(index + 1)
 				}
-				ui.Select(a.release.parallelism, options).Label(func() string { return a.t("并行度", "Parallelism") }).
-					Disabled(a.release.busy).Style(s.MaxWidth(120))
+				if len(selection) > hostPickerThreshold {
+					ui.Combobox(a.release.parallelism, options).Label(a.t("并行度", "Parallelism")).Disabled(a.release.busy).Style(s.Width(120))
+					ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
+						for _, value := range []string{"1", "2", "4", "8"} {
+							ui.Button(value).Disabled(a.release.busy).OnClick(func() { a.release.parallelism.Set(value) })
+						}
+					})
+				} else {
+					ui.Select(a.release.parallelism, options).Label(func() string { return a.t("并行度", "Parallelism") }).Disabled(a.release.busy).Style(s.MaxWidth(120))
+				}
 			})
 		}
 		ui.Dynamic(func() {
@@ -475,6 +550,7 @@ func (a *App) reviewReleaseVersion(fresh bool) {
 	}
 	host := hosts[index]
 	selectedBatch := slices.Clone(a.release.batchHosts.Get())
+	previousBindings := a.release.targets.Get()
 	parallelism, _ := strconv.Atoi(a.release.parallelism.Get())
 	parallelism = max(1, min(parallelism, len(selectedBatch)))
 	if len(selectedBatch) == 0 {
@@ -482,18 +558,29 @@ func (a *App) reviewReleaseVersion(fresh bool) {
 	}
 	progress := preflightProgress{stage: "project", checks: make([]preflightCheck, len(selectedBatch))}
 	a.release.preflight.Set(&progress)
+	operation, stop := context.WithCancel(a.ctx)
+	a.release.cancelPreflight = stop
 	a.release.busy.Set(true)
 	a.release.message.Set("")
 	store := a.store
 	go func() {
-		ctx, cancel := context.WithTimeout(a.ctx, 40*time.Second)
+		ctx, cancel := context.WithTimeout(operation, 40*time.Second)
 		defer cancel()
 		if needsReview, err := store.ProjectNeedsReview(ctx, project.ID); err != nil || needsReview {
 			a.finishReleaseReview(nil, "backup-review")
 			return
 		}
 		targets, err := store.ProjectTargets(ctx, project.ID)
-		if err != nil || !slices.Contains(targets, host.ID) {
+		if err != nil {
+			a.finishReleaseReview(nil, "database")
+			return
+		}
+		if !slices.EqualFunc(targets, previousBindings, func(id int64, entry localstate.Host) bool { return id == entry.ID }) {
+			mygo.RunOnMain(func() { a.refreshReleaseBindings(project.ID, targets) })
+			a.finishReleaseReview(nil, "bindings-changed")
+			return
+		}
+		if !slices.Equal(orderedTargets(targets, selectedBatch), selectedBatch) || selectedBatch[0].ID != host.ID {
 			a.finishReleaseReview(nil, "target")
 			return
 		}
@@ -535,7 +622,7 @@ func (a *App) reviewReleaseVersion(fresh bool) {
 			batch[index].Host = target
 		}
 		runStage := func(stage string) {
-			runPreflightStage(a.ctx, batch, stage, func(request context.Context, target batchTarget) releaseCheck {
+			runPreflightStage(operation, batch, stage, func(request context.Context, target batchTarget) releaseCheck {
 				if stage == "tags" {
 					target.Check.phase = checkReleaseTags(request, store, target.Host, &target.Check)
 					return target.Check
@@ -573,7 +660,7 @@ func (a *App) reviewReleaseVersion(fresh bool) {
 			}
 			update := &preflightProgress{stage: "registry", index: -1, checks: slices.Clone(checks)}
 			mygo.RunOnMain(func() { a.release.preflight.Set(update) })
-			request, done := context.WithTimeout(a.ctx, 40*time.Second)
+			request, done := context.WithTimeout(operation, 40*time.Second)
 			phase := preflightRegistry(request, registry, images)
 			done()
 			if phase != "" {
@@ -587,6 +674,14 @@ func (a *App) reviewReleaseVersion(fresh bool) {
 
 func (a *App) finishReleaseReview(review *releaseReview, message string) {
 	mygo.RunOnMain(func() {
+		if stop := a.release.cancelPreflight; stop != nil {
+			if a.release.message.Get() == "canceling" {
+				review = nil
+				message = "canceled-check"
+			}
+			stop()
+			a.release.cancelPreflight = nil
+		}
 		if review != nil {
 			review.reuseConfirmed = ui.NewSignal(false)
 		}
@@ -599,6 +694,14 @@ func (a *App) finishReleaseReview(review *releaseReview, message string) {
 }
 
 func (a *App) releaseConfirmation() {
+	ui.Show(func() bool { return a.release.preflight.Get() != nil }, func() {
+		a.namedAction(ui.Button(""), "close", func() string { return a.t("取消预检", "Cancel checks") }).Style(s.AlignSelf(s.End)).Disabled(func() bool { return a.release.message.Get() == "canceling" }).OnClick(func() {
+			if stop := a.release.cancelPreflight; stop != nil {
+				a.release.message.Set("canceling")
+				stop()
+			}
+		})
+	})
 	ui.Show(func() bool { return a.release.message.Get() != "" }, func() {
 		ui.Text(func() string { return a.releaseError(a.release.message.Get()) }).Style(s.TextColor(s.Palette.Danger)).Role(ui.RoleStatus)
 	})
@@ -660,7 +763,7 @@ func omittedReleaseHosts(bound []int64, hosts []localstate.Host, selected locals
 		}
 		index := slices.IndexFunc(hosts, func(host localstate.Host) bool { return host.ID == id })
 		if index >= 0 {
-			omitted = append(omitted, hosts[index].Name)
+			omitted = append(omitted, environmentHostLabel(hosts[index]))
 		}
 	}
 	return omitted
@@ -718,6 +821,12 @@ func (a *App) releaseError(phase string) string {
 		return a.t("仓库推送结果待核实，请检查仓库标签。", "Registry push outcome is unknown. Check the registry tags.")
 	case "registry-pull":
 		return a.t("仓库拉取结果待核实。若连接中断，请核对远端临时认证目录并轮换令牌。", "Registry pull outcome is unknown. If SSH was interrupted, check the temporary authentication directory and rotate the token.")
+	case "bindings-changed":
+		return a.t("项目绑定已变更，请按新顺序核对目标。新增主机默认不选。", "Bindings changed. Review the new order. New hosts are not selected.")
+	case "canceling":
+		return a.t("正在取消预检…", "Canceling checks…")
+	case "canceled-check":
+		return a.t("已取消预检。可调整目标或重新预检。", "Checks canceled. Adjust targets or retry.")
 	case "target":
 		return a.t("目标主机不在当前绑定中，请重新选择项目。", "The host is no longer bound. Select the project again.")
 	case "host-changed":

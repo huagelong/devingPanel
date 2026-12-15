@@ -38,6 +38,9 @@ func runPreflightStage(ctx context.Context, batch []batchTarget, stage string, i
 		if active == cap(results) {
 			receive()
 		}
+		if ctx.Err() != nil {
+			break
+		}
 		active++
 		report(index, true)
 		go func() {
@@ -64,13 +67,18 @@ type releaseCheck struct {
 	jumpHosts   []localstate.Host
 }
 
+func sameConnection(previous, current localstate.Host) bool {
+	previous.Name, previous.Group, previous.Note = current.Name, current.Group, current.Note
+	return previous == current
+}
+
 func (check releaseCheck) targetMatches(ctx context.Context, store *localstate.Store, host localstate.Host) bool {
 	hosts, err := store.Hosts(ctx)
-	if err != nil || !slices.Contains(hosts, host) {
+	if err != nil || !slices.ContainsFunc(hosts, func(current localstate.Host) bool { return sameConnection(host, current) }) {
 		return false
 	}
 	chain, ok := orderedJumpHosts(host, hosts)
-	return ok && slices.Equal(chain, check.jumpHosts)
+	return ok && slices.EqualFunc(chain, check.jumpHosts, sameConnection)
 }
 
 func checkReleaseTags(ctx context.Context, store *localstate.Store, host localstate.Host, check *releaseCheck) string {

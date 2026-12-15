@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/plugins/sqlite"
@@ -30,6 +31,7 @@ type ReleaseTask struct {
 	SkipUntilMS                       int64
 	CanResumeBatch                    bool
 	RegistryRef                       string
+	ComposeFailure                    string `json:"-"`
 }
 
 func (s *Store) DeploymentProjectKey(ctx context.Context, projectID int64) (string, error) {
@@ -113,8 +115,37 @@ func (s *Store) CreateReleaseTask(ctx context.Context, task ReleaseTask) (Releas
 }
 
 func (s *Store) CreateBatchTasks(ctx context.Context, batchID string, parallelism int, tasks []ReleaseTask) error {
+	return s.createBatchTasks(ctx, batchID, parallelism, tasks, nil)
+}
+
+func (s *Store) CreateReviewedBatch(ctx context.Context, batchID string, parallelism int, tasks []ReleaseTask, bindings []int64) error {
+	if len(tasks) == 0 || len(bindings) == 0 {
+		return errors.New("empty release plan")
+	}
+	next := 0
+	for _, id := range bindings {
+		if next < len(tasks) && tasks[next].HostID == id && tasks[next].ProjectID == tasks[0].ProjectID {
+			next++
+		}
+	}
+	if next != len(tasks) {
+		return errors.New("release order does not match bindings")
+	}
+	return s.createBatchTasks(ctx, batchID, parallelism, tasks, bindings)
+}
+
+func (s *Store) createBatchTasks(ctx context.Context, batchID string, parallelism int, tasks []ReleaseTask, bindings []int64) error {
 	started := time.Now().UnixMilli()
 	statements := []sqlite.Statement{{SQL: "INSERT INTO release_batches(id,parallelism) VALUES(?,?)", Args: []any{batchID, parallelism}}}
+	if bindings != nil {
+		ordered, err := json.Marshal(bindings)
+		if err != nil {
+			return err
+		}
+		statements[0] = sqlite.Statement{SQL: `INSERT INTO release_batches(id,parallelism)
+			VALUES(?, CASE WHEN (SELECT json_group_array(host_id) FROM
+			(SELECT host_id FROM project_targets WHERE project_id=? ORDER BY position))=? THEN ? END)`, Args: []any{batchID, tasks[0].ProjectID, string(ordered), parallelism}}
+	}
 	for index, task := range tasks {
 		task.StartedMS = started
 		insert, err := releaseInsert(task)
@@ -251,6 +282,10 @@ func (s *Store) ReadReleaseTasks(ctx context.Context) ([]ReleaseTask, error) {
 	return s.readReleaseTasks(ctx, "", "ORDER BY release_tasks.id DESC LIMIT 50")
 }
 
+func (s *Store) ReadBatchResults(ctx context.Context, batchID string) ([]ReleaseTask, error) {
+	return s.readReleaseTasks(ctx, "", `WHERE release_batch_targets.batch_id=? ORDER BY release_batch_targets.position`, batchID)
+}
+
 func (s *Store) ReadReleaseHistory(ctx context.Context) ([]ReleaseTask, error) {
 	return s.readReleaseTasks(ctx, `WITH history_records AS (
 		SELECT max(t.id) AS newest_id,b.batch_id,
@@ -306,6 +341,43 @@ func (s *Store) ReadProjectReleasePage(ctx context.Context, projectID int64, pag
 	return tasks, total, err
 }
 
+func (s *Store) ReadHistoryPage(ctx context.Context, query, result string, page, pageSize int) ([]ReleaseTask, int, error) {
+	if pageSize < 1 || page < 0 {
+		return nil, 0, errors.New("invalid release page")
+	}
+	var args []any
+	match := "1"
+	for _, term := range strings.Fields(query) {
+		match += ` AND instr(lower(t.project_name||' '||t.host||' '||t.tag||' '||t.created_at),lower(?))>0`
+		args = append(args, term)
+	}
+	if result != "" {
+		match += " AND t.result=?"
+		args = append(args, result)
+	}
+	prefix := `WITH records AS (
+		SELECT max(t.id) AS newest_id,b.batch_id,
+		max(t.result IN ('unknown','pending','running') OR coalesce(c.state,'')='unknown') AS unfinished
+		FROM release_tasks t LEFT JOIN release_batch_targets b ON b.task_id=t.id
+		LEFT JOIN release_cleanup c ON c.task_id=t.id
+		GROUP BY b.batch_id,CASE WHEN b.batch_id IS NULL THEN t.id END
+		HAVING max(` + match + `)) `
+	rows, err := s.db.Query(ctx, prefix+"SELECT count(*) FROM records", args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	total := int(rows.Values[0][0].(int64))
+	if total == 0 {
+		return nil, 0, nil
+	}
+	page = min(page, (total-1)/pageSize)
+	tasks, err := s.readReleaseTasks(ctx, prefix+`, visible AS (
+		SELECT newest_id,batch_id FROM records ORDER BY unfinished DESC,newest_id DESC LIMIT ? OFFSET ?
+	) `, `WHERE EXISTS (SELECT 1 FROM visible v WHERE v.newest_id=release_tasks.id OR v.batch_id=release_batch_targets.batch_id)
+	ORDER BY release_tasks.id DESC`, append(args, pageSize, page*pageSize)...)
+	return tasks, total, err
+}
+
 func (s *Store) ReadReleaseDetails(ctx context.Context, id int64) ([]ReleaseTask, error) {
 	return s.readReleaseTasks(ctx, `WITH selected AS (
 		SELECT t.id,t.project_id,b.batch_id FROM release_tasks t LEFT JOIN release_batch_targets b ON t.id=b.task_id WHERE t.id=?
@@ -324,7 +396,11 @@ func (s *Store) readReleaseTasks(ctx context.Context, prefix, suffix string, arg
 		coalesce(release_batch_targets.host_id,nullif(release_tasks.host_id,0),
 			(SELECT host_id FROM release_remote WHERE task_id=release_tasks.id),0),
 		coalesce(release_batch_skips.undo_until_ms,0),
-		release_tasks.result='pending' AND release_tasks.id IN (`+resumableBatchTargets+`), release_tasks.omitted_hosts, release_tasks.registry_ref
+		release_tasks.result='pending' AND release_tasks.id IN (`+resumableBatchTargets+`), release_tasks.omitted_hosts, release_tasks.registry_ref,
+		CASE WHEN release_tasks.result IN ('failed','unknown') THEN coalesce((
+			SELECT CASE WHEN event.phase='compose-failure' THEN event.result ELSE '' END
+			FROM release_events event WHERE event.task_id=release_tasks.id AND event.phase<>'cleanup'
+			ORDER BY event.id DESC LIMIT 1 OFFSET 1), '') ELSE '' END
 		FROM release_tasks LEFT JOIN release_rollbacks ON release_tasks.id=release_rollbacks.task_id
 		LEFT JOIN release_materials ON release_tasks.id=release_materials.task_id
 		LEFT JOIN release_cleanup ON release_tasks.id=release_cleanup.task_id
@@ -349,6 +425,7 @@ func (s *Store) readReleaseTasks(ctx context.Context, prefix, suffix string, arg
 			HostID:         row[19].(int64),
 			SkipUntilMS:    row[20].(int64),
 			CanResumeBatch: row[21].(int64) != 0, RegistryRef: row[23].(string),
+			ComposeFailure: row[24].(string),
 		}
 		if err := json.Unmarshal([]byte(row[6].(string)), &task.Images); err != nil {
 			return nil, fmt.Errorf("decode images for release task %d: %w", task.ID, err)

@@ -195,9 +195,13 @@ func (a *App) selectContainerHost(id int64) {
 
 func (a *App) containerInventoryView(selectedHost func() localstate.Host, result *ui.Signal[*containerInventory], refresh, hostControl func()) {
 	query := ui.NewSignal("")
+	imageQuery := ui.NewSignal("")
+	imageFilter := ui.NewSignal(0)
 	selected := ui.NewMemo(selectedHost)
 	ui.Watch(selected.Get, func(_, _ localstate.Host) {
 		query.Set("")
+		imageQuery.Set("")
+		imageFilter.Set(0)
 	})
 	ui.Row().Style(s.Gap(16), s.Wrap(true), s.Align(s.Center), s.Padding(0, 0, 8),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border)).Children(func() {
@@ -230,13 +234,56 @@ func (a *App) containerInventoryView(selectedHost func() localstate.Host, result
 							Disabled(func() bool { return inventory.updating() || a.containerBusy.Get() || a.releaseWorkInProgress() }).
 							OnClick(func() { a.requestImageCleanup(host, inventory) })
 					})
-					a.containerInventoryRows(inventory, true, host, false)
+					a.filteredImageList(inventory, host, imageQuery, imageFilter)
 				})
 			} else if len(inventory.containers) == 0 {
 				a.notice("此主机暂无容器", "No containers on this host")
 			} else {
 				a.filteredContainerList(inventory, host, query)
 			}
+		})
+	})
+}
+
+func (a *App) filteredImageList(inventory *containerInventory, host localstate.Host, query *ui.Signal[string], filter *ui.Signal[int]) {
+	ui.Column().Style(s.Padding(0, 16, 12), s.Gap(8)).Children(func() {
+		a.inventorySearch(query, func() string { return a.t("搜索镜像名、标签或 ID", "Search image name, tag or ID") })
+		labels := []string{a.t("全部", "All"), a.t("已引用", "Referenced"), a.t("未使用", "Unused"), a.t("悬空", "Dangling"), a.t("其他", "Other")}
+		categories := make([]int, len(inventory.images))
+		counts := make([]int, len(labels))
+		counts[0] = len(inventory.images)
+		for index, image := range inventory.images {
+			category := 4
+			switch {
+			case inventory.usedImages[image.ID] || protectedImageID(inventory.imageProtection, image.ID) || inventory.imageProtection[image.reference()]:
+				category = 1
+			case image.untagged():
+				category = 3
+			case a.imageProtectionReason(image, inventory) == "":
+				category = 2
+			}
+			categories[index] = category
+			counts[category]++
+		}
+		ui.Row().Style(s.Wrap(true), s.Gap(8)).Children(func() {
+			for index, label := range labels {
+				underlineTab(func() string { return fmt.Sprintf("%s %d", label, counts[index]) }, func() bool { return filter.Get() == index }, func() { filter.Set(index) })
+			}
+		})
+		ui.Dynamic(func() {
+			terms := strings.Fields(strings.ToLower(query.Get()))
+			current := *inventory
+			current.images = nil
+			for index, image := range inventory.images {
+				if (filter.Get() == 0 || filter.Get() == categories[index]) && matchesInventory(image.reference()+" "+image.ID, terms) {
+					current.images = append(current.images, image)
+				}
+			}
+			if len(current.images) == 0 && len(inventory.images) > 0 {
+				ui.Text(a.t("没有匹配的镜像", "No matching images")).Style(muted)
+				return
+			}
+			a.containerInventoryRows(&current, true, host, false)
 		})
 	})
 }

@@ -17,7 +17,7 @@ func (a *App) diskCleanupDialog(review *ui.Signal[*cleanupReview], execute func(
 		a.renderDialog(dialog, dialogLayout{
 			title: func() string { return heading }, close: closeDialog,
 			content: func() {
-				dialogTarget(item.host.Name, item.host.NetworkAddress())
+				dialogTarget(item.host.Name, accountAddress(item.host))
 				if item.confirming {
 					dialogWarning(a.t("清理可能影响其他项目，也可能删除用于回滚的无标签镜像。", "Cleanup may affect other projects and remove untagged rollback images."),
 						a.t("未被容器引用的无标签镜像会被清理。如需清理发布历史镜像，请前往设置。", "Untagged images that no container references will be removed. Use Settings to clean up release history images."))

@@ -123,7 +123,7 @@ func (a *App) configureMirror(host localstate.Host, mirror string) {
 	}
 	store := a.store
 	a.maintenanceBusy.Set(true)
-	target := host.Name + " · " + host.NetworkAddress()
+	target := environmentHostLabel(host)
 	a.hosts.message.Set(target + a.t(" · 正在检查镜像源配置", " · Checking mirror configuration"))
 	options := mygo.MessageOptions{Parent: a.window, Title: a.t("替换镜像源并重启 Docker？", "Replace mirrors and restart Docker?"), Message: target + "\n" + mirror,
 		Detail: a.t("将替换全部 registry-mirrors，保留其他配置并重启 Docker。镜像源能看到拉取请求并影响镜像内容。请确认地址可信，且无人同时修改配置。", "Replaces all registry-mirrors, keeps other settings and restarts Docker. The mirror sees pull requests and can affect content. Verify trust and exclusive access."), Buttons: []string{a.t("取消", "Cancel"), a.t("替换并重启", "Replace and restart")}, DestructiveButtons: []int{1}}

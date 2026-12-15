@@ -71,6 +71,8 @@ func (progress *preflightProgress) counts() (int, int) {
 }
 
 func (a *App) preflightPanel() {
+	failedOnly := ui.NewSignal(false)
+	page := ui.NewSignal(0)
 	ui.Dynamic(func() {
 		progress := a.release.preflight.Get()
 		if progress == nil {
@@ -95,10 +97,44 @@ func (a *App) preflightPanel() {
 				ui.Text(fmt.Sprintf(a.t("已检查 %d/%d 项", "%d/%d checks"), completed, total)).Style(muted)
 			})
 			ui.ProgressBar(func() float64 { return float64(completed) / float64(total) }).Label(stage).Style(s.Width(s.Fill), s.TextColor(a.linkColor))
-			for index, host := range a.release.batchHosts.Get() {
-				if index >= len(progress.checks) {
+			var failed, active, passed int
+			var indexes []int
+			for index, check := range progress.checks {
+				failure := check.phase != "" && check.phase != "ready" && !check.active
+				switch {
+				case failure:
+					failed++
+				case check.active:
+					active++
+				case check.tagsDone:
+					passed++
+				}
+				if !failedOnly.Get() || failure {
+					indexes = append(indexes, index)
+				}
+			}
+			const pageSize = 12
+			current := min(page.Get(), (len(indexes)-1)/pageSize)
+			if len(progress.checks) > hostPickerThreshold {
+				ui.Text(fmt.Sprintf(a.t("通过 %d · 失败 %d · 检查中 %d · 等待 %d", "Passed %d · Failed %d · Checking %d · Waiting %d"), passed, failed, active, len(progress.checks)-failed-active-passed)).Style(muted)
+				ui.Row().Style(s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
+					ui.Checkbox(failedOnly, a.t("只看失败", "Failures only")).OnChange(func() { page.Set(0) })
+					if len(indexes) > pageSize {
+						ui.Text(fmt.Sprintf("%d / %d", current+1, (len(indexes)+pageSize-1)/pageSize))
+						a.secondaryIcon("back", "上一页", "Previous").Disabled(current == 0).OnClick(func() { page.Set(current - 1) })
+						a.secondaryIcon("next", "下一页", "Next").Disabled((current+1)*pageSize >= len(indexes)).OnClick(func() { page.Set(current + 1) })
+					}
+				})
+				if len(indexes) == 0 {
+					ui.Text(a.t("暂无失败项", "No failures yet")).Style(muted)
+				}
+			}
+			hosts := a.release.batchHosts.Get()
+			for _, index := range indexes[current*pageSize : min(len(indexes), (current+1)*pageSize)] {
+				if index >= len(hosts) {
 					break
 				}
+				host := hosts[index]
 				check := progress.checks[index]
 				text, tone := a.t("等待检查", "Waiting"), s.Palette.TextMuted
 				switch {
@@ -118,7 +154,7 @@ func (a *App) preflightPanel() {
 						} else {
 							ui.Icon(shellIcons["server"]).Style(muted, s.Width(16), s.Height(16))
 						}
-						ui.Text(host.Name+" · "+host.NetworkAddress()).Style(s.Grow(1), s.MinWidth(0))
+						ui.Text(environmentHostLabel(host)).Style(s.Grow(1), s.MinWidth(0))
 						ui.Text(text).Style(s.TextColor(tone), s.NoShrink(true))
 					})
 					if check.phase != "" && check.phase != "ready" {
@@ -138,8 +174,13 @@ func (a *App) releaseConfirmationSummary() {
 					Disabled(a.release.busy).OnClick(a.reviewRelease)
 			})
 			ui.Show(delayedBusy(func() bool { return a.release.preflight.Get() != nil }), a.preflightPanel, func() {
-				for _, host := range a.release.batchHosts.Get() {
-					ui.Text(host.Name + " · " + host.NetworkAddress())
+				hosts := a.release.batchHosts.Get()
+				if len(hosts) > hostPickerThreshold {
+					ui.Text(fmt.Sprintf(a.t("已选 %d 台主机，可在「调整目标」中查看", "%d hosts selected. Open Adjust targets to view them."), len(hosts))).Style(muted)
+				} else {
+					for _, host := range hosts {
+						ui.Text(environmentHostLabel(host))
+					}
 				}
 			})
 			return
@@ -165,7 +206,7 @@ func (a *App) releaseConfirmationSummary() {
 				if len(hostsByReason[reason]) == 0 {
 					reasons = append(reasons, reason)
 				}
-				hostsByReason[reason] = append(hostsByReason[reason], target.Host.Name)
+				hostsByReason[reason] = append(hostsByReason[reason], environmentHostLabel(target.Host))
 			}
 			for _, service := range target.Check.services {
 				if !slices.Contains(services, service) {
@@ -189,7 +230,11 @@ func (a *App) releaseConfirmationSummary() {
 				ui.Column().Style(s.Grow(1), s.Basis(s.Percent(75)), s.MinWidth(0), s.Gap(6)).Children(func() {
 					for _, reason := range reasons {
 						if names := hostsByReason[reason]; len(names) > 0 && len(names) < len(targets) {
-							reason = strings.Join(names, " / ") + " · " + reason
+							if len(names) > 3 {
+								reason = fmt.Sprintf(a.t("%d 台主机 · %s", "%d hosts · %s"), len(names), reason)
+							} else {
+								reason = strings.Join(names, " / ") + " · " + reason
+							}
 						}
 						ui.Text(reason).Style(s.TextColor(s.Palette.Warning))
 					}
@@ -211,7 +256,7 @@ func (a *App) releaseConfirmationSummary() {
 			return s.Columns(s.Repeat(1, s.Fr(1).Min(0)))
 		})).Children(func() {
 			a.releaseVersionFacts(review, services, images, reused)
-			a.releaseTargetFacts(targets, review.parallelism)
+			a.releaseTargetFacts(targets, review)
 		})
 		ui.Text(func() string {
 			return a.t("发布会更新远端服务。启动前保留目标主机最近 7 个历史 Compose 项目，清理符合条件的旧网络、容器及其可写层。镜像和卷会保留。",
@@ -268,7 +313,7 @@ func (a *App) releaseVersionFacts(review *releaseReview, services, images []stri
 	})
 }
 
-func (a *App) releaseTargetFacts(targets []batchTarget, parallelism int) {
+func (a *App) releaseTargetFacts(targets []batchTarget, review *releaseReview) {
 	ui.Column().Style(reviewSection).Children(func() {
 		ui.Text(func() string {
 			return fmt.Sprintf(a.t("本次发布到 %d 台主机", "Release to %d hosts"), len(targets))
@@ -288,15 +333,19 @@ func (a *App) releaseTargetFacts(targets []batchTarget, parallelism int) {
 			rows()
 		}
 		ui.Box().Style(s.Columns(s.Tracks(s.Fr(2).Min(0), s.Fr(1).Min(0))), s.Gap(16)).Children(func() {
-			a.releaseReviewFact("传输方式", "Transfer method", "SSH save / SFTP / load")
-			a.releaseReviewFact("并行度", "Parallelism", strconv.Itoa(max(1, parallelism)))
+			method := a.t("SSH 直传", "Direct SSH")
+			if review.registry.Enabled {
+				method = a.t("镜像仓库", "Image registry")
+			}
+			a.releaseReviewFact("传输方式", "Transfer method", method)
+			a.releaseReviewFact("并行度", "Parallelism", strconv.Itoa(max(1, review.parallelism)))
 		})
 	})
 }
 
 func (a *App) releaseTargetRow(position int, target batchTarget, narrow func() bool) {
 	name := fmt.Sprintf("%d. %s", position, target.Host.Name)
-	address, platform := target.Host.NetworkAddress(), strings.TrimPrefix(target.Check.platform, "linux/")
+	address, platform := accountAddress(target.Host), strings.TrimPrefix(target.Check.platform, "linux/")
 	if platform == "" {
 		platform = "—"
 	}
@@ -326,7 +375,7 @@ func (a *App) releaseTargetRow(position int, target batchTarget, narrow func() b
 			if compact {
 				badge()
 			}
-			ui.Text(address).Style(muted, s.Font("monospace"), s.FontSize(12))
+			ui.Text(address).Style(muted, s.Font("monospace"), s.FontSize(12), s.BreakAll(true))
 			ui.Text(platform).Style(muted, s.FontSize(12), s.Dynamic(func() s.Attr {
 				if compact {
 					return s.JustifySelf(s.End)

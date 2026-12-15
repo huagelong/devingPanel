@@ -189,7 +189,7 @@ func (a *App) dashboardHostRow(host localstate.Host, sample localstate.HostSnaps
 			dashboardUsage(a.t("内存", "Memory"), sample.MemoryPercent, available, violet)
 			dashboardUsage(a.t("磁盘", "Disk"), sample.RootDiskPercent, available, orange)
 		})
-		if !sample.CollectedAt.IsZero() && (!available || time.Since(sample.CollectedAt) > max(time.Minute, 2*time.Duration(a.resourceInterval.Get())*time.Second)) {
+		if !sample.CollectedAt.IsZero() {
 			ui.Text(a.t("采样于 ", "Sampled ")+sample.CollectedAt.Local().Format("01-02 15:04")).Style(muted, s.FontSize(12))
 		}
 	})

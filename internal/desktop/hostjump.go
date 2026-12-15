@@ -94,6 +94,29 @@ func (a *App) hostJumpFields(form *hostForm) {
 				})
 			})
 		}
+		if len(hosts) > hostPickerThreshold {
+			options := []string{}
+			values := map[string]string{}
+			bound := strings.Split(ids, ",")
+			for _, host := range hosts {
+				value := strconv.FormatInt(host.ID, 10)
+				if host.ID == form.record.ID || slices.Contains(bound, value) {
+					continue
+				}
+				label := environmentHostLabel(host) + " · " + a.hostGroupLabel(host.Group) + " · #" + value
+				options = append(options, label)
+				values[label] = value
+			}
+			choice := ui.NewSignal("")
+			label := a.t("添加跳板主机", "Add jump host")
+			ui.Combobox(choice, options).Placeholder(label).Label(label).Disabled(func() bool { return form.busy.Get() || len(options) == 0 }).OnChange(func() {
+				value := values[choice.Peek()]
+				if value != "" {
+					form.jumpIDs.Set(strings.TrimPrefix(ids+","+value, ","))
+				}
+			})
+			return
+		}
 		a.secondaryIcon("plus", "添加跳板主机", "Add jump host").
 			Disabled(form.busy).Style(s.AlignSelf(s.Start)).PopoverMenuButton(func(menu *ui.Menu) {
 			for _, host := range hosts {

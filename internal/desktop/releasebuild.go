@@ -53,7 +53,7 @@ func (a *App) runLocalBuild(store *localstate.Store, project localstate.Project,
 		return
 	}
 	task := localstate.ReleaseTask{
-		ProjectID: project.ID, Project: manifest.Name, HostID: review.host.ID, Host: review.host.Name + " · " + review.host.NetworkAddress(),
+		ProjectID: project.ID, Project: manifest.Name, HostID: review.host.ID, Host: environmentHostLabel(review.host),
 		Tag: review.tag, Platform: review.check.platform, Images: review.check.images,
 		OmittedHosts: review.omittedHosts,
 		RegistryRef:  review.registry.CredentialRef,
@@ -149,7 +149,7 @@ func refreshBuildInputs(parent context.Context, store *localstate.Store, project
 	if check.phase != "ready" {
 		return projectconfig.Manifest{}, check.phase
 	}
-	if !slices.Equal(check.jumpHosts, review.check.jumpHosts) {
+	if !slices.EqualFunc(check.jumpHosts, review.check.jumpHosts, sameConnection) {
 		return projectconfig.Manifest{}, "host-changed"
 	}
 	if !maps.Equal(check.environment, review.check.environment) {

@@ -20,7 +20,7 @@ import (
 func (a *App) releaseResultLog(id int64, targets func() []localstate.ReleaseTask) {
 	expanded := func() bool { return a.release.openReleaseLog.Get() == id }
 	ui.Column().Style(panel, s.Padding(12), s.Gap(8)).Children(func() {
-		a.toolIcon("logs", "构建日志", "Build log").Style(s.AlignSelf(s.Start)).OnClick(func() {
+		a.namedAction(ui.ButtonBase().Style(ghostStyle), "logs", func() string { return a.t("构建日志", "Build log") }).Style(s.AlignSelf(s.Start)).OnClick(func() {
 			if expanded() {
 				a.release.openReleaseLog.Set(0)
 			} else {
@@ -135,6 +135,9 @@ func (a *App) releaseLogText(lines []releaseLogLine) string {
 }
 
 func (a *App) releaseEventLabel(event localstate.ReleaseEvent) string {
+	if event.Phase == localstate.ComposeFailureEvent {
+		return a.composeFailureText(event.Result)
+	}
 	if event.Phase == localstate.DockerBuildEvent {
 		return event.Result
 	}

@@ -36,6 +36,11 @@ func TestReviewPageInteractions(t *testing.T) {
 			if panel.HasText("node-6") || panel.Click("展开其余 2 项") != nil || !panel.HasText("node-6") || panel.Click("收起") != nil || panel.HasText("node-6") {
 				t.Fatal(panel.Texts())
 			}
+			history.Set(&dashboardHistory{latest: []localstate.ReleaseTask{{ID: 1, Project: "shop", Result: "unknown"}}})
+			panel.Frame()
+			if !panel.HasText("shop") || panel.HasText("node-4") {
+				t.Fatal("host alerts displaced the release that needs verification")
+			}
 			editor := makeProjectEditor(localstate.Project{ID: 7, Directory: t.TempDir()}, projectconfig.Manifest{}, nil, nil)
 			editor.tab.Set("environment")
 			form := &editor.environment
@@ -62,6 +67,19 @@ func TestReviewPageInteractions(t *testing.T) {
 				t.Fatal(version.Texts())
 			}
 		})
+	}
+}
+
+func TestRegistryReviewShowsCorrectTransferMethod(t *testing.T) {
+	app := New(t.Context())
+	app.release.review.Set(&releaseReview{
+		host: inventoryFixture()[0], check: releaseCheck{phase: "ready"},
+		registry: localstate.RegistrySettings{Enabled: true, Address: "registry.example.com"},
+	})
+	tester := ui.NewTester(app.releaseConfirmationSummary, 390, 1000)
+	defer tester.Close()
+	if !tester.HasText("传输方式 · 镜像仓库 · registry.example.com") || !tester.HasText("镜像仓库") || tester.HasText("SSH 直传") {
+		t.Fatal(tester.Texts())
 	}
 }
 

@@ -829,6 +829,64 @@ func TestReleaseTimingPersistsWithFinalResult(t *testing.T) {
 	}
 }
 
+func TestReviewedBatchRejectsStaleBindingsAndWrongOrder(t *testing.T) {
+	ctx := t.Context()
+	store, err := Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	project, err := store.ImportProject(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []int64
+	for _, name := range []string{"first", "second", "third"} {
+		host, err := store.AddHost(ctx, Host{Name: name, Address: name + ".invalid"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, host.ID)
+	}
+	if err := store.SaveProjectTargets(ctx, project.ID, ids); err != nil {
+		t.Fatal(err)
+	}
+	tasks := []ReleaseTask{{HostID: ids[0], ProjectID: project.ID, Host: "first", Result: "failed"}, {HostID: ids[2], ProjectID: project.ID, Host: "third", Result: "healthy"}}
+	if err := store.CreateReviewedBatch(ctx, "stale", 1, tasks, []int64{ids[0], ids[2]}); err == nil {
+		t.Fatal("stale bindings accepted")
+	}
+	if err := store.CreateReviewedBatch(ctx, "wrong", 1, []ReleaseTask{tasks[1], tasks[0]}, ids); err == nil {
+		t.Fatal("wrong order accepted")
+	}
+	if err := store.CreateReviewedBatch(ctx, "correct", 1, tasks, ids); err != nil {
+		t.Fatal(err)
+	}
+	rows, total, err := store.ReadHistoryPage(ctx, "first", "failed", 0, 20)
+	if err != nil || total != 1 || len(rows) != 2 || rows[1].HostID != ids[0] || rows[1].Position != 1 || rows[0].Position != 2 {
+		t.Fatalf("incomplete history: %v %d %v", err, total, rows)
+	}
+	if _, total, err = store.ReadHistoryPage(ctx, "", "", 0, 20); err != nil || total != 1 {
+		t.Fatalf("unexpected batch count: %d %v", total, err)
+	}
+}
+
+func TestReleaseResultsKeepAllHostsInLargeBatch(t *testing.T) {
+	ctx := t.Context()
+	store, err := Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	batch := make([]ReleaseTask, 51)
+	if err := store.CreateBatchTasks(ctx, "large-batch", 1, batch); err != nil {
+		t.Fatal(err)
+	}
+	results, err := store.ReadBatchResults(ctx, "large-batch")
+	if err != nil || len(results) != len(batch) || results[0].ID != batch[0].ID || results[50].ID != batch[50].ID {
+		t.Fatalf("lost the first host after refreshing batch results: %d targets, %v", len(results), err)
+	}
+}
+
 func TestGlobalReleaseHistoryKeepsBatchAtRecordLimit(t *testing.T) {
 	ctx := t.Context()
 	store, err := Open(ctx, t.TempDir())
@@ -848,6 +906,13 @@ func TestGlobalReleaseHistoryKeepsBatchAtRecordLimit(t *testing.T) {
 	history, err := store.ReadReleaseHistory(ctx)
 	if err != nil || len(history) != 51 || history[49].ID != batch[1].ID || history[50].ID != batch[0].ID {
 		t.Fatalf("global history split the batch at the record limit: %d targets, %v", len(history), err)
+	}
+	if _, err := store.CreateReleaseTask(ctx, ReleaseTask{ProjectID: 2}); err != nil {
+		t.Fatal(err)
+	}
+	history, total, err := store.ReadHistoryPage(ctx, "", "", 2, 20)
+	if err != nil || total != 51 || len(history) != 12 || history[11].ID != batch[0].ID {
+		t.Fatalf("last page: %d rows, total %d: %v", len(history), total, err)
 	}
 }
 

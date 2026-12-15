@@ -90,9 +90,9 @@ func (a *App) hostPicker(rows []localstate.Host, selected func() []int64, update
 				for _, host := range matches {
 					checked := ui.NewSignal(false)
 					ui.Watch(func() bool { return (*selection.Get())[host.ID] }, func(value, _ bool) { checked.Set(value) })
-					label := host.Name + " · " + host.NetworkAddress()
+					label := environmentHostLabel(host)
 					if large {
-						label = environmentHostLabel(host) + " · " + a.hostGroupLabel(host.Group)
+						label += " · " + a.hostGroupLabel(host.Group)
 					}
 					ui.Checkbox(checked, label).Disabled(disabled).OnChange(func() { apply([]localstate.Host{host}, checked.Get()) })
 				}

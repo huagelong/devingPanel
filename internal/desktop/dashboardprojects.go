@@ -28,6 +28,8 @@ func (a *App) projectIssue(row dashboardProject) string {
 		return a.t("恢复后待复核", "Review restored project")
 	case editor != nil && editor.record.ID == row.entry.ID && editor.dirty():
 		return a.t("请先保存项目修改", "Save project changes first")
+	case row.entry.timedOut:
+		return a.t("读取超时，请打开项目重试", "Read timed out. Open the project to retry.")
 	case !row.valid:
 		return a.t("请检查项目配置文件", "Check project configuration files")
 	case row.targets == 0:
@@ -42,14 +44,58 @@ type projectListStatus struct {
 	err      error
 }
 
+func checkProjectFiles(ctx context.Context, entries []projectSummary, load func(string) (string, bool)) {
+	jobs := make(chan int, len(entries))
+	for index, entry := range entries {
+		if time.Since(entry.checkedAt) >= time.Minute {
+			jobs <- index
+		}
+	}
+	close(jobs)
+	if len(jobs) == 0 {
+		return
+	}
+	completed := make(chan int, len(jobs))
+	results := slices.Clone(entries)
+	remaining := len(jobs)
+	for range min(4, remaining) {
+		go func() {
+			for index := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				row := &results[index]
+				row.name, row.valid = load(row.Directory)
+				row.timedOut = false
+				row.checkedAt = time.Now()
+				completed <- index
+			}
+		}()
+	}
+	for range remaining {
+		select {
+		case <-ctx.Done():
+			if ctx.Err() == context.DeadlineExceeded {
+				now := time.Now()
+				for index, row := range entries {
+					if now.Sub(row.checkedAt) >= time.Minute {
+						entries[index].checkedAt = now
+						entries[index].valid = false
+						entries[index].timedOut = true
+					}
+				}
+			}
+			return
+		case index := <-completed:
+			entries[index] = results[index]
+		}
+	}
+}
+
 func (a *App) watchProjectListStatus() *ui.Signal[*projectListStatus] {
 	status := ui.NewSignal[*projectListStatus](nil)
 	ui.Effect(func() {
-		switch a.page.Get() {
-		case overview, projects, deploy:
-		default:
-			return
-		}
+		a.page.Get()
 		if !a.dataReady() || a.projects.loadFailed.Get() || a.store == nil {
 			return
 		}
@@ -59,31 +105,35 @@ func (a *App) watchProjectListStatus() *ui.Signal[*projectListStatus] {
 			return
 		}
 		store := a.store
-		ctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
+		active, cancel := context.WithCancel(a.ctx)
 		ui.OnCleanup(cancel)
 		go func() {
+			ctx, done := context.WithTimeout(active, 5*time.Second)
+			defer done()
 			statuses, err := store.ProjectStatuses(ctx)
+			if err == nil {
+				checkProjectFiles(ctx, entries, func(directory string) (string, bool) {
+					manifest, _, loadErr := projectconfig.Load(directory)
+					return manifest.Name, loadErr == nil
+				})
+			}
 			rows := make([]dashboardProject, 0, len(entries))
 			byID := make(map[int64]dashboardProject, len(entries))
 			for _, entry := range entries {
-				if err != nil || ctx.Err() != nil {
+				if err != nil || ctx.Err() == context.Canceled {
 					break
 				}
-				manifest, _, loadErr := projectconfig.Load(entry.Directory)
-				if loadErr == nil {
-					entry.name = manifest.Name
-				}
 				current := statuses[entry.ID]
-				row := dashboardProject{entry, current.Targets, loadErr == nil, current.NeedsReview}
+				row := dashboardProject{entry, current.Targets, entry.valid && time.Since(entry.checkedAt) < time.Minute, current.NeedsReview}
 				rows = append(rows, row)
 				byID[entry.ID] = row
 			}
-			if err == nil {
-				err = ctx.Err()
-			}
 			mygo.RunOnMain(func() {
-				if ctx.Err() != context.Canceled {
+				if active.Err() == nil {
 					status.Set(&projectListStatus{projects: rows, byID: byID, err: err})
+					if err == nil {
+						a.projects.entries.Set(entries)
+					}
 				}
 			})
 		}()

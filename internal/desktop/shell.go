@@ -177,14 +177,14 @@ func (a *App) shellToolbar() func() {
 				items = append(items, command.Item{ID: pageIcons[i], Title: a.t(n[0], n[1]), Keywords: n[0] + " " + n[1]})
 			}
 			for _, host := range a.hosts.entries.Get() {
-				items = append(items, command.Item{ID: "host/" + strconv.FormatInt(host.ID, 10), Title: host.Name, Detail: host.NetworkAddress(), Keywords: host.Group})
+				items = append(items, command.Item{ID: "host/" + strconv.FormatInt(host.ID, 10), Title: host.Name, Detail: accountAddress(host), Keywords: a.hostGroupLabel(host.Group) + " " + host.User + " " + host.NetworkAddress()})
 			}
 			for _, project := range a.projects.entries.Get() {
 				name := project.name
 				if name == "" {
 					name = filepath.Base(project.Directory)
 				}
-				items = append(items, command.Item{ID: "project/" + strconv.FormatInt(project.ID, 10), Title: name, Detail: project.Directory, Disabled: a.projects.busy.Get()})
+				items = append(items, command.Item{ID: "project/" + strconv.FormatInt(project.ID, 10), Title: name, Detail: project.Directory, Keywords: project.Directory, Disabled: a.projects.busy.Get()})
 			}
 
 			return items

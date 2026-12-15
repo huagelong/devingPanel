@@ -3,10 +3,19 @@ package localstate
 import "context"
 
 const DockerBuildEvent = "docker-build"
+const ComposeFailureEvent = "compose-failure"
 
 func (s *Store) AppendDockerBuildEvent(ctx context.Context, taskID int64, message string) error {
+	return s.appendReleaseEvent(ctx, taskID, DockerBuildEvent, message)
+}
+
+func (s *Store) AppendComposeFailure(ctx context.Context, taskID int64, report string) error {
+	return s.appendReleaseEvent(ctx, taskID, ComposeFailureEvent, report)
+}
+
+func (s *Store) appendReleaseEvent(ctx context.Context, taskID int64, phase, message string) error {
 	_, err := s.db.Execute(ctx, `INSERT INTO release_events(task_id,recorded_at,phase,result)
-		VALUES (?,datetime('now','localtime'),?,?)`, taskID, DockerBuildEvent, message)
+		VALUES (?,datetime('now','localtime'),?,?)`, taskID, phase, message)
 	return err
 }
 

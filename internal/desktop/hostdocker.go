@@ -128,7 +128,7 @@ func (a *App) requestDockerInstall(host localstate.Host) {
 	}
 	store := a.store
 	a.maintenanceBusy.Set(true)
-	target := host.Name + " · " + host.NetworkAddress()
+	target := environmentHostLabel(host)
 	a.hosts.message.Set(target + a.t(" · 正在检查安装条件", " · Checking prerequisites"))
 	options := mygo.MessageOptions{Title: a.t("选择软件源并确认安装 Docker", "Choose a source and install Docker"), Message: target,
 		Detail:  dockerPackages + "\nmirrors.cloud.tencent.com / download.docker.com\nGPG · " + dockerSigningKey + "\n\n" + a.t("将在目标主机添加软件源和签名密钥，安装软件包并启动服务。安装会占用磁盘空间，可能改变网络和防火墙规则。", "Adds an apt source and signing key, installs packages and starts services. Installation uses disk space and may change networking and firewall rules."),

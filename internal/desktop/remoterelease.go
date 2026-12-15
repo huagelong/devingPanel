@@ -168,21 +168,25 @@ func (a *App) deployArchive(ctx context.Context, store *localstate.Store, task l
 	if len(check.reused) > 0 {
 		up = append(up, "--force-recreate")
 	}
+	report := composeDiagnostic{Step: "up", redactor: composeRedactor(data, check.environment, manifest.Builds)}
 	if err := releaseComposeUp(ctx, func(args ...string) ([]byte, error) {
-		return remoteCommand(client, args...)
+		return runRemoteCommand(client, &report, args...)
 	}, check.dockerID, up); err != nil {
 		phase, result := composeUpFailure(ctx, err, func() bool {
-			status, readErr := remoteCommand(client, ps...)
-			return readErr == nil && releaseHasUnhealthyContainer(status, manifest, task.Images)
+			return releaseHasUnhealthyContainer(report.captureStatus(ctx, client, compose), manifest, task.Images)
 		})
+		report.save(ctx, store, &task, err)
 		complete(task, phase, result)
 		return
 	}
 	if !a.deployPhase(ctx, store, &task, finish, "verifying") {
 		return
 	}
-	data, err = remoteCommand(client, ps...)
+	report = composeDiagnostic{Step: "ps", redactor: report.redactor}
+	data, err = runRemoteCommand(client, &report, ps...)
 	if err != nil {
+		report.collectContainerLogs(ctx, client, compose)
+		report.save(ctx, store, &task, err)
 		complete(task, "verifying", "unknown")
 		return
 	}
@@ -193,6 +197,13 @@ func (a *App) deployArchive(ctx context.Context, store *localstate.Store, task l
 	}
 	if result == "healthy" || result == "started" {
 		phase, result = deploymentResult(phase, checkDeploymentEvidence(client, evidence))
+	}
+	if result == "failed" || result == "unknown" {
+		report.Step = "verify"
+		report.readStatus(data)
+		report.collectContainerLogs(ctx, client, compose)
+		report.inspect(ctx, client)
+		report.save(ctx, store, &task, nil)
 	}
 	complete(task, phase, result)
 }
@@ -327,17 +338,24 @@ func remoteShellCommand(args []string) string {
 }
 
 func remoteCommand(client *ssh.Client, args ...string) ([]byte, error) {
+	return runRemoteCommand(client, nil, args...)
+}
+
+func runRemoteCommand(client *ssh.Client, report *composeDiagnostic, args ...string) ([]byte, error) {
 	session, err := client.NewSession()
 	if err != nil {
 		return nil, err
 	}
 	defer session.Close()
-	// Only stdout from inspection commands is consumed. No command output is
-	// displayed or persisted because it can contain deployment configuration.
-	var diagnostic bytes.Buffer
+	var diagnostic containerLogTail
 	session.Stderr = &diagnostic
 	output, err := session.Output(remoteShellCommand(args))
-	if err != nil && strings.Contains(diagnostic.String(), "non-overlapping IPv4 address pool") {
+	if err != nil && report != nil {
+		if len(diagnostic.data) < containerLogMaxBytes {
+			report.classify(string(diagnostic.data))
+		}
+	}
+	if err != nil && bytes.Contains(diagnostic.data, []byte("non-overlapping IPv4 address pool")) {
 		return output, errors.Join(err, errRemoteNetworkPool)
 	}
 	return output, err
@@ -346,20 +364,23 @@ func remoteCommand(client *ssh.Client, args ...string) ([]byte, error) {
 var errRemoteNetworkPool = errors.New("Docker default IPv4 address pool exhausted")
 
 type composeContainer struct {
-	Service string
-	State   string
-	Health  string
-	Image   string
+	ID       string
+	Name     string
+	ExitCode json.RawMessage
+	Service  string
+	State    string
+	Health   string
+	Image    string
 }
 
 func decodeComposeContainers(data []byte) ([]composeContainer, error) {
 	var containers []composeContainer
-	if err := json.Unmarshal(data, &containers); err == nil {
-		return containers, nil
+	if bytes.HasPrefix(bytes.TrimSpace(data), []byte("[")) {
+		err := json.Unmarshal(data, &containers)
+		return containers, err
 	}
 	// Older Compose versions emit one JSON object per line.
 	decoder := json.NewDecoder(bytes.NewReader(data))
-	containers = nil
 	for {
 		var container composeContainer
 		if err := decoder.Decode(&container); errors.Is(err, io.EOF) {

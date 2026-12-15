@@ -54,14 +54,14 @@ func (a *App) runBatch(store *localstate.Store, project localstate.Project, revi
 	defer a.finishBatch(store, batchID, true)
 	for _, target := range review.batch {
 		tasks = append(tasks, localstate.ReleaseTask{
-			ProjectID: project.ID, HostID: target.Host.ID, Project: manifest.Name, Host: target.Host.Name + " · " + target.Host.NetworkAddress(),
+			ProjectID: project.ID, HostID: target.Host.ID, Project: manifest.Name, Host: environmentHostLabel(target.Host),
 			Tag: review.tag, Platform: target.Check.platform, Images: target.Check.images,
 			OmittedHosts: review.omittedHosts,
 			RegistryRef:  review.registry.CredentialRef,
 			CreatedAt:    time.Now().Format(time.DateTime), Phase: "queued", Result: "pending",
 		})
 	}
-	if err := store.CreateBatchTasks(ctx, batchID, review.parallelism, tasks); err != nil {
+	if err := store.CreateReviewedBatch(ctx, batchID, review.parallelism, tasks, review.boundIDs); err != nil {
 		mygo.RunOnMain(func() { a.release.message.Set("database") })
 		return
 	}
@@ -158,20 +158,39 @@ func (a *App) finishBatch(store *localstate.Store, batchID string, cancelUnresum
 	if cancelUnresumable && a.ctx.Err() == nil && batchID != "" {
 		err = store.CancelUnresumableBatchTargets(ctx, batchID)
 	}
-	history, readErr := store.ReadReleaseTasks(ctx)
+	results, readErr := store.ReadBatchResults(ctx, batchID)
 	mygo.RunOnMain(func() {
 		a.release.batchWaiting.Set("")
 		a.release.batchVerifying.Set("")
 		a.release.batchRetry.Set(nil)
 		a.release.batchRetrying.Set(false)
 		if err == nil && readErr == nil {
-			a.release.tasks.Set(history)
+			a.refreshBatchResults(batchID, results)
 		} else {
 			a.release.message.Set("database")
 		}
 		a.release.starting.Set(false)
 		a.release.busy.Set(false)
 	})
+}
+
+func (a *App) refreshBatchResults(batchID string, results []localstate.ReleaseTask) {
+	active := a.release.active.Get()
+	if active != nil && active.BatchID == batchID {
+		for _, task := range results {
+			if task.ID == active.ID {
+				a.release.active.Set(&task)
+				break
+			}
+		}
+	} else if active != nil && active.BatchID != "" {
+		for _, task := range a.release.tasks.Get() {
+			if task.BatchID == active.BatchID {
+				results = append(results, task)
+			}
+		}
+	}
+	a.release.tasks.Set(results)
 }
 
 func (a *App) finishBatchTarget(store *localstate.Store, task localstate.ReleaseTask, reason string) bool {

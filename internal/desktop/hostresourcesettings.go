@@ -83,8 +83,8 @@ func (a *App) hostCollectionSettings() {
 					save(presets[i])
 				}
 			})
-			ui.Text(a.t("桌面客户端运行时，按此间隔采集主机数据并写入 SQLite。",
-				"While the desktop client is running, it collects host data and writes it to SQLite at this interval.")).Style(muted, s.FontSize(12))
+			ui.Text(a.t("按此间隔安排采集。主机较多或连接较慢时，实际采样间隔可能更长。",
+				"Samples are scheduled at this interval. Large inventories and slow connections may delay readings.")).Style(muted, s.FontSize(12))
 			ui.Show(func() bool { return selected.Get() == options[len(presets)] }, func() {
 				ui.Row().Style(s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
 					ui.TextInput(custom).OnSubmit(applyCustom).Label(a.t("自定义间隔（秒）", "Custom interval (seconds)")).Disabled(busy)

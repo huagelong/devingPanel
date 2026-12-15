@@ -155,7 +155,7 @@ func (a *App) requestImageDeletion(host localstate.Host, instance string, image 
 	ref := image.reference()
 	options := mygo.MessageOptions{
 		Parent: a.window, Title: a.t("删除镜像？", "Delete image?"),
-		Message: host.Name + " · " + host.NetworkAddress() + "\n" + ref,
+		Message: environmentHostLabel(host) + "\n" + ref,
 		Detail:  a.t("将移除这个镜像标签。镜像没有其他引用时，Docker 会移除镜像。", "This removes this image tag. Docker removes the image when it has no other references."),
 		Buttons: []string{a.t("取消", "Cancel"), a.t("删除", "Delete")}, DefaultButton: 0, CancelButton: 0,
 		DestructiveButtons: []int{1},

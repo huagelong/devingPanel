@@ -78,7 +78,8 @@ func TestHistoryDetailsButtonMatchesAcrossResults(t *testing.T) {
 				} else if button.X != success.X || button.W != success.W || button.H != success.H {
 					t.Fatalf("width %d, global %t: success %v, failure %v", width, global, success, button)
 				}
-				if err := tester.Click("详情"); err != nil || a.release.historyDetails.Get() != task.ID {
+				originalPage := a.page.Get()
+				if err := tester.Click("详情"); err != nil || a.release.historyDetails.Get() != task.ID || a.page.Get() != originalPage {
 					t.Fatalf("wrong details for %s: %v", result, err)
 				}
 				tester.Close()

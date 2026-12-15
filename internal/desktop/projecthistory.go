@@ -67,6 +67,7 @@ func (a *App) projectHistoryFoot(total, current, last int, change func(int)) {
 }
 
 func (a *App) projectReleaseHistory(projectID int64) {
+	a.releaseHistorySheet(a.releaseHistoryDetails)
 	if a.store == nil {
 		a.notice("无法读取发布历史，请重新打开应用。", "Could not load release history. Reopen the app.")
 		return

@@ -19,6 +19,36 @@ func (a *App) projectTargetForm(editor *projectEditor) {
 	adding := ui.NewSignal(false)
 	query := ui.NewSignal("")
 	editing := ui.NewSignal(int64(0))
+	moving := ui.NewSignal(int64(0))
+	destination := ui.NewSignal("")
+	ui.DialogFor(moving, func(id int64, body ui.Element) {
+		closeDialog := func() { moving.Set(0) }
+		move := func(position int) {
+			ids := slices.Clone(editor.targetDraft.Get())
+			from := slices.Index(ids, id)
+			if from < 0 || position < 1 || position > len(ids) || a.projectChangesBlocked() {
+				return
+			}
+			ids = slices.Delete(ids, from, from+1)
+			editor.targetDraft.Set(slices.Insert(ids, position-1, id))
+			closeDialog()
+		}
+		total := len(editor.targetDraft.Peek())
+		a.renderDialog(body, dialogLayout{title: func() string { return a.t("移动目标主机", "Move target host") }, close: closeDialog, content: func() {
+			ui.Text(environmentHostLabel(selectedHostRecord(a.hosts.entries.Peek(), id)))
+			ui.Text(a.t("目标位置", "Position") + " (1–" + strconv.Itoa(total) + ")")
+			ui.TextInput(destination).Label(a.t("目标位置", "Position"))
+			ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
+				ui.Button(a.t("移到顶部", "Move to top")).OnClick(func() { move(1) })
+				ui.Button(a.t("移到底部", "Move to bottom")).OnClick(func() { move(total) })
+			})
+		}, actions: func() {
+			ui.PrimaryButton(a.t("移动", "Move")).Disabled(func() bool {
+				position, _ := strconv.Atoi(destination.Get())
+				return position < 1 || position > total || a.projectChangesBlocked()
+			}).OnClick(func() { position, _ := strconv.Atoi(destination.Get()); move(position) })
+		}})
+	})
 	selected := ui.NewSignalFunc([]int64(nil), slices.Equal)
 	ui.Dialog(adding, func(body ui.Element) {
 		a.renderDialog(body, dialogLayout{
@@ -115,6 +145,7 @@ func (a *App) projectTargetForm(editor *projectEditor) {
 							}
 							controls.Children(func() {
 								if large {
+									projectRowButton(shellIcons["more"], func() string { return a.t("移动到指定位置", "Move to position") }).Disabled(func() bool { return len(terms) > 0 || a.projectChangesBlocked() }).OnClick(func() { destination.Set(strconv.Itoa(position + 1)); moving.Set(id) })
 									a.toggleIcon(ui.ButtonBase().Style(ghostStyle), "edit", "check", func() bool { return editing.Get() == id }, func() string {
 										if editing.Get() == id {
 											return a.t("完成编辑", "Done editing")
@@ -160,7 +191,7 @@ func (a *App) projectTargetForm(editor *projectEditor) {
 			}
 			a.secondaryIcon("plus", "添加目标", "Add target").Style(s.AlignSelf(s.Start)).Disabled(func() bool { return a.projectChangesBlocked() || len(available) == 0 }).PopoverMenuButton(func(menu *ui.Menu) {
 				for _, host := range available {
-					menu.Item(a.hostGroupLabel(host.Group) + " · " + host.Name + " · " + host.NetworkAddress()).OnClick(func() { editor.targetDraft.Set(append(slices.Clone(draft), host.ID)) })
+					menu.Item(a.hostGroupLabel(host.Group) + " · " + environmentHostLabel(host)).OnClick(func() { editor.targetDraft.Set(append(slices.Clone(draft), host.ID)) })
 				}
 			})
 			if len(hosts) == 0 {
@@ -351,7 +382,7 @@ func (a *App) saveProjectSettings(editor *projectEditor, manifest *projectconfig
 			err := store.SaveProjectTargets(ctx, record.ID, ids)
 			cancel()
 			if err != nil {
-				message = projectDatabaseError
+				message = projectTargetsFailed
 				if manifest != nil {
 					message = projectTargetSaveAfterYAML
 				}
@@ -366,8 +397,12 @@ func (a *App) saveProjectSettings(editor *projectEditor, manifest *projectconfig
 			}
 			if targetsChanged && message == projectSaved {
 				editor.targets.Set(ids)
+				a.refreshReleaseBindings(record.ID, ids)
 			}
 			var saved *projectEditor
+			if manifest == nil && message == projectSaved {
+				message = projectTargetsSaved
+			}
 			if manifest != nil {
 				updated := *editor
 				updated.manifest, updated.baseline = *manifest, source
@@ -389,7 +424,7 @@ func (a *App) projectTargetsConfirmation(previous, next []int64) mygo.MessageOpt
 		for _, id := range ids {
 			for _, host := range hosts {
 				if host.ID == id {
-					names = append(names, host.Name+" · "+host.NetworkAddress())
+					names = append(names, environmentHostLabel(host))
 					break
 				}
 			}

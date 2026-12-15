@@ -34,6 +34,11 @@ const (
 	projectTargetConfirmError
 	projectIndexAfterYAML
 	projectSaved
+	projectTargetsSaved
+	projectTargetsFailed
+	projectVariableSaved
+	projectVariableDeleted
+	projectVariableValidated
 	projectDeleted
 	projectDeletePending
 	projectDeleteFailed
@@ -41,7 +46,10 @@ const (
 
 type projectSummary struct {
 	localstate.Project
-	name string
+	name      string
+	checkedAt time.Time
+	valid     bool
+	timedOut  bool
 }
 
 type projectEditor struct {
@@ -89,8 +97,7 @@ func newProjectPageState() projectPageState {
 func readProjectSummaries(records []localstate.Project) []projectSummary {
 	entries := make([]projectSummary, 0, len(records))
 	for _, record := range records {
-		manifest, _, _ := projectconfig.Load(record.Directory)
-		entries = append(entries, projectSummary{Project: record, name: manifest.Name})
+		entries = append(entries, projectSummary{Project: record})
 	}
 	return entries
 }
@@ -101,6 +108,7 @@ func (a *App) projectListFailed() bool {
 
 func (a *App) projectsPage() {
 	a.projectCreationDialog()
+	a.projectFeedback()
 	if a.store != nil && a.projects.editor.Peek() == nil && !a.projects.busy.Peek() {
 		entries := a.projects.entries.Peek()
 		if len(entries) > 0 {
@@ -115,7 +123,7 @@ func (a *App) projectsPage() {
 		if editor != nil {
 			a.projectDetails(editor)
 		} else {
-			a.projectFeedback()
+			a.projectLoading()
 			ui.Show(func() bool { return !a.projects.busy.Get() && a.dataReady() && !a.projects.loadFailed.Get() }, func() {
 				ui.Text(func() string {
 					if len(a.projects.entries.Get()) == 0 {
@@ -154,7 +162,6 @@ func projectRowButton(icon *ui.SVG, label func() string) ui.Element {
 }
 
 func (a *App) projectDetails(editor *projectEditor) {
-	blockLeaving := func() bool { return a.projects.busy.Get() || (editor.record.ID != 0 && editor.dirty()) }
 	name := func() string {
 		if editor.record.ID == 0 {
 			return editor.name.Get()
@@ -196,7 +203,7 @@ func (a *App) projectDetails(editor *projectEditor) {
 			a.release.history.Set(false)
 			a.release.step.Set(releaseProjectStep)
 			a.navigate(deploy)
-			a.selectReleaseProject(projectSummary{editor.record, name()})
+			a.selectReleaseProject(projectSummary{Project: editor.record, name: name()})
 		})
 	})
 	ui.Show(editor.needsReview, func() { a.restoredProjectReview(editor) })
@@ -237,7 +244,7 @@ func (a *App) projectDetails(editor *projectEditor) {
 			}
 			return
 		}
-		a.projectFeedback()
+		a.projectLoading()
 		ui.Column().Style(pageMotion, s.Gap(12)).Children(func() {
 			a.toolIcon("info", "配置摘要", "Configuration summary").Style(s.AlignSelf(s.Start)).OnClick(func() { a.projectSummaryVisible.Set(!a.projectSummaryVisible.Peek()) })
 			ui.Show(a.projectSummaryVisible, func() { a.projectSidebar(editor) })
@@ -259,9 +266,6 @@ func (a *App) projectDetails(editor *projectEditor) {
 				})
 			})
 		})
-		if tab == "environment" {
-			a.projectSaveAllControls(editor, blockLeaving)
-		}
 	})
 }
 
@@ -320,10 +324,12 @@ func (a *App) projectSaveAllControls(editor *projectEditor, blockLeaving func() 
 			case "environment":
 				validate := func() {
 					form := &editor.environment
+					a.projects.message.Set(projectNoMessage)
 					if !form.expanded.Get() {
 						form.message.Set(a.t("请先添加或编辑一个变量。", "Add or edit a variable first."))
 					} else if a.validVariableDraft(form, form.scope.Get()) {
-						form.message.Set(a.t("变量校验通过。请单独保存变量。", "Variable validated. Save it separately."))
+						form.message.Set("")
+						a.projects.message.Set(projectVariableValidated)
 					}
 				}
 				ui.Shortcut(ui.Cmd, ui.KeyS, func() {
@@ -405,7 +411,7 @@ func (a *App) projectGeneralActions(editor *projectEditor, blockLeaving func() b
 	}
 }
 
-func (a *App) projectFeedback() {
+func (a *App) projectLoading() {
 	ui.Show(delayedBusy(func() bool { return a.projects.busy.Get() || a.dataStatus.Get() == "loading" }), func() {
 		a.loadingLine(func() string {
 			if a.projects.operation.Get() != "" {
@@ -414,29 +420,81 @@ func (a *App) projectFeedback() {
 			return a.t("正在读取项目", "Loading project")
 		})
 	})
-	ui.Show(func() bool {
-		return a.projects.message.Get() == projectSaved || a.projects.message.Get() == projectDeleted || a.projects.message.Get() == projectDeletePending
-	}, func() {
-		ui.Text(func() string {
-			switch a.projects.message.Get() {
+}
+
+func (message projectMessage) success() bool {
+	switch message {
+	case projectSaved, projectTargetsSaved, projectDeleted, projectVariableSaved, projectVariableDeleted, projectVariableValidated:
+		return true
+	}
+	return false
+}
+
+func (a *App) watchProjectFeedback() {
+	ui.Effect(func() {
+		if a.projects.message.Get().success() {
+			ui.OnCleanup(ui.Current().After(4*time.Second, func() { a.projects.message.Set(projectNoMessage) }))
+		}
+	})
+}
+
+func (a *App) operationResult(text func() string, success bool, dismiss func()) {
+	icon := "alert"
+	if success {
+		icon = "check"
+	}
+	color := func() s.Color {
+		if success {
+			return a.theme.Get().Success
+		}
+		return a.theme.Get().Danger
+	}
+	ui.Overlay(func() {
+		ui.Column().Style(s.Position(s.Absolute), s.Top(0), s.Bottom(0), s.Left(16), s.Right(16), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+			ui.Row().Style(toastMotion, s.MaxWidth(520), s.Align(s.Center), s.Gap(12), s.Padding(12, 12, 12, 20),
+				s.Radius(10), s.BorderWidth(1), s.BorderColor(func() s.Color { return color().Alpha(0.55) }),
+				s.Background(func() s.Color { return a.theme.Get().Background.Mix(color(), 0.1) }),
+				s.Shadow(s.BoxShadow{Y: 6, Blur: 24, Color: s.RGBA(0, 0, 0, 0.18)})).Role(ui.RoleStatus).Children(func() {
+				ui.Icon(shellIcons[icon]).Style(s.Width(22), s.Height(22), s.NoShrink(true), s.TextColor(color))
+				ui.Text(text).Style(s.MinWidth(0), s.Shrink(1), s.FontSize(16), s.FontWeight(s.Semibold), s.BreakAll(true))
+				a.toolIcon("close", "关闭提示", "Dismiss message").Style(s.NoShrink(true)).OnClick(dismiss)
+			})
+		})
+	})
+}
+
+func (a *App) projectFeedback() {
+	ui.Dynamic(func() {
+		if a.projectListFailed() {
+			a.notice("无法读取项目列表，请重新打开客户端。", "Could not load projects. Restart the app to retry.")
+			return
+		}
+		message := a.projects.message.Get()
+		if message == projectNoMessage {
+			if editor := a.projects.editor.Get(); editor != nil && editor.tab.Get() == "environment" && editor.environment.message.Get() != "" {
+				feedback := editor.environment.message
+				a.operationResult(feedback.Get, false, func() { feedback.Set("") })
+			}
+			return
+		}
+		a.operationResult(func() string {
+			switch message {
 			case projectDeleted:
 				return a.t("本机项目记录已删除。", "Local project entry deleted.")
 			case projectDeletePending:
 				return a.t("本机项目记录已删除。凭据清理将在下次启动时重试。", "Local project entry deleted. Credential cleanup will retry at the next start.")
-			default:
+			case projectSaved:
 				return a.t("项目配置已保存。", "Project configuration saved.")
-			}
-		}).Style(muted, toastMotion)
-	})
-	ui.Show(func() bool {
-		message := a.projects.message.Get()
-		return (message != projectNoMessage && message != projectSaved && message != projectDeleted && message != projectDeletePending) || a.projectListFailed()
-	}, func() {
-		ui.Text(func() string {
-			if a.projectListFailed() {
-				return a.t("无法读取项目列表，请重新打开客户端。", "Could not load projects. Restart the app to retry.")
-			}
-			switch a.projects.message.Get() {
+			case projectTargetsSaved:
+				return a.t("本机绑定已保存。", "Local host bindings saved.")
+			case projectTargetsFailed:
+				return a.t("本机绑定保存失败，请重试。", "Could not save local host bindings. Try again.")
+			case projectVariableValidated:
+				return a.t("变量校验通过，尚未保存。", "Variable validated. Changes have not been saved.")
+			case projectVariableSaved:
+				return a.t("环境变量已保存。", "Environment variable saved.")
+			case projectVariableDeleted:
+				return a.t("环境变量已删除。", "Environment variable deleted.")
 			case projectDeleteFailed:
 				return a.t("无法删除项目。请结束进行中的发布并核实不确定的结果后重试。", "Could not delete the project. Complete active releases and verify uncertain results before retrying.")
 			case projectPickerError:
@@ -462,7 +520,7 @@ func (a *App) projectFeedback() {
 			default:
 				return a.t("无法读取或保存本机项目索引，请重试。", "Could not read or save the local project index. Try again.")
 			}
-		}).Style(s.TextColor(s.Palette.Danger))
+		}, message.success(), func() { a.projects.message.Set(projectNoMessage) })
 	})
 }
 
@@ -669,7 +727,7 @@ func (a *App) finishProject(editor *projectEditor, message projectMessage, detai
 		a.projects.message.Set(message)
 		if editor != nil && editor.record.ID != 0 {
 			a.resources.projectID = editor.record.ID
-			entry := projectSummary{Project: editor.record, name: editor.manifest.Name}
+			entry := projectSummary{Project: editor.record, name: editor.manifest.Name, valid: editor.baseline != nil, checkedAt: time.Now()}
 			entries := slices.Clone(a.projects.entries.Get())
 			index := slices.IndexFunc(entries, func(old projectSummary) bool { return old.ID == entry.ID })
 			if index < 0 {

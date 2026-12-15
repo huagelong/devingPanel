@@ -52,8 +52,15 @@ func (form *environmentEditor) resetDraft() {
 	form.message.Set("")
 }
 
+func accountAddress(host localstate.Host) string {
+	if host.User == "" {
+		return host.NetworkAddress()
+	}
+	return host.User + "@" + host.NetworkAddress()
+}
+
 func environmentHostLabel(host localstate.Host) string {
-	return host.Name + " · " + host.User + "@" + host.NetworkAddress()
+	return host.Name + " · " + accountAddress(host)
 }
 
 func (form *environmentEditor) original() (localstate.EnvironmentVariable, bool) {
@@ -83,19 +90,31 @@ func (a *App) projectEnvironmentForm(editor *projectEditor) {
 		hostID := form.scope.Get()
 		selected := common
 		bound := hostID == 0 || slices.Contains(editor.targets.Get(), hostID)
+		assigned := make(map[int64]bool)
+		for _, id := range editor.targets.Get() {
+			assigned[id] = true
+		}
+		retained := make(map[int64]bool)
+		for _, variable := range form.records.Get() {
+			retained[variable.HostID] = true
+		}
+		var unbound []string
 		for _, host := range a.hosts.entries.Get() {
-			if slices.Contains(editor.targets.Get(), host.ID) || host.ID == hostID || slices.ContainsFunc(form.records.Get(), func(variable localstate.EnvironmentVariable) bool { return variable.HostID == host.ID }) {
+			if assigned[host.ID] || host.ID == hostID || retained[host.ID] {
 				label := environmentHostLabel(host)
-				if !slices.Contains(editor.targets.Get(), host.ID) {
-					label += a.t("（已解绑）", " (unbound)")
+				if !assigned[host.ID] {
+					label = a.t("已解绑 · ", "Unbound · ") + label
+					unbound = append(unbound, label)
+				} else {
+					options = append(options, label)
 				}
 				if host.ID == hostID {
 					selected = label
 				}
-				options = append(options, label)
 				scopes[label] = host.ID
 			}
 		}
+		options = append(options, unbound...)
 		ui.Column().Style(s.Gap(12)).Children(func() {
 			ui.Text(func() string { return a.t("环境变量", "Environment variables") }).Style(section, s.FontSize(16))
 			ui.Text(func() string {
@@ -164,7 +183,6 @@ func (a *App) projectEnvironmentForm(editor *projectEditor) {
 					return a.t("发布流程会自动填写保留键 DEVINGPANEL_IMAGE_服务名。桌面端在目标主机的发布版本目录生成 .env，权限为 600，仅文件所有者可读写。", "Deployment sets DEVINGPANEL_IMAGE_<service> and writes .env in the release directory on each host with owner-only read and write permissions (600).")
 				}).Style(muted, s.FontSize(12))
 			})
-			ui.Show(func() bool { return form.message.Get() != "" }, func() { ui.Text(form.message).Style(muted) })
 		})
 		ui.Dynamic(func() {
 			for _, variable := range form.records.Get() {
@@ -203,6 +221,7 @@ func (a *App) projectEnvironmentForm(editor *projectEditor) {
 }
 
 func (a *App) validVariableDraft(form *environmentEditor, hostID int64) bool {
+	a.projects.message.Set(projectNoMessage)
 	name, value := strings.TrimSpace(form.name.Get()), form.value.Get()
 	if original, found := form.original(); found && original.CredentialRef != "" && !form.sensitive.Get() && value == "" {
 		form.message.Set(a.t("改为普通变量时，请重新输入要明文保存的值。", "Re-enter the value to store it as plain text."))
@@ -245,7 +264,13 @@ func (a *App) changeProjectEnvironment(editor *projectEditor, variable localstat
 	}
 	store := a.store
 	failure := a.t("无法保存变量，请检查本机存储和凭据管理器。", "Could not save the variable. Check local storage and the credential manager.")
-	success := a.t("变量已更新。", "Variables updated.")
+	success := projectVariableSaved
+	if remove {
+		success = projectVariableDeleted
+		failure = a.t("无法删除变量，请检查本机存储后重试。", "Could not delete the variable. Check local storage and try again.")
+	}
+	form.message.Set("")
+	a.projects.message.Set(projectNoMessage)
 	a.projects.operation.Set(a.t("正在更新环境变量", "Updating environment variables"))
 	a.projects.busy.Set(true)
 	go func() {
@@ -296,7 +321,7 @@ func (a *App) changeProjectEnvironment(editor *projectEditor, variable localstat
 			if !remove || form.name.Get() == variable.Name {
 				form.resetDraft()
 			}
-			form.message.Set(success)
+			a.projects.message.Set(success)
 		})
 	}()
 }

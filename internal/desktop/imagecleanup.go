@@ -86,7 +86,7 @@ func (a *App) requestImageCleanup(host localstate.Host, inventory *containerInve
 		return
 	}
 	a.containerFeedback.Set("")
-	target := host.Name + " · " + host.NetworkAddress()
+	target := environmentHostLabel(host)
 	labels := make([]string, len(ids))
 	for i, id := range ids {
 		labels[i] = shortImageID(id)
@@ -115,7 +115,7 @@ func (a *App) requestTagCleanup(host localstate.Host, instance string, images []
 	}
 	options := mygo.MessageOptions{
 		Title:   a.t("批量删除未使用的镜像？", "Delete selected unused images?"),
-		Message: host.Name + " · " + host.NetworkAddress() + "\n" + fmt.Sprintf(a.t("待删除标签 · %d 个", "Tags to delete · %d"), len(images)),
+		Message: environmentHostLabel(host) + "\n" + fmt.Sprintf(a.t("待删除标签 · %d 个", "Tags to delete · %d"), len(images)),
 		Detail:  strings.Join(refs, "\n") + "\n\n" + a.t("只删除所选标签。镜像没有其他引用时，Docker 会移除镜像。", "Only selected tags will be removed. Docker removes an image when it has no other references."),
 		Buttons: []string{a.t("取消", "Cancel"), a.t("确认删除", "Confirm deletion")}, DestructiveButtons: []int{1},
 	}

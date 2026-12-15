@@ -154,6 +154,9 @@ func (a *App) releaseResultIssues(id int64, targets func() []localstate.ReleaseT
 						var lines []string
 						for _, task := range issues() {
 							lines = append(lines, task.Host+" · "+a.buildResultLabel(task))
+							if task.ComposeFailure != "" {
+								lines = append(lines, a.composeFailureText(task.ComposeFailure))
+							}
 						}
 						if err := mygo.Clipboard.Write(transfer.TextData(strings.Join(lines, "\n"))); err != nil {
 							copied.Set(a.t("无法复制诊断。", "Could not copy diagnostics."))
@@ -174,6 +177,7 @@ func (a *App) releaseResultIssues(id int64, targets func() []localstate.ReleaseT
 func (a *App) releaseResultIssue(task localstate.ReleaseTask) {
 	ui.Column().Style(s.Gap(6)).Children(func() {
 		ui.Text(func() string { return task.Host + " · " + a.buildResultLabel(task) })
+		a.releaseFailureSummary(task)
 		if task.BatchID != "" {
 			a.batchTargetActions(task)
 		}
@@ -192,6 +196,13 @@ func (a *App) releaseResultIssue(task localstate.ReleaseTask) {
 			})
 		}
 	})
+}
+
+func (a *App) releaseFailureSummary(task localstate.ReleaseTask) {
+	if task.ComposeFailure == "" || task.Result != "failed" && task.Result != "unknown" {
+		return
+	}
+	ui.Text(func() string { return a.composeDiagnosticText(task.ComposeFailure, false) }).Style(s.Width(s.Fill), s.BreakAll(true), s.TextColor(s.Palette.Danger)).Selectable()
 }
 
 func (a *App) releaseResultTable(targets func() []localstate.ReleaseTask) {

@@ -10,7 +10,6 @@ import (
 	"math"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -58,62 +57,102 @@ LC_ALL=C df -Pk / | awk 'NR == 2 {sub(/%$/, "", $5); print $5}'
 `
 
 func collectHostResources(ctx context.Context, store *localstate.Store, seconds int, updates <-chan int, scanComplete func(map[string]time.Time)) {
+	scheduleHostSamples(ctx, store.Hosts, seconds, updates, scanComplete, func(host localstate.Host, run string, sequence int64) error {
+		request, cancel := context.WithTimeout(ctx, 10*time.Second)
+		sample, status := readHostResources(request, store, host)
+		cancel()
+		writeCtx, finish := context.WithTimeout(ctx, 5*time.Second)
+		defer finish()
+		if status != "" {
+			return saveObservation(writeCtx, store, host, status, time.Now())
+		}
+		return store.SaveHostResourceSample(writeCtx, host.ID, hostResourceSource(host), run, sequence, sample)
+	})
+}
+
+func scheduleHostSamples(ctx context.Context, list func(context.Context) ([]localstate.Host, error), seconds int, updates <-chan int, scanComplete func(map[string]time.Time), sample func(localstate.Host, string, int64) error) {
 	ticker := time.NewTicker(time.Duration(seconds) * time.Second)
 	defer ticker.Stop()
+	flush := time.NewTicker(2 * time.Second)
+	defer flush.Stop()
 	run := rand.Text()
-	for sequence := int64(0); ctx.Err() == nil; sequence++ {
+	var sequence int64
+	type outcome struct {
+		host localstate.Host
+		err  error
+	}
+	completed := make(chan outcome, 16)
+	active := map[int64]bool{}
+	failures := map[string]time.Time{}
+	var pending []int64
+	queued := map[int64]localstate.Host{}
+	dirty := false
+	publish := func() {
+		if dirty && scanComplete != nil && ctx.Err() == nil {
+			scanComplete(maps.Clone(failures))
+		}
+		dirty = false
+	}
+	enqueue := func() {
 		readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		hosts, err := store.Hosts(readCtx)
+		hosts, err := list(readCtx)
 		cancel()
-		failures := make(map[string]time.Time)
-		var failureLock sync.Mutex
+		dirty = true
 		if err != nil {
 			failures[""] = time.Now()
+			pending = nil
+			clear(queued)
+			return
 		}
-		if err == nil {
-			var workers sync.WaitGroup
-			slots := make(chan struct{}, 4)
-			for _, host := range hosts {
-				if host.Fingerprint == "" || ctx.Err() != nil {
-					continue
-				}
-				slots <- struct{}{}
-				workers.Go(func() {
-					defer func() { <-slots }()
-					request, cancel := context.WithTimeout(ctx, 10*time.Second)
-					defer cancel()
-					sample, status := readHostResources(request, store, host)
-					writeCtx, finish := context.WithTimeout(ctx, 5*time.Second)
-					defer finish()
-					var saveErr error
-					if status == "" {
-						saveErr = store.SaveHostResourceSample(writeCtx, host.ID, hostResourceSource(host), run, sequence, sample)
-					} else {
-						saveErr = saveObservation(writeCtx, store, host, status, time.Now())
-					}
-					if saveErr != nil {
-						failureLock.Lock()
-						failures[hostResourceSource(host)] = time.Now()
-						failureLock.Unlock()
-					}
-				})
+		delete(failures, "")
+		sequence++
+		current := make(map[int64]localstate.Host, len(hosts))
+		for _, host := range hosts {
+			if host.Fingerprint == "" || active[host.ID] {
+				continue
 			}
-			workers.Wait()
-		}
-		if scanComplete != nil && ctx.Err() == nil {
-			scanComplete(failures)
-		}
-	wait:
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case seconds := <-updates:
-				ticker.Reset(time.Duration(seconds) * time.Second)
-				run = rand.Text()
-			case <-ticker.C:
-				break wait
+			if _, waiting := queued[host.ID]; !waiting {
+				pending = append(pending, host.ID)
 			}
+			current[host.ID] = host
+		}
+		queued = current
+	}
+	enqueue()
+	for ctx.Err() == nil {
+		for len(pending) > 0 && len(active) < cap(completed) {
+			id := pending[0]
+			pending = pending[1:]
+			host, ok := queued[id]
+			if !ok {
+				continue
+			}
+			delete(queued, id)
+			active[id] = true
+			go func(run string, sequence int64) { completed <- outcome{host, sample(host, run, sequence)} }(run, sequence)
+		}
+		if len(active) == 0 {
+			publish()
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case seconds := <-updates:
+			ticker.Reset(time.Duration(seconds) * time.Second)
+			run = rand.Text()
+		case <-ticker.C:
+			enqueue()
+		case <-flush.C:
+			publish()
+		case result := <-completed:
+			delete(active, result.host.ID)
+			source := hostResourceSource(result.host)
+			if result.err != nil {
+				failures[source] = time.Now()
+			} else {
+				delete(failures, source)
+			}
+			dirty = true
 		}
 	}
 }

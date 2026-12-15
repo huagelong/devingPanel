@@ -177,7 +177,7 @@ func TestReleaseResultLayout(t *testing.T) {
 				BatchID: "test-batch", Platform: "linux/amd64", Result: "running", Phase: "uploading"}
 			second := localstate.ReleaseTask{ID: 5, Position: 2, Host: "vps2", BatchID: first.BatchID,
 				Platform: "linux/amd64", Result: "pending"}
-			a.release.active.Set(&first)
+			a.updateReleaseTask(first)
 			a.release.tasks.Set([]localstate.ReleaseTask{second, first})
 			a.release.busy.Set(true)
 			a.release.uploadProgress.Set(map[int64]int{first.ID: 45})
@@ -210,6 +210,17 @@ func TestReleaseResultLayout(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if a.release.openReleaseLog.Get() != first.ID || !tester.HasText("复制日志") {
+				t.Fatal("release log did not open by default")
+			}
+			if err := tester.Click("构建日志"); err != nil {
+				t.Fatal(err)
+			}
+			a.updateReleaseTask(second)
+			tester.Frame()
+			if tester.HasText("复制日志") || a.release.openReleaseLog.Get() != 0 {
+				t.Fatal("a different host in the same batch reopened the log")
+			}
 			if err := tester.Click("构建日志"); err != nil {
 				t.Fatal(err)
 			}
@@ -219,6 +230,32 @@ func TestReleaseResultLayout(t *testing.T) {
 			tester.Frame()
 			if a.release.openReleaseLog.Get() != first.ID || !tester.HasText("跳过此台继续") || !tester.HasText("已暂停") {
 				t.Fatal("task updates must keep the log open and surface failure recovery")
+			}
+			if width < 768 {
+				tester.Scroll(ui.Point{X: 190, Y: 800}, 0, 1500)
+				tester.Frame()
+			}
+			if err := tester.Click("构建日志"); err != nil {
+				t.Fatal(err)
+			}
+			a.updateReleaseTask(first)
+			tester.Frame()
+			if tester.HasText("复制日志") {
+				t.Fatal("refresh reopened a manually collapsed log")
+			}
+			a.release.batchWaiting.Set("")
+			a.release.busy.Set(false)
+			first.Result = "canceled"
+			a.refreshBatchResults(first.BatchID, []localstate.ReleaseTask{first, second})
+			tester.Frame()
+			if a.release.active.Get().Result != "canceled" || tester.HasText("复制日志") {
+				t.Fatal("batch completion did not refresh the active task or preserve the collapsed log")
+			}
+			next := localstate.ReleaseTask{ID: 6, Host: "vps1", Project: "shop", Result: "running", Phase: "building"}
+			a.updateReleaseTask(next)
+			tester.Frame()
+			if a.release.openReleaseLog.Get() != next.ID || !tester.HasText("复制日志") {
+				t.Fatal("starting a new release did not open its log")
 			}
 		})
 	}

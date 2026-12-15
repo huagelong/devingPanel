@@ -56,7 +56,7 @@ func (a *App) executeDiskCleanup(item *cleanupReview) {
 	}
 	a.containerBusy.Set(true)
 	host, instance, store := item.host, item.instance, a.store
-	target := host.Name + " · " + host.NetworkAddress()
+	target := environmentHostLabel(host)
 	go func() {
 		status, reclaimed := "", ""
 		defer func() {

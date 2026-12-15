@@ -198,6 +198,12 @@ func (a *App) updateHostGroup(previous, name string) {
 	if previous == "" {
 		return
 	}
+	if closed := a.resources.closed[previous]; closed != nil {
+		delete(a.resources.closed, previous)
+		if name != "" {
+			a.resources.closed[name] = closed
+		}
+	}
 	hosts := slices.Clone(a.hosts.entries.Get())
 	for i := range hosts {
 		if hosts[i].Group == previous {
@@ -205,6 +211,7 @@ func (a *App) updateHostGroup(previous, name string) {
 		}
 	}
 	a.hosts.entries.Set(hosts)
+	a.refreshReleaseLabels(hosts)
 }
 
 func (a *App) hostGroupIssue(issue string) string {

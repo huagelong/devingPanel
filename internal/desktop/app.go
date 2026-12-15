@@ -297,6 +297,7 @@ func (a *App) View() {
 }
 
 func (a *App) workspaceView() {
+	a.watchProjectFeedback()
 	a.hostSnapshots = a.watchHostSamples()
 	a.projectStatuses = a.watchProjectListStatus()
 	windowSize := ui.Current().Size()
@@ -334,7 +335,7 @@ func (a *App) workspaceView() {
 					return
 				}
 				editor := a.projects.editor.Get()
-				if editor == nil || editor.tab.Get() == "history" || editor.tab.Get() == "environment" {
+				if editor == nil || editor.tab.Get() == "history" {
 					return
 				}
 				padding := float32(32)

@@ -12,18 +12,20 @@ import (
 )
 
 type resourceState struct {
-	quickProjects *ui.Signal[bool]
-	width         *ui.Signal[int]
-	temporary     *ui.Signal[bool]
-	queries       [len(pageNames)]*ui.Signal[string]
-	scroll        [len(pageNames)]*ui.ScrollState
-	closed        map[string]*ui.Signal[bool]
-	projectID     int64
+	quickProjects     *ui.Signal[bool]
+	quickProjectQuery *ui.Signal[string]
+	width             *ui.Signal[int]
+	temporary         *ui.Signal[bool]
+	queries           [len(pageNames)]*ui.Signal[string]
+	scroll            [len(pageNames)]*ui.ScrollState
+	closed            map[string]*ui.Signal[bool]
+	projectID         int64
 }
 
 func newResourceState() resourceState {
 	state := resourceState{width: ui.NewSignal(260), temporary: ui.NewSignal(false), closed: map[string]*ui.Signal[bool]{}}
 	state.quickProjects = ui.NewSignal(false)
+	state.quickProjectQuery = ui.NewSignal("")
 	for index := range state.queries {
 		state.queries[index] = ui.NewSignal("")
 		state.scroll[index] = ui.NewScrollState()
@@ -81,40 +83,44 @@ func (a *App) resourcePane(drawer bool) {
 		}
 		return float32(a.resources.width.Get() - 6)
 	}), s.NoShrink(true), s.Background(a.shellSurface), s.Gap(12), s.Padding(16, 10)).Children(func() {
-		ui.Show(a.dockerReady, func() {
-			ui.DynamicOn(a.page.Get, func(dest page) {
-				ui.Row().Style(s.Align(s.Center), s.Gap(4), s.Padding(0, 4)).Children(func() {
-					ui.Text(func() string {
-						if dest == overview {
-							return a.t("快捷访问", "Quick access")
-						}
-						return a.t(pageNames[dest][0], pageNames[dest][1])
-					}).Style(section, s.Grow(1))
-					switch dest {
-					case hosts:
-						iconControl(func() *ui.SVG { return shellIcons["plus"] }, func() string { return a.t("添加主机", "Add host") }, func() { a.menuOpen.Set(false); a.hosts.form.Set(newHostForm(localstate.Host{})) }).Disabled(a.hostChangesBlocked)
-						iconControl(func() *ui.SVG { return shellIcons["more"] }, func() string { return a.t("管理分组", "Manage groups") }, func() {
-							a.menuOpen.Set(false)
-							a.hosts.groupDialog.Set(&hostGroupDialog{name: ui.NewSignal(""), editing: ui.NewSignal(""), rename: ui.NewSignal(""), issue: ui.NewSignal(""), busy: ui.NewSignal(false)})
-						}).Disabled(a.hostChangesBlocked)
-					case projects:
-						iconControl(func() *ui.SVG { return shellIcons["plus"] }, func() string { return a.t("新建项目", "New project") }, a.newProjectFromPane).Disabled(a.projectChangesBlocked)
-						a.toolIcon("import", "导入", "Import").Disabled(a.projectChangesBlocked).OnClick(a.importFromPane)
+		ui.DynamicOn(a.page.Get, func(dest page) {
+			ui.Row().Style(s.Align(s.Center), s.Gap(4), s.Padding(0, 4)).Children(func() {
+				ui.Text(func() string {
+					if dest == overview {
+						return a.t("快捷访问", "Quick access")
 					}
-				})
-				query := a.resources.queries[dest]
-				split := func() bool {
-					return dest == overview && len(a.hosts.entries.Get()) > 0 && len(a.projects.entries.Get()) > 0 && len(a.hosts.entries.Get())+len(a.projects.entries.Get()) > 10
+					return a.t(pageNames[dest][0], pageNames[dest][1])
+				}).Style(section, s.Grow(1))
+				switch dest {
+				case hosts:
+					iconControl(func() *ui.SVG { return shellIcons["plus"] }, func() string { return a.t("添加主机", "Add host") }, func() { a.menuOpen.Set(false); a.hosts.form.Set(newHostForm(localstate.Host{})) }).Disabled(a.hostChangesBlocked)
+					iconControl(func() *ui.SVG { return shellIcons["more"] }, func() string { return a.t("管理分组", "Manage groups") }, func() {
+						a.menuOpen.Set(false)
+						a.hosts.groupDialog.Set(&hostGroupDialog{name: ui.NewSignal(""), editing: ui.NewSignal(""), rename: ui.NewSignal(""), issue: ui.NewSignal(""), busy: ui.NewSignal(false)})
+					}).Disabled(a.hostChangesBlocked)
+				case projects:
+					iconControl(func() *ui.SVG { return shellIcons["plus"] }, func() string { return a.t("新建项目", "New project") }, a.newProjectFromPane).Disabled(a.projectChangesBlocked)
+					a.toolIcon("import", "导入", "Import").Disabled(a.projectChangesBlocked).OnClick(a.importFromPane)
 				}
-				projectTab := a.resources.quickProjects
-				ui.Show(split, func() {
-					ui.Row().Style(s.Gap(10), s.Wrap(true), s.Align(s.Center)).Children(func() {
-						underlineTab(func() string { return fmt.Sprintf(a.t("主机 %d", "Hosts %d"), len(a.hosts.entries.Get())) }, func() bool { return !projectTab.Get() }, func() { projectTab.Set(false); a.resources.scroll[dest].ScrollTo(0, 0) })
-						underlineTab(func() string { return fmt.Sprintf(a.t("项目 %d", "Projects %d"), len(a.projects.entries.Get())) }, projectTab.Get, func() { projectTab.Set(true); a.resources.scroll[dest].ScrollTo(0, 0) })
-					})
+			})
+			query := a.resources.queries[dest]
+			split := func() bool {
+				return dest == overview && len(a.hosts.entries.Get()) > 0 && len(a.projects.entries.Get()) > 0 && len(a.hosts.entries.Get())+len(a.projects.entries.Get()) > 10
+			}
+			projectTab := a.resources.quickProjects
+			ui.Show(split, func() {
+				ui.Row().Style(s.Gap(10), s.Wrap(true), s.Align(s.Center)).Children(func() {
+					underlineTab(func() string { return fmt.Sprintf(a.t("主机 %d", "Hosts %d"), len(a.hosts.entries.Get())) }, func() bool { return !projectTab.Get() }, func() { projectTab.Set(false); a.resources.scroll[dest].ScrollTo(0, 0) })
+					underlineTab(func() string { return fmt.Sprintf(a.t("项目 %d", "Projects %d"), len(a.projects.entries.Get())) }, projectTab.Get, func() { projectTab.Set(true); a.resources.scroll[dest].ScrollTo(0, 0) })
 				})
-				if dest != settings {
-					a.inventorySearch(query, func() string {
+			})
+			if dest != settings {
+				ui.DynamicOn(func() bool { return split() && projectTab.Get() }, func(projectsOnly bool) {
+					activeQuery := query
+					if projectsOnly {
+						activeQuery = a.resources.quickProjectQuery
+					}
+					a.inventorySearch(activeQuery, func() string {
 						if dest == projects || dest == deploy || split() && projectTab.Get() {
 							return a.t("搜索项目名或路径", "Project name or path")
 						}
@@ -123,38 +129,44 @@ func (a *App) resourcePane(drawer bool) {
 						}
 						return a.t("搜索主机、分组或地址", "Host, group or address")
 					})
-					ui.Watch(query.Get, func(current, previous string) {
+					ui.Watch(activeQuery.Get, func(current, previous string) {
 						if current != previous {
 							a.resources.scroll[dest].ScrollTo(0, 0)
 						}
 					})
-				}
-				ui.ScrollView().TrackScroll(a.resources.scroll[dest]).Style(s.Grow(1), s.MinHeight(0)).Children(func() {
-					ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
-						if dest == settings {
-							a.settingsResources()
-							return
-						}
-						if dest == deploy {
-							a.resourceRow("rocket", func() string { return a.t("全部发布历史", "All releases") }, nil, func() bool { return a.release.history.Get() && a.release.historyProject.Get() == 0 }, func() {
-								a.release.historyProject.Set(0)
-								a.release.historyDetails.Set(0)
-								a.release.history.Set(true)
-								a.menuOpen.Set(false)
-							})
-						}
-						if dest == overview {
-							ui.Show(func() bool { return !split() || !projectTab.Get() }, func() { a.hostResources(dest, query) })
-							ui.Show(func() bool { return !split() || projectTab.Get() }, func() { a.projectResources(dest, query) })
-							return
-						}
-						if dest == hosts || dest == containers {
-							a.hostResources(dest, query)
-						}
-						if dest == projects || dest == deploy {
-							a.projectResources(dest, query)
-						}
-					})
+				})
+			}
+			ui.ScrollView().TrackScroll(a.resources.scroll[dest]).Style(s.Grow(1), s.MinHeight(0)).Children(func() {
+				ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
+					if dest == settings {
+						a.settingsResources()
+						return
+					}
+					if dest == deploy {
+						a.resourceRow("rocket", func() string { return a.t("全部发布历史", "All releases") }, nil, func() bool { return a.release.history.Get() && a.release.historyProject.Get() == 0 }, func() {
+							a.release.historyProject.Set(0)
+							a.release.historyDetails.Set(0)
+							a.release.history.Set(true)
+							a.menuOpen.Set(false)
+						})
+					}
+					if dest == overview {
+						ui.Show(func() bool { return !split() || !projectTab.Get() }, func() { a.hostResources(dest, query) })
+						ui.DynamicOn(split, func(separate bool) {
+							if separate {
+								ui.Show(projectTab.Get, func() { a.projectResources(dest, a.resources.quickProjectQuery) })
+							} else {
+								a.projectResources(dest, query)
+							}
+						})
+						return
+					}
+					if dest == hosts || dest == containers {
+						a.hostResources(dest, query)
+					}
+					if dest == projects || dest == deploy {
+						a.projectResources(dest, query)
+					}
 				})
 			})
 		})

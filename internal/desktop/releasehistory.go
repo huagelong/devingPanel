@@ -17,6 +17,11 @@ import (
 
 func (a *App) updateReleaseTask(task localstate.ReleaseTask) {
 	a.replaceReleaseTask(task)
+	active := a.release.active.Get()
+	if active != nil && (active.ID == task.ID || task.BatchID != "" && active.BatchID == task.BatchID) {
+		return
+	}
+	a.release.openReleaseLog.Set(task.ID)
 	a.release.active.Set(&task)
 }
 
@@ -78,21 +83,34 @@ func (a *App) releaseHistoryList() {
 	}
 	type historyResult struct {
 		tasks []localstate.ReleaseTask
+		total int
 		err   error
 	}
+	page := ui.NewSignal(0)
+	query := ui.NewSignal("")
+	labels := []string{a.t("全部结果", "All results"), a.t("待核实", "Unknown"), a.t("失败", "Failed"), a.t("运行中", "Running"), a.t("等待中", "Pending"), a.t("健康", "Healthy"), a.t("已启动", "Started"), a.t("已取消", "Canceled"), a.t("已跳过", "Skipped")}
+	values := []string{"", "unknown", "failed", "running", "pending", "healthy", "started", "canceled", "skipped"}
+	filter := ui.NewSignal(labels[0])
+	a.inventorySearch(query, func() string {
+		return a.t("搜索项目、主机、版本或日期", "Search projects, hosts, tags or dates")
+	})
+	ui.Select(filter, labels).Label(a.t("按主机结果筛选", "Filter by host result")).Style(s.MaxWidth(240))
 	result := ui.NewSignal[*historyResult](nil)
+	ui.Watch(query.Get, func(_, _ string) { page.Set(0); result.Set(nil) })
+	ui.Watch(filter.Get, func(_, _ string) { page.Set(0); result.Set(nil) })
 	retry := ui.NewSignal(0)
 	store := a.store
 	ui.Effect(func() {
 		retry.Get()
 		a.release.tasks.Get()
+		term, selected, requested := query.Get(), values[slices.Index(labels, filter.Get())], page.Get()
 		ctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
 		ui.OnCleanup(cancel)
 		go func() {
-			tasks, err := store.ReadReleaseHistory(ctx)
+			tasks, total, err := store.ReadHistoryPage(ctx, term, selected, requested, 20)
 			mygo.RunOnMain(func() {
 				if ctx.Err() != context.Canceled {
-					result.Set(&historyResult{tasks, err})
+					result.Set(&historyResult{tasks, total, err})
 				}
 			})
 		}()
@@ -105,9 +123,15 @@ func (a *App) releaseHistoryList() {
 		case history.err != nil:
 			a.readFailure("无法读取发布历史", "Could not load release history", func() { result.Set(nil); retry.Set(retry.Get() + 1) })
 		case len(history.tasks) == 0:
+			if query.Get() != "" || filter.Get() != labels[0] {
+				a.notice("没有匹配的发布记录", "No matching releases")
+				return
+			}
 			a.notice("暂无发布记录", "No releases yet")
 		default:
 			a.releaseHistoryTable(releaseHistoryRecords(history.tasks), true)
+			last := (history.total - 1) / 20
+			a.projectHistoryFoot(history.total, min(page.Get(), last), last, func(next int) { result.Set(nil); page.Set(next) })
 		}
 	})
 }
@@ -230,6 +254,7 @@ func (a *App) releaseHistoryHost(task localstate.ReleaseTask) {
 		}
 		if task.Result != "healthy" {
 			ui.Text(func() string { return a.buildResultLabel(task) })
+			a.releaseFailureSummary(task)
 		}
 		if task.CanResumeBatch {
 			ui.Show(func() bool { return !a.release.busy.Get() }, func() {
@@ -427,7 +452,13 @@ func (a *App) buildResultLabel(task localstate.ReleaseTask) string {
 		return a.t("正在加载远端镜像", "Loading images on the host")
 	case "deploying", "verifying":
 		if task.Result == "failed" {
-			return a.t("远端容器启动或健康检查失败。", "Containers failed to start or pass health checks.")
+			if task.Phase == "verifying" {
+				return a.t("启动后的容器状态检查未通过。", "Post-start container verification failed.")
+			}
+			return a.t("远端 docker compose up 未能启动全部服务并等到就绪。", "Remote docker compose up could not start all services and wait for readiness.")
+		}
+		if task.Phase == "verifying" {
+			return a.t("正在核对容器状态和镜像版本", "Checking container states and image versions")
 		}
 		return a.t("正在启动并检查容器", "Starting and checking containers")
 	}

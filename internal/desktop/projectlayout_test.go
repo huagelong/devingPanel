@@ -10,7 +10,61 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
+
+func TestProjectResultCenteredInWindow(t *testing.T) {
+	for _, width := range []int{1200, 390} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			app := New(t.Context())
+			app.page.Set(projects)
+			app.dataStatus.Set("ready")
+			editor := makeProjectEditor(localstate.Project{ID: 1, Directory: `D:\code\store`}, projectconfig.Manifest{Name: "store"}, nil, nil)
+			editor.tab.Set("targets")
+			app.projects.editor.Set(editor)
+			tester := ui.NewTester(app.View, float32(width), 850)
+			defer tester.Close()
+			app.projects.message.Set(projectSaved)
+			tester.Frame()
+			tester.Advance(250 * time.Millisecond)
+			button, found := tester.Find("保存本机绑定")
+			result, visible := tester.Find("项目配置已保存。")
+			center := float32(width) / 2
+			if !found || !visible || result.Y+result.H/2 < 423 || result.Y+result.H/2 > 427 || result.X+result.W/2 < center-8 || result.X+result.W/2 > center+8 {
+				t.Fatalf("save button %v, result %v", button, result)
+			}
+			tester.Advance(4 * time.Second)
+			if tester.HasText("项目配置已保存。") {
+				t.Fatal("success did not expire")
+			}
+			app.projects.message.Set(projectSaved)
+			tester.Frame()
+			app.projects.message.Set(projectTargetSaveAfterYAML)
+			tester.Frame()
+			tester.Advance(5 * time.Second)
+			if !tester.HasText("项目 YAML 已保存。目标主机绑定保存失败，请重试。") || tester.Click("关闭提示") != nil || app.projects.message.Get() != projectNoMessage {
+				t.Fatal("failure must remain until dismissed", tester.Texts())
+			}
+			app.projects.message.Set(projectTargetsSaved)
+			tester.Frame()
+			if !tester.HasText("本机绑定已保存。") || tester.HasText("项目配置已保存。") {
+				t.Fatal("incorrect save scope")
+			}
+			editor.tab.Set("environment")
+			editor.environment.expanded.Set(true)
+			editor.environment.name.Set("PORT")
+			tester.Frame()
+			if err := tester.Click("校验变量"); err != nil || !tester.HasText("变量校验通过，尚未保存。") {
+				t.Fatalf("validation feedback: %v %v", err, tester.Texts())
+			}
+			editor.environment.name.Set("invalid name")
+			tester.Frame()
+			if err := tester.Click("校验变量"); err != nil || !tester.HasText("请检查变量名和单行变量值。该变量名可能为发布保留。") {
+				t.Fatalf("validation error: %v %v", err, tester.Texts())
+			}
+		})
+	}
+}
 
 func TestProjectEditorLayout(t *testing.T) {
 	for _, width := range []int{1876, 390} {

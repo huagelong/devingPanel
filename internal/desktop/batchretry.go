@@ -66,6 +66,7 @@ func (a *App) retryBatchTarget(parent context.Context, store *localstate.Store, 
 			return false
 		}
 		task.Phase, task.Result, task.FinishedMS = phase, "running", 0
+		task.ComposeFailure = ""
 		a.showBuild(task)
 		return true
 	}
@@ -115,16 +116,24 @@ func (a *App) retryBatchTarget(parent context.Context, store *localstate.Store, 
 	if !claim("deploying") {
 		return true
 	}
-	up := append(plan.compose, "up", "-d", "--force-recreate", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "60")
+	up := append(slices.Clone(plan.compose), "up", "-d", "--force-recreate", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "60")
+	diagnostic := composeDiagnostic{Step: "up", redactor: plan.redactor}
 	err = releaseComposeUp(ctx, func(args ...string) ([]byte, error) {
-		return remoteCommand(client, args...)
+		return runRemoteCommand(client, &diagnostic, args...)
 	}, target.Check.dockerID, up)
 	if err != nil {
 		task.Phase, task.Result = composeUpFailure(ctx, err, func() bool {
+			diagnostic.captureStatus(ctx, client, plan.compose)
 			return checkDeploymentEvidence(client, plan.evidence) == "unhealthy"
 		})
+		diagnostic.save(ctx, store, &task, err)
 		return finish(task, "")
 	}
 	task.Phase, task.Result = deploymentResult("verifying", checkDeploymentEvidence(client, plan.evidence))
+	if task.Result == "failed" || task.Result == "unknown" {
+		diagnostic.Step = "verify"
+		diagnostic.captureStatus(ctx, client, plan.compose)
+		diagnostic.save(ctx, store, &task, nil)
+	}
 	return finish(task, "")
 }
