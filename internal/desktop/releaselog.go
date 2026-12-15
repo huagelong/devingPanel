@@ -32,7 +32,7 @@ func (a *App) releaseResultLog(id int64, targets func() []localstate.ReleaseTask
 }
 
 func (a *App) liveReleaseLog(id int64, targets func() []localstate.ReleaseTask, showHeading bool) {
-	body, feedback := ui.NewSignal(""), ui.NewSignal("")
+	body := ui.NewSignal("")
 	failed, loaded, saving := ui.NewSignal(false), ui.NewSignal(false), ui.NewSignal(false)
 	scroll := ui.NewScrollState()
 	store := a.store
@@ -88,21 +88,20 @@ func (a *App) liveReleaseLog(id int64, targets func() []localstate.ReleaseTask, 
 		a.toolIcon("copy", "复制日志", "Copy log").
 			Disabled(func() bool { return body.Get() == "" }).OnClick(func() {
 			if err := mygo.Clipboard.Write(transfer.TextData(body.Get())); err != nil {
-				feedback.Set(a.t("无法使用剪贴板。可以保存日志文件。", "Clipboard unavailable. You can save the log to a file."))
+				a.notify(a.t("无法使用剪贴板。可以保存日志文件。", "Clipboard unavailable. You can save the log to a file."), false)
 				return
 			}
-			feedback.Set(a.t("日志已复制。", "Log copied."))
+			a.notify(a.t("日志已复制。", "Log copied."), true)
 		})
 		a.toolIcon("save", "保存日志", "Save log").
 			Disabled(func() bool { return saving.Get() || body.Get() == "" }).
-			OnClick(func() { a.saveReleaseLog(id, body.Get(), saving, feedback) })
+			OnClick(func() { a.saveReleaseLog(id, body.Get(), saving) })
 	})
 	ui.Show(func() bool { return failed.Get() }, func() {
 		ui.Text(func() string {
 			return a.t("无法读取发布日志，请收起后重试。", "Could not read the release log. Close and reopen it.")
 		}).Style(muted)
 	})
-	ui.Show(func() bool { return feedback.Get() != "" }, func() { ui.Text(feedback).Style(muted, toastMotion) })
 	ui.Show(delayedBusy(func() bool { return !loaded.Get() && !failed.Get() && body.Get() == "" }), func() {
 		a.loadingLine(func() string { return a.t("正在读取发布日志", "Loading release log") })
 	})
@@ -164,7 +163,7 @@ func readReleaseLogLines(ctx context.Context, store *localstate.Store, tasks []l
 	return lines, nil
 }
 
-func (a *App) saveReleaseLog(taskID int64, body string, saving *ui.Signal[bool], status *ui.Signal[string]) {
+func (a *App) saveReleaseLog(taskID int64, body string, saving *ui.Signal[bool]) {
 	saving.Set(true)
 	options := mygo.SaveDialogOptions{
 		Parent: a.window, Title: a.t("保存发布日志", "Save release log"),
@@ -179,9 +178,9 @@ func (a *App) saveReleaseLog(taskID int64, body string, saving *ui.Signal[bool],
 		mygo.RunOnMain(func() {
 			saving.Set(false)
 			if err != nil {
-				status.Set(a.t("无法保存发布日志。", "Could not save the release log."))
+				a.notify(a.t("无法保存发布日志。", "Could not save the release log."), false)
 			} else if filename != "" {
-				status.Set(a.t("发布日志已保存。", "Release log saved."))
+				a.notify(a.t("发布日志已保存。", "Release log saved."), true)
 			}
 		})
 	}()

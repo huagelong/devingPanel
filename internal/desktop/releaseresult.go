@@ -15,6 +15,36 @@ import (
 	"github.com/huagelong/devingPanel/internal/localstate"
 )
 
+func (a *App) notifyReleaseResult(tasks []localstate.ReleaseTask) {
+	if len(tasks) == 0 {
+		return
+	}
+	for _, task := range tasks {
+		if task.Result == "running" || task.Result == "pending" {
+			return
+		}
+	}
+	label, tone := a.historyResult(tasks)
+	if tone == "" {
+		return
+	}
+	operation := a.t("发布", "Release ")
+	if tasks[0].RollbackOf != 0 {
+		operation = a.t("回滚", "Rollback ")
+	}
+	text := operation + label + " · " + tasks[0].Project
+	for _, task := range tasks {
+		if task.Result == "failed" {
+			if len(tasks) > 1 {
+				text += " · " + task.Host
+			}
+			text += "\n" + a.dashboardFailureReason(task)
+			break
+		}
+	}
+	a.notifyResult(text, tone)
+}
+
 func (a *App) releaseResult() {
 	ui.DynamicOn(func() int64 {
 		if active := a.release.active.Get(); active != nil {
@@ -145,7 +175,7 @@ func (a *App) releaseResultIssues(id int64, targets func() []localstate.ReleaseT
 			ui.ForStore(issues, func(task localstate.ReleaseTask) int64 { return task.ID }, func(row *ui.Store[localstate.ReleaseTask]) {
 				ui.Dynamic(func() { a.releaseResultIssue(row.Get()) })
 			})
-			expanded, copied := ui.NewSignal(false), ui.NewSignal("")
+			expanded := ui.NewSignal(false)
 			a.secondaryIcon("logs", "诊断与日志", "Diagnostics and logs").Style(s.AlignSelf(s.Start)).
 				OnClick(func() { expanded.Set(!expanded.Get()) })
 			ui.Show(expanded.Get, func() {
@@ -159,16 +189,15 @@ func (a *App) releaseResultIssues(id int64, targets func() []localstate.ReleaseT
 							}
 						}
 						if err := mygo.Clipboard.Write(transfer.TextData(strings.Join(lines, "\n"))); err != nil {
-							copied.Set(a.t("无法复制诊断。", "Could not copy diagnostics."))
+							a.notify(a.t("无法复制诊断。", "Could not copy diagnostics."), false)
 							return
 						}
-						copied.Set(a.t("诊断已复制。", "Diagnostics copied."))
+						a.notify(a.t("诊断已复制。", "Diagnostics copied."), true)
 					})
 					a.secondaryIcon("logs", "查看日志", "View log").OnClick(func() {
 						a.release.openReleaseLog.Set(id)
 					})
 				})
-				ui.Show(func() bool { return copied.Get() != "" }, func() { ui.Text(copied).Style(muted) })
 			})
 		})
 	})

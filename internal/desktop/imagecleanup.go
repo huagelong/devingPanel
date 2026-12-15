@@ -78,14 +78,14 @@ func (a *App) requestImageCleanup(host localstate.Host, inventory *containerInve
 	}
 	ids, ok := inventory.danglingImageIDs()
 	if !ok {
-		a.containerFeedback.Set(a.t("无法核对 Docker 实例或镜像引用，请刷新后重试。", "Could not verify the Docker engine or image references. Refresh and try again."))
+		a.notify(a.t("无法核对 Docker 实例或镜像引用，请刷新后重试。", "Could not verify the Docker engine or image references. Refresh and try again."), false)
 		return
 	}
 	if len(ids) == 0 {
-		a.containerFeedback.Set(a.t("当前主机没有可清理的悬空镜像。如需删除未使用的镜像，请勾选后点击「批量删除」。", "No dangling images to remove on this host. To remove unused images, select them and click Delete selected."))
+		a.notify(a.t("当前主机没有可清理的悬空镜像。如需删除未使用的镜像，请勾选后点击「批量删除」。", "No dangling images to remove on this host. To remove unused images, select them and click Delete selected."), false)
 		return
 	}
-	a.containerFeedback.Set("")
+	a.feedback.Set(nil)
 	target := environmentHostLabel(host)
 	labels := make([]string, len(ids))
 	for i, id := range ids {
@@ -105,10 +105,10 @@ func (a *App) requestTagCleanup(host localstate.Host, instance string, images []
 		return
 	}
 	if instance == "" {
-		a.containerFeedback.Set(a.t("无法核对 Docker 实例，请刷新后重试。", "Could not verify the Docker engine. Refresh and try again."))
+		a.notify(a.t("无法核对 Docker 实例，请刷新后重试。", "Could not verify the Docker engine. Refresh and try again."), false)
 		return
 	}
-	a.containerFeedback.Set("")
+	a.feedback.Set(nil)
 	refs := make([]string, len(images))
 	for i, image := range images {
 		refs[i] = image.reference()
@@ -151,10 +151,11 @@ func (a *App) confirmImageCleanup(host localstate.Host, plan imageCleanupPlan, o
 					format = a.t("已删除 %d 个镜像标签，跳过 %d 个。", "Image tags deleted: %d. Skipped: %d.")
 				}
 				message := fmt.Sprintf(format, result.removed, result.skipped)
-				if unknown := len(plan.tags) + len(plan.dangling) - result.removed - result.skipped; unknown > 0 {
+				unknown := len(plan.tags) + len(plan.dangling) - result.removed - result.skipped
+				if unknown > 0 {
 					message += fmt.Sprintf(a.t("另有 %d 个未能确认清理结果，请检查主机和镜像列表。", " Unconfirmed: %d. Check the host and image list."), unknown)
 				}
-				a.containerFeedback.Set(host.Name + " · " + host.NetworkAddress() + " · " + message)
+				a.notify(host.Name+" · "+host.NetworkAddress()+" · "+message, unknown == 0 && result.skipped == 0)
 			})
 		}()
 	})

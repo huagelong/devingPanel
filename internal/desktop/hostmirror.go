@@ -109,7 +109,7 @@ func (a *App) mirrorPanel(host localstate.Host) {
 			value := strings.TrimSuffix(strings.TrimSpace(address.Get()), "/")
 			domain, err := registryAddress(value)
 			if err != nil || !strings.HasPrefix(value, "https://") {
-				a.hosts.message.Set(a.t("请输入 HTTPS 镜像源地址，不含路径和凭据。", "Enter an HTTPS mirror URL without a path or credentials."))
+				a.notify(a.t("请输入 HTTPS 镜像源地址，不含路径和凭据。", "Enter an HTTPS mirror URL without a path or credentials."), false)
 				return
 			}
 			a.configureMirror(host, "https://"+domain)
@@ -178,7 +178,8 @@ func (a *App) configureMirror(host localstate.Host, mirror string) {
 			case "locked", "uncertain":
 				message = a.t("操作未确认，请人工核对 Docker 和 /etc/docker 下的配置、备份及 .devingpanel-mirror.lock。", "Check Docker and the configuration, backup and .devingpanel-mirror.lock under /etc/docker manually.")
 			}
-			a.hosts.message.Set(target + " · " + message)
+			a.hosts.message.Set("")
+			a.notify(target+" · "+message, result == "same" || result == "ok")
 		})
 	}()
 }

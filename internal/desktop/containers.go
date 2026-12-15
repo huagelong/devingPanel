@@ -188,7 +188,7 @@ func (a *App) selectContainerHost(id int64) {
 	if target := a.containerLog.Get(); target != nil && target.host.ID != id {
 		a.containerLog.Set(nil)
 	}
-	a.containerFeedback.Set("")
+	a.feedback.Set(nil)
 	a.containerHost.Set(id)
 	a.menuOpen.Set(false)
 }

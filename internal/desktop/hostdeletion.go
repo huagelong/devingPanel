@@ -15,7 +15,7 @@ import (
 
 func (a *App) requestHostDeletion(host localstate.Host) {
 	if editor := a.projects.editor.Get(); editor != nil && editor.environment.scope.Get() == host.ID && editor.environment.dirty() {
-		a.hosts.message.Set(a.t("请先到项目的环境变量页保存或放弃这台主机的草稿。", "Save or discard this host’s variable draft in Projects first."))
+		a.notify(a.t("请先到项目的环境变量页保存或放弃这台主机的草稿。", "Save or discard this host’s variable draft in Projects first."), false)
 		return
 	}
 	if a.store == nil || a.releaseWorkInProgress() || a.projects.busy.Get() || a.hosts.form.Get() != nil {
@@ -41,7 +41,7 @@ func (a *App) requestHostDeletion(host localstate.Host) {
 						a.replaceReleaseTask(task)
 					}
 				}
-				a.hosts.message.Set(message)
+				a.notify(message, deleted && message == success)
 				a.maintenanceBusy.Set(false)
 			})
 		}()

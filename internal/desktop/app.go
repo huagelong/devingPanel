@@ -51,7 +51,6 @@ type App struct {
 	screenLock              screenLockState
 	backupPassword          *ui.Signal[string]
 	backupRestoring         *ui.Signal[bool]
-	backupNotice            *ui.Signal[string]
 	docker                  *ui.Signal[dockerStatus]
 	dataStatus              *ui.Signal[string]
 	saving                  *ui.Signal[bool]
@@ -69,7 +68,7 @@ type App struct {
 	maintenanceBusy         *ui.Signal[bool]
 	confirmingExit          bool
 	containerUpdate         *ui.Signal[int]
-	containerFeedback       *ui.Signal[string]
+	feedback                *ui.Signal[*operationNotice]
 	containerOperation      *ui.Signal[string]
 	hostSnapshots           *ui.Signal[*map[int64]localstate.HostSnapshot]
 	projectStatuses         *ui.Signal[*projectListStatus]
@@ -86,7 +85,7 @@ func New(ctx context.Context) *App {
 		projectSummaryVisible: ui.NewSignal(false), resources: newResourceState(),
 		themeMode: ui.NewSignal("system"), settingsSection: ui.NewSignal(0),
 		screenLock:     newScreenLockState(),
-		backupPassword: ui.NewSignal(""), backupRestoring: ui.NewSignal(false), backupNotice: ui.NewSignal(""),
+		backupPassword: ui.NewSignal(""), backupRestoring: ui.NewSignal(false),
 		english: ui.NewSignal(false), docker: ui.NewSignal(dockerStatus{checking: true}),
 		dataStatus: ui.NewSignal("loading"), saving: ui.NewSignal(false),
 		theme:                   ui.NewSignal(desktopTheme(false)),
@@ -100,7 +99,7 @@ func New(ctx context.Context) *App {
 		containerBusy:           ui.NewSignal(false),
 		maintenanceBusy:         ui.NewSignal(false),
 		containerUpdate:         ui.NewSignal(0),
-		containerFeedback:       ui.NewSignal(""),
+		feedback:                ui.NewSignal[*operationNotice](nil),
 		containerOperation:      ui.NewSignal(""),
 		resourceScanGeneration:  ui.NewSignal(0),
 		resourceInterval:        ui.NewSignal(localstate.DefaultHostCollectionSeconds),
@@ -130,7 +129,7 @@ func (a *App) Start(window *mygo.Window) {
 	a.stopTheme = mygo.Theme.OnUpdated(updateTheme)
 	updateTheme()
 	go a.loadSettings()
-	go a.checkDocker()
+	go a.checkDocker(false)
 }
 
 func (a *App) loadSettings() {
@@ -231,9 +230,22 @@ func (a *App) Close() {
 	}
 }
 
-func (a *App) checkDocker() {
+func (a *App) checkDocker(manual bool) {
 	status := detectDocker(a.ctx)
-	mygo.RunOnMain(func() { a.docker.Set(status) })
+	mygo.RunOnMain(func() {
+		a.docker.Set(status)
+		if !manual {
+			return
+		}
+		switch status.failure {
+		case "missing":
+			a.notify(a.t("找不到本机 Docker 命令。", "Docker command not found."), false)
+		case "unavailable":
+			a.notify(a.t("无法连接 Docker 引擎，请确认它已启动。", "Cannot connect to Docker. Check that the engine is running."), false)
+		default:
+			a.notify(a.dockerLabel(), true)
+		}
+	})
 }
 
 func (a *App) refreshDocker() {
@@ -243,7 +255,7 @@ func (a *App) refreshDocker() {
 	status := a.docker.Get()
 	status.checking = true
 	a.docker.Set(status)
-	go a.checkDocker()
+	go a.checkDocker(true)
 }
 
 func (a *App) t(zh, en string) string {
@@ -297,7 +309,7 @@ func (a *App) View() {
 }
 
 func (a *App) workspaceView() {
-	a.watchProjectFeedback()
+	a.operationFeedback()
 	a.hostSnapshots = a.watchHostSamples()
 	a.projectStatuses = a.watchProjectListStatus()
 	windowSize := ui.Current().Size()
@@ -603,10 +615,6 @@ func (a *App) appearanceSettings() {
 				ui.Text(func() string {
 					return a.t("无法读取本机数据库。重新打开客户端后重试。", "Could not open the local database. Restart the app to retry.")
 				})
-			case "save-error":
-				ui.Text(func() string {
-					return a.t("无法保存外观设置。请重试。", "Could not save appearance settings. Try again.")
-				})
 			}
 		})
 	})
@@ -649,10 +657,12 @@ func (a *App) setLanguage(value string) {
 			a.saving.Set(false)
 			if err != nil {
 				a.dataStatus.Set("save-error")
+				a.notify(a.t("无法保存语言设置，请重试。", "Could not save the language setting. Try again."), false)
 				return
 			}
 			a.english.Set(value == "en")
 			a.dataStatus.Set("ready")
+			a.notify(a.t("语言设置已保存。", "Language setting saved."), true)
 		})
 	}()
 }

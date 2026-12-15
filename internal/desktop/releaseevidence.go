@@ -274,6 +274,13 @@ func (a *App) verifyReleaseTask(task localstate.ReleaseTask, resume bool) {
 			a.release.verifyFeedback.Set(result)
 			if result == "cleaned" || (!cleanup && task.Result != "unknown") {
 				a.replaceReleaseTask(task)
+				if cleanup {
+					a.notify(a.t("版本材料已清理。", "Version files cleaned up."), true)
+				} else {
+					a.notifyReleaseResult([]localstate.ReleaseTask{task})
+				}
+			} else {
+				a.notify(a.verifyFeedbackLabel(), false)
 			}
 		})
 	}()

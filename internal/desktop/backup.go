@@ -26,7 +26,7 @@ func (a *App) backupSettings() {
 	ctx, cancel := context.WithCancel(a.ctx)
 	ui.OnCleanup(cancel)
 	dialog := ui.NewSignal("")
-	message := a.backupNotice
+	message := ui.NewSignal("")
 	password, repeated := ui.NewSignal(""), ui.NewSignal("")
 	busy, overwrite, cloud := ui.NewSignal(false), ui.NewSignal(false), ui.NewSignal(false)
 	var preview localstate.BackupConfig
@@ -105,11 +105,11 @@ func (a *App) backupSettings() {
 			}, func(err error) {
 				switch {
 				case errors.Is(err, os.ErrExist):
-					message.Set("exists")
+					a.notify(a.backupMessage("exists"), false)
 				case err != nil:
-					message.Set("export-error")
+					a.notify(a.backupMessage("export-error"), false)
 				case path != "":
-					message.Set("exported")
+					a.notify(a.backupMessage("exported"), true)
 				}
 			})
 		case "decrypt":
@@ -177,9 +177,9 @@ func (a *App) backupSettings() {
 		}, func(err error) {
 			switch {
 			case errors.Is(err, localstate.ErrRestoreBusy):
-				message.Set("blocked")
+				a.notify(a.backupMessage("blocked"), false)
 			case err != nil:
-				message.Set("invalid")
+				a.notify(a.backupMessage("invalid"), false)
 			case path != "":
 				source = filepath.Base(path)
 				envelope = selected
@@ -252,9 +252,6 @@ func (a *App) backupSettings() {
 		ui.Text(func() string {
 			return a.t("请保管加密密码。备份排除凭据、变量值、发布历史和 VPS 数据。", "Keep your password safe. Backups exclude credentials, variable values, release history, and server data.")
 		}).Style(muted, s.Background(s.Palette.Surface), s.Padding(12, 16), s.Radius(6))
-		ui.Show(func() bool { return dialog.Get() == "" && message.Get() != "" }, func() {
-			ui.Text(func() string { return a.backupMessage(message.Get()) }).Style(muted)
-		})
 	})
 	ui.DialogFor(dialog, func(kind string, body ui.Element) {
 		ui.OnCleanup(func() {
@@ -477,7 +474,7 @@ func (a *App) backupRestoreLocked() bool {
 
 func (a *App) restoreBackup(store *localstate.Store, backup localstate.BackupConfig) {
 	if a.backupRestoreLocked() {
-		a.backupNotice.Set("blocked")
+		a.notify(a.backupMessage("blocked"), false)
 		return
 	}
 	a.backupRestoring.Set(true)
@@ -490,7 +487,7 @@ func (a *App) restoreBackup(store *localstate.Store, backup localstate.BackupCon
 			if errors.Is(err, localstate.ErrRestoreBusy) {
 				code = "blocked"
 			}
-			mygo.RunOnMain(func() { a.backupNotice.Set(code); a.backupRestoring.Set(false) })
+			mygo.RunOnMain(func() { a.backupRestoring.Set(false); a.notify(a.backupMessage(code), false) })
 			return
 		}
 		hosts, hostErr := store.Hosts(ctx)
@@ -526,7 +523,7 @@ func (a *App) restoreBackup(store *localstate.Store, backup localstate.BackupCon
 			a.release.batchVerifying.Set("")
 			a.containerHost.Set(0)
 			a.containerLog.Set(nil)
-			a.containerFeedback.Set("")
+			a.feedback.Set(nil)
 			a.retention.count.Set(strconv.Itoa(backup.Keep))
 			a.retention.schedule.Set(schedule)
 			a.retention.automatic.Set(schedule.Enabled)
@@ -539,8 +536,8 @@ func (a *App) restoreBackup(store *localstate.Store, backup localstate.BackupCon
 			}
 			a.resourceIntervalUpdates <- backup.CollectionSeconds
 			a.resourceScanGeneration.Set(a.resourceScanGeneration.Peek() + 1)
-			a.backupNotice.Set("restored")
 			a.backupRestoring.Set(false)
+			a.notify(a.backupMessage("restored"), true)
 		})
 		removeQueuedHostCredentials(ctx, store, removeHostCredential)
 		if dir, err := mygo.App.Path(mygo.PathUserData); err == nil {

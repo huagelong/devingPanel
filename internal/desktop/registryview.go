@@ -125,11 +125,11 @@ func (a *App) registrySettings() {
 			return nil
 		}, func(err error) {
 			if err != nil {
-				message.Set(a.t("仓库操作失败。请检查配置、凭据和进行中的发布。", "Registry operation failed. Check settings, credentials, and active releases."))
+				a.notify(a.t("仓库操作失败。请检查配置、凭据和进行中的发布。", "Registry operation failed. Check settings, credentials, and active releases."), false)
 				return
 			}
 			if action == "test" {
-				message.Set(a.t("登录成功。", "Login succeeded."))
+				a.notify(a.t("镜像仓库登录成功。", "Registry login succeeded."), true)
 				return
 			}
 			if action != "toggle" {
@@ -138,7 +138,7 @@ func (a *App) registrySettings() {
 				token.Set("")
 			}
 			saved.Set(config)
-			message.Set(a.t("设置已保存。", "Settings saved."))
+			a.notify(a.t("镜像仓库设置已保存。", "Registry settings saved."), true)
 		})
 	}
 	ui.Column().Style(panel, s.Gap(12)).Children(func() {
@@ -245,12 +245,10 @@ func (a *App) registrySettings() {
 }
 
 func (a *App) registryReviewAction(task localstate.ReleaseTask) {
-	message := ui.NewSignal("")
 	confirm := ui.NewSignal(false)
 	ui.Text(func() string { return a.releaseError(task.Phase) }).Style(muted)
 	a.secondaryIcon("check", "确认已核对并结束", "Finish after checking").
 		Style(s.AlignSelf(s.Start)).Disabled(a.releaseWorkInProgress).OnClick(func() { confirm.Set(true) })
-	ui.Text(message).Style(muted)
 	ui.Dialog(confirm, func(panelElement ui.Element) {
 		a.renderDialog(panelElement, dialogLayout{
 			title: func() string {
@@ -278,11 +276,12 @@ func (a *App) registryReviewAction(task localstate.ReleaseTask) {
 						mygo.RunOnMain(func() {
 							a.release.verifying.Set(0)
 							if err != nil {
-								message.Set(a.t("无法结束任务，请刷新历史后重试。", "Could not finish the task. Refresh history and try again."))
+								a.notify(a.t("无法结束任务，请刷新历史后重试。", "Could not finish the task. Refresh history and try again."), false)
 								return
 							}
 							task.Phase, task.Result = "registry-reviewed", "failed"
 							a.replaceReleaseTask(task)
+							a.notify(a.t("任务已结束。", "Task closed."), true)
 						})
 					}()
 				})

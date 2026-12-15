@@ -103,6 +103,8 @@ func (a *App) lockScreen() {
 	a.containerLog.Set(nil)
 	a.release.openReleaseLog.Set(0)
 	a.menuOpen.Set(false)
+	a.feedback.Set(nil)
+	a.projects.message.Set(projectNoMessage)
 	a.screenLock.locked.Set(true)
 }
 
@@ -276,10 +278,11 @@ func (a *App) securitySettings() {
 					} else if errors.Is(err, localstate.ErrLockNewPassword) {
 						message.Set("new-password")
 					} else if err != nil {
-						message.Set("save")
+						a.notify(a.t("无法保存锁屏设置，请重试。", "Could not save screen lock settings. Try again."), false)
 					} else {
 						a.screenLock.started = time.Now()
 						a.screenLock.config.Set(next)
+						a.notify(a.t("锁屏设置已保存。", "Screen lock settings saved."), true)
 					}
 				})
 			}()

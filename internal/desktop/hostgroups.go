@@ -181,6 +181,14 @@ func (a *App) changeHostGroup(previous, input string, deleting bool, busy *ui.Si
 				return
 			}
 			a.updateHostGroup(previous, name)
+			switch {
+			case deleting:
+				a.notify(a.t("已删除分组 ", "Group deleted · ")+previous, true)
+			case previous == "":
+				a.notify(a.t("已创建分组 ", "Group created · ")+name, true)
+			default:
+				a.notify(a.t("分组已重命名为 ", "Group renamed to ")+name, true)
+			}
 			if done != nil {
 				done(name)
 			}

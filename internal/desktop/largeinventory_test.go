@@ -348,7 +348,7 @@ func TestLargeHostSwitchByAddress(t *testing.T) {
 	app := New(t.Context())
 	rows := inventoryFixture()
 	app.containerHost.Set(1)
-	app.containerFeedback.Set("previous")
+	app.notify("previous", true)
 	tester := ui.NewTester(func() { app.containerHostSelect(rows) }, 390, 640)
 	defer tester.Close()
 	if err := tester.Click("切换主机"); err != nil {
@@ -356,7 +356,7 @@ func TestLargeHostSwitchByAddress(t *testing.T) {
 	}
 	tester.Type("192.0.2.117")
 	tester.Key(0, ui.KeyEnter)
-	if app.containerHost.Get() != 117 || app.containerFeedback.Get() != "" {
+	if app.containerHost.Get() != 117 || app.feedback.Get() != nil {
 		t.Fatalf("selected %d", app.containerHost.Get())
 	}
 }

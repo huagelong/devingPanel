@@ -438,42 +438,20 @@ func (a *App) watchProjectFeedback() {
 	})
 }
 
-func (a *App) operationResult(text func() string, success bool, dismiss func()) {
-	icon := "alert"
-	if success {
-		icon = "check"
-	}
-	color := func() s.Color {
-		if success {
-			return a.theme.Get().Success
-		}
-		return a.theme.Get().Danger
-	}
-	ui.Overlay(func() {
-		ui.Column().Style(s.Position(s.Absolute), s.Top(0), s.Bottom(0), s.Left(16), s.Right(16), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-			ui.Row().Style(toastMotion, s.MaxWidth(520), s.Align(s.Center), s.Gap(12), s.Padding(12, 12, 12, 20),
-				s.Radius(10), s.BorderWidth(1), s.BorderColor(func() s.Color { return color().Alpha(0.55) }),
-				s.Background(func() s.Color { return a.theme.Get().Background.Mix(color(), 0.1) }),
-				s.Shadow(s.BoxShadow{Y: 6, Blur: 24, Color: s.RGBA(0, 0, 0, 0.18)})).Role(ui.RoleStatus).Children(func() {
-				ui.Icon(shellIcons[icon]).Style(s.Width(22), s.Height(22), s.NoShrink(true), s.TextColor(color))
-				ui.Text(text).Style(s.MinWidth(0), s.Shrink(1), s.FontSize(16), s.FontWeight(s.Semibold), s.BreakAll(true))
-				a.toolIcon("close", "关闭提示", "Dismiss message").Style(s.NoShrink(true)).OnClick(dismiss)
-			})
-		})
-	})
-}
-
 func (a *App) projectFeedback() {
 	ui.Dynamic(func() {
 		if a.projectListFailed() {
 			a.notice("无法读取项目列表，请重新打开客户端。", "Could not load projects. Restart the app to retry.")
 			return
 		}
+		if a.feedback.Get() != nil {
+			return
+		}
 		message := a.projects.message.Get()
 		if message == projectNoMessage {
 			if editor := a.projects.editor.Get(); editor != nil && editor.tab.Get() == "environment" && editor.environment.message.Get() != "" {
 				feedback := editor.environment.message
-				a.operationResult(feedback.Get, false, func() { feedback.Set("") })
+				a.operationResult(feedback.Get, "danger", func() { feedback.Set("") })
 			}
 			return
 		}
@@ -520,7 +498,7 @@ func (a *App) projectFeedback() {
 			default:
 				return a.t("无法读取或保存本机项目索引，请重试。", "Could not read or save the local project index. Try again.")
 			}
-		}, message.success(), func() { a.projects.message.Set(projectNoMessage) })
+		}, resultTone(message.success()), func() { a.projects.message.Set(projectNoMessage) })
 	})
 }
 

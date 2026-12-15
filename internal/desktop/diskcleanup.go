@@ -30,7 +30,7 @@ func (a *App) requestDiskCleanup(page context.Context, host localstate.Host, rev
 		return
 	}
 	a.containerBusy.Set(true)
-	a.containerFeedback.Set("")
+	a.feedback.Set(nil)
 	store := a.store
 	go func() {
 		ctx, cancel := context.WithTimeout(page, 20*time.Second)
@@ -42,7 +42,7 @@ func (a *App) requestDiskCleanup(page context.Context, host localstate.Host, rev
 				return
 			}
 			if err != nil {
-				a.containerFeedback.Set(a.t("无法读取清理预览，请检查所选主机的 SSH 和 Docker 服务。", "Could not read the cleanup preview. Check SSH and Docker on the selected host."))
+				a.notify(a.t("无法读取清理预览，请检查所选主机的 SSH 和 Docker 服务。", "Could not read the cleanup preview. Check SSH and Docker on the selected host."), false)
 				return
 			}
 			review.Set(&cleanupReview{host: host, instance: instance, rows: rows})
@@ -67,15 +67,15 @@ func (a *App) executeDiskCleanup(item *cleanupReview) {
 				a.containerBusy.Set(false)
 				switch status {
 				case "changed":
-					a.containerFeedback.Set(a.t("无法确认原 Docker 实例，请重新打开清理预览。", "Could not confirm the original Docker engine. Open a new cleanup preview."))
+					a.notify(a.t("无法确认原 Docker 实例，请重新打开清理预览。", "Could not confirm the original Docker engine. Open a new cleanup preview."), false)
 				case "uncertain":
-					a.containerFeedback.Set(a.t("未能确认清理结果，请核对所选主机的 Docker 空间。", "Could not confirm cleanup. Check Docker disk usage on the selected host."))
+					a.notify(a.t("未能确认清理结果，请核对所选主机的 Docker 空间。", "Could not confirm cleanup. Check Docker disk usage on the selected host."), false)
 				case "done":
 					message := a.t("清理完成", "Cleanup completed")
 					if reclaimed != "" {
 						message += " · " + a.t("实际释放", "Reclaimed") + " " + reclaimed
 					}
-					a.containerFeedback.Set(target + " · " + message)
+					a.notify(target+" · "+message, true)
 				}
 			})
 		}()

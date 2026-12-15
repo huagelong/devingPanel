@@ -158,14 +158,14 @@ func (a *App) s3BackupSettings(preview func([]byte, string) error) {
 			return nil
 		}, func(err error) {
 			if err != nil {
-				message.Set(a.t("连接或保存失败，请检查 HTTPS 地址、桶和凭据。", "Connection or save failed. Check the HTTPS endpoint, bucket, and credentials."))
+				a.notify(a.t("连接或保存失败，请检查 HTTPS 地址、桶和凭据。", "Connection or save failed. Check the HTTPS endpoint, bucket, and credentials."), false)
 				return
 			}
 			access.Set("")
 			secret.Set("")
 			saved.Set(config)
 			objects.Set(result)
-			message.Set(a.t("连接成功，设置已保存。", "Connected and settings saved."))
+			a.notify(a.t("连接成功，设置已保存。", "Connected and settings saved."), true)
 		})
 	}
 	withRemote := func(operation func(context.Context, s3Backup) error, done func(error)) {
@@ -197,18 +197,19 @@ func (a *App) s3BackupSettings(preview func([]byte, string) error) {
 			if err != nil {
 				if changed {
 					objects.Set(nil)
-					message.Set(success + a.t("列表刷新失败，请手动刷新。", " Could not reload the list. Refresh to retry."))
+					a.notify(success+a.t("列表刷新失败，请手动刷新。", " Could not reload the list. Refresh to retry."), false)
 					return
 				}
-				message.Set(a.t("S3 操作失败，请检查配置和对象权限。", "S3 operation failed. Check configuration and object permissions."))
+				a.notify(a.t("S3 操作失败，请检查配置和对象权限。", "S3 operation failed. Check configuration and object permissions."), false)
 				return
 			}
 			objects.Set(result)
-			message.Set(success)
+			a.notify(success, true)
 		})
 	}
 	get := func(key string, restore bool) {
 		var data []byte
+		var savedPath string
 		options := mygo.SaveDialogOptions{Parent: a.window, Title: a.t("下载备份", "Download backup"), DefaultPath: filepath.Base(key)}
 		withRemote(func(request context.Context, remote s3Backup) error {
 			var err error
@@ -220,13 +221,16 @@ func (a *App) s3BackupSettings(preview func([]byte, string) error) {
 			if err != nil || name == "" || request.Err() != nil {
 				return err
 			}
+			savedPath = name
 			return writeNewBackup(name, data)
 		}, func(err error) {
 			if err == nil && restore && !a.backupRestoreLocked() {
 				err = preview(data, key)
 			}
 			if err != nil {
-				message.Set(a.t("无法读取或保存备份文件。", "Could not read or save the backup file."))
+				a.notify(a.t("无法读取或保存备份文件。", "Could not read or save the backup file."), false)
+			} else if savedPath != "" {
+				a.notify(a.t("备份已下载。", "Backup downloaded."), true)
 			}
 		})
 	}

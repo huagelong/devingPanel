@@ -53,11 +53,13 @@ func (a *App) setThemeMode(mode string) {
 			a.saving.Set(false)
 			if err != nil {
 				a.dataStatus.Set("save-error")
+				a.notify(a.t("无法保存外观设置，请重试。", "Could not save appearance settings. Try again."), false)
 				return
 			}
 			a.themeMode.Set(mode)
 			a.updateTheme()
 			a.dataStatus.Set("ready")
+			a.notify(a.t("外观设置已保存。", "Appearance settings saved."), true)
 		})
 	}()
 }

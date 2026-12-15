@@ -43,7 +43,7 @@ func (a *App) hostCollectionSettings() {
 				mygo.RunOnMain(func() {
 					busy.Set(false)
 					if err != nil {
-						message.Set(a.t("无法保存采集间隔，请重试。", "Could not save the collection interval. Try again."))
+						a.notify(a.t("无法保存采集间隔，请重试。", "Could not save the collection interval. Try again."), false)
 						previous := slices.Index(presets, a.resourceInterval.Peek())
 						if selected.Peek() != options[len(presets)] {
 							custom.Set(strconv.Itoa(a.resourceInterval.Peek()))
@@ -60,7 +60,7 @@ func (a *App) hostCollectionSettings() {
 					default:
 					}
 					a.resourceIntervalUpdates <- seconds
-					message.Set(a.t("主机数据采集间隔已更新。", "Host collection interval updated."))
+					a.notify(a.t("主机数据采集间隔已更新。", "Host collection interval updated."), true)
 				})
 			}()
 		}

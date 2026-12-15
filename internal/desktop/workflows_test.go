@@ -176,9 +176,9 @@ func TestMonitoringIdentityIgnoresDisplayEdits(t *testing.T) {
 
 func TestHostShortcutClearsPreviousFeedback(t *testing.T) {
 	app := New(t.Context())
-	app.containerFeedback.Set("previous")
+	app.notify("previous", true)
 	app.openHostContainers(localstate.Host{ID: 2}, true)
-	if app.containerFeedback.Get() != "" {
+	if app.feedback.Get() != nil {
 		t.Fatal("stale feedback")
 	}
 }

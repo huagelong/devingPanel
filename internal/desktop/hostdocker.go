@@ -139,20 +139,21 @@ func (a *App) requestDockerInstall(host localstate.Host) {
 		defer func() {
 			mygo.RunOnMain(func() {
 				a.maintenanceBusy.Set(false)
+				a.hosts.message.Set("")
 				if reason := a.installationFailure(failure); reason != "" {
-					a.hosts.message.Set(target + " · " + reason)
+					a.notify(target+" · "+reason, false)
 					return
 				}
 				switch result {
 				case "cancel":
-					a.hosts.message.Set("")
+					return
 				case "check":
-					a.hosts.message.Set(target + a.t(" · 请检查 SSH、Debian 13、root、systemd、apt、curl、gpg、磁盘空间及已有 Docker 配置。", " · Check SSH, Debian 13, root, systemd, apt, curl, gpg, disk space and existing Docker settings."))
+					a.notify(target+a.t(" · 请检查 SSH、Debian 13、root、systemd、apt、curl、gpg、磁盘空间及已有 Docker 配置。", " · Check SSH, Debian 13, root, systemd, apt, curl, gpg, disk space and existing Docker settings."), false)
 				case "installed":
-					a.hosts.message.Set(target + a.t(" · Docker 和 Compose 已就绪。", " · Docker and Compose are ready."))
+					a.notify(target+a.t(" · Docker 和 Compose 已就绪。", " · Docker and Compose are ready."), true)
 					a.refreshHostRow(host)
 				default:
-					a.hosts.message.Set(target + a.t(" · 未确认安装成功。请人工检查 devingpanel-docker 的密钥、软件源、优先级文件、软件包和服务状态。", " · Installation unconfirmed. Inspect the devingpanel-docker key, apt source, preferences, packages and service status."))
+					a.notify(target+a.t(" · 未确认安装成功。请人工检查 devingpanel-docker 的密钥、软件源、优先级文件、软件包和服务状态。", " · Installation unconfirmed. Inspect the devingpanel-docker key, apt source, preferences, packages and service status."), false)
 				}
 			})
 		}()

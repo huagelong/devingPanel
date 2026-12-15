@@ -148,10 +148,10 @@ func (a *App) requestImageDeletion(host localstate.Host, instance string, image 
 		return
 	}
 	if instance == "" {
-		a.containerFeedback.Set(a.t("无法核对 Docker 实例，请刷新后重试。", "Could not verify the Docker engine. Refresh and try again."))
+		a.notify(a.t("无法核对 Docker 实例，请刷新后重试。", "Could not verify the Docker engine. Refresh and try again."), false)
 		return
 	}
-	a.containerFeedback.Set("")
+	a.feedback.Set(nil)
 	ref := image.reference()
 	options := mygo.MessageOptions{
 		Parent: a.window, Title: a.t("删除镜像？", "Delete image?"),

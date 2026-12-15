@@ -176,7 +176,7 @@ func TestContainerContextAndHostDraft(t *testing.T) {
 	editor.environment.scope.Set(1)
 	editor.environment.name.Set("PORT")
 	app.requestHostDeletion(host)
-	if app.hosts.message.Get() == "" || editor.environment.name.Get() != "PORT" {
+	if notice := app.feedback.Get(); notice == nil || notice.tone != "danger" || !strings.Contains(notice.text, "草稿") || editor.environment.name.Get() != "PORT" {
 		t.Fatal("missing draft protection")
 	}
 }

@@ -286,14 +286,14 @@ func TestImageUsageAndCleanup(t *testing.T) {
 			tester.Frame()
 		}
 		click("清理悬空镜像")
-		if !strings.Contains(a.containerFeedback.Get(), "没有可清理") || a.confirmation.Get() != nil {
+		if notice := a.feedback.Get(); notice == nil || !strings.Contains(notice.text, "没有可清理") || a.confirmation.Get() != nil {
 			t.Fatalf("expected empty cleanup feedback at %d: %v", width, tester.Texts())
 		}
 		withDangling := *inventory
 		withDangling.instance = "engine-1"
 		withDangling.images = append(inventory.images, dockerImage{ID: "sha256:" + strings.Repeat("a4e9d631", 8), Repository: "<none>", Tag: "<none>", Size: "120 MB"})
 		result.Set(&withDangling)
-		a.containerFeedback.Set("")
+		a.feedback.Set(nil)
 		tester.Frame()
 		captureDesktopLayout(t, tester, fmt.Sprintf("images-usage-%d.png", width))
 		click("清理悬空镜像")

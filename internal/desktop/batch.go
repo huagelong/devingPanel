@@ -166,6 +166,9 @@ func (a *App) finishBatch(store *localstate.Store, batchID string, cancelUnresum
 		a.release.batchRetrying.Set(false)
 		if err == nil && readErr == nil {
 			a.refreshBatchResults(batchID, results)
+			if active := a.release.active.Get(); active != nil && active.BatchID == batchID && a.release.message.Get() == "" && a.release.rollbackMessage.Get() == "" {
+				a.notifyReleaseResult(results)
+			}
 		} else {
 			a.release.message.Set("database")
 		}

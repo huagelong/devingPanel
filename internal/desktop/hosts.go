@@ -713,6 +713,7 @@ func (a *App) saveHost(form *hostForm) {
 				a.updateHostEntry(host)
 				if a.hosts.form.Get() == form {
 					a.hosts.form.Set(nil)
+					a.notify(a.t("已保存主机 ", "Host saved · ")+host.Name, true)
 				}
 			}
 		})

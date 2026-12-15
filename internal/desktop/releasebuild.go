@@ -279,6 +279,9 @@ func (a *App) finishBuild(task *localstate.ReleaseTask, phase string) {
 	mygo.RunOnMain(func() {
 		if task != nil {
 			a.updateReleaseTask(*task)
+			if phase == "" {
+				a.notifyReleaseResult([]localstate.ReleaseTask{*task})
+			}
 		}
 		a.release.message.Set(phase)
 		a.release.starting.Set(false)

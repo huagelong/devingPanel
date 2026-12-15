@@ -220,16 +220,17 @@ func (a *App) saveRetention(value string, rollback func()) {
 		err := store.SaveRetentionPolicy(ctx, count, schedule)
 		mygo.RunOnMain(func() {
 			a.maintenanceBusy.Set(false)
+			a.retention.message.Set("")
 			if err != nil {
 				if rollback != nil {
 					rollback()
 				}
-				a.retention.message.Set(a.t("保留策略保存失败。", "Could not save the retention policy."))
+				a.notify(a.t("保留策略保存失败。", "Could not save the retention policy."), false)
 				return
 			}
 			a.retention.schedule.Set(schedule)
 			a.retention.count.Set(strconv.Itoa(count))
-			a.retention.message.Set(a.t("保留策略已保存。", "Retention policy saved."))
+			a.notify(a.t("保留策略已保存。", "Retention policy saved."), true)
 		})
 	}()
 }
@@ -251,7 +252,7 @@ func (a *App) previewCleanup() {
 		count, err := store.RetentionCount(ctx)
 		versions, versionsErr := store.RetentionVersions(ctx)
 		if err != nil || versionsErr != nil || count < 1 {
-			a.finishCleanupPreview(nil, readFailure)
+			a.finishCleanupPreview(nil, readFailure, false)
 			return
 		}
 		var candidates []localstate.RetentionVersion
@@ -271,12 +272,12 @@ func (a *App) previewCleanup() {
 			}
 		}
 		if len(candidates) == 0 {
-			a.finishCleanupPreview(nil, noTargets)
+			a.finishCleanupPreview(nil, noTargets, true)
 			return
 		}
 		reply, err := a.waitForConfirmation(a.retentionConfirmation(candidates, protected))
 		if err != nil || reply.Button != 1 {
-			a.finishCleanupPreview(nil, "")
+			a.finishCleanupPreview(nil, "", false)
 			return
 		}
 		mygo.RunOnMain(func() { a.retention.message.Set(cleaning) })
@@ -289,18 +290,19 @@ func (a *App) previewCleanup() {
 			}
 		}
 		tasks, _ := store.ReadReleaseTasks(runCtx)
-		a.finishCleanupPreview(tasks, fmt.Sprintf(report, cleaned, len(candidates)-cleaned))
+		a.finishCleanupPreview(tasks, fmt.Sprintf(report, cleaned, len(candidates)-cleaned), cleaned == len(candidates))
 	}()
 }
 
-func (a *App) finishCleanupPreview(tasks []localstate.ReleaseTask, message string) {
+func (a *App) finishCleanupPreview(tasks []localstate.ReleaseTask, message string, success bool) {
 	mygo.RunOnMain(func() {
 		if tasks != nil {
 			for _, task := range tasks {
 				a.replaceReleaseTask(task)
 			}
 		}
-		a.retention.message.Set(message)
+		a.retention.message.Set("")
+		a.notify(message, success)
 		a.maintenanceBusy.Set(false)
 	})
 }

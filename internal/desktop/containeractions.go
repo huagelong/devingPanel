@@ -63,9 +63,19 @@ func (a *App) containerOperationFeedback() {
 			return a.t("正在处理容器或镜像操作", "Processing container or image operation")
 		})
 	})
-	ui.Show(func() bool { return a.containerFeedback.Get() != "" }, func() {
-		ui.Text(a.containerFeedback).Style(muted)
-	})
+}
+
+func (a *App) containerActionResult(action containerAction, name string) string {
+	switch action {
+	case containerStart:
+		return a.t("已启动容器 ", "Container started · ") + name
+	case containerStop:
+		return a.t("已停止容器 ", "Container stopped · ") + name
+	case containerDelete:
+		return a.t("已删除容器 ", "Container deleted · ") + name
+	default:
+		return a.t("已重启容器 ", "Container restarted · ") + name
+	}
 }
 
 func (a *App) requestContainerAction(target containerLogTarget, action containerAction) {
@@ -80,7 +90,7 @@ func (a *App) requestContainerAction(target containerLogTarget, action container
 		return
 	}
 	a.containerBusy.Set(true)
-	a.containerFeedback.Set("")
+	a.feedback.Set(nil)
 	verb := a.containerActionLabel(action)
 	detail := a.t("启动后，容器配置的服务将开始运行。", "The configured services will begin running.")
 	if action != containerStart {
@@ -126,13 +136,13 @@ func (a *App) requestContainerAction(target containerLogTarget, action container
 							a.containerLog.Set(&updated)
 						}
 					}
-					a.containerFeedback.Set(verb + " · " + target.container.Names + " · " + a.t("操作完成。", "Completed."))
+					a.notify(a.containerActionResult(action, target.container.Names), true)
 				case "active":
-					a.containerFeedback.Set(a.t("请先停止容器，再执行删除。", "Stop the container before deleting it."))
+					a.notify(a.t("请先停止容器，再执行删除。", "Stop the container before deleting it."), false)
 				case "unavailable":
-					a.containerFeedback.Set(a.t("无法确认原主机连接配置，请刷新列表后重试。", "Could not confirm the original host connection. Refresh the list and try again."))
+					a.notify(a.t("无法确认原主机连接配置，请刷新列表后重试。", "Could not confirm the original host connection. Refresh the list and try again."), false)
 				case "uncertain":
-					a.containerFeedback.Set(a.t("未收到操作成功确认，请刷新并核对容器状态。", "The operation did not return a success confirmation. Refresh and check the container state."))
+					a.notify(a.t("未收到操作成功确认，请刷新并核对容器状态。", "The operation did not return a success confirmation. Refresh and check the container state."), false)
 				}
 			})
 		}()

@@ -142,12 +142,12 @@ func TestContainerToolbarHostSwitch(t *testing.T) {
 				}
 			}
 			click("镜像")
-			app.containerFeedback.Set("vps1 操作结果")
+			app.notify("vps1 操作结果", true)
 			click("切换主机")
 			tester.Advance(300 * time.Millisecond)
 			captureDesktopLayout(t, tester, fmt.Sprintf("container-host-menu-%d.png", width))
 			click("vps2")
-			if app.containerHost.Peek() != 22 || !app.containerImages.Peek() || app.containerFeedback.Peek() != "" || app.menuOpen.Peek() {
+			if app.containerHost.Peek() != 22 || !app.containerImages.Peek() || app.feedback.Peek() != nil || app.menuOpen.Peek() {
 				t.Fatal("toolbar did not switch hosts on the image tab", tester.Texts())
 			}
 			click("切换主机")
