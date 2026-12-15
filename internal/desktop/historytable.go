@@ -18,9 +18,12 @@ func (a *App) releaseHistoryTable(records [][]localstate.ReleaseTask, showProjec
 			title: func() string { return a.t("选择回滚主机", "Choose a rollback host") },
 			close: func() { targets.Set(nil) }, list: true,
 			content: func() {
-				ui.Column().Style(s.Gap(8), s.Padding(10, 14)).Children(func() {
+				ui.Column().Style(s.Gap(12), s.Padding(10, 14)).Children(func() {
+					first := (*tasks)[0]
+					ui.Text(first.Project).Style(section, s.BreakAll(true))
+					ui.Text(first.Tag).Style(muted, s.Font("monospace"), s.BreakAll(true))
 					for _, task := range *tasks {
-						ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+						ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Padding(8, 0), s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border)).Children(func() {
 							ui.Text(task.Host).Style(s.Grow(1), s.MinWidth(0), s.BreakAll(true))
 							a.iconAction(ui.Button(""), "undo", func() string { return a.t("回滚", "Rollback") + " · " + task.Host }).OnClick(func() {
 								targets.Set(nil)
@@ -47,15 +50,15 @@ func (a *App) releaseHistoryTable(records [][]localstate.ReleaseTask, showProjec
 			s.Fr(2.3).Min(92), s.Fr(1.2).Min(48), s.Fixed(108),
 		}
 	}
-	table := ui.Column().Style(panel, s.Padding(0), s.Gap(0), s.MinWidth(0))
+	table := ui.Column().Style(s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border), s.Gap(0), s.MinWidth(0))
 	size := table.Size()
 	window := ui.Current().Size()
 	table.Children(func() {
 		ui.DynamicOn(func() bool { return window.Get().Width >= 1024 && size.Get().Width >= 650 }, func(wide bool) {
-			rowStyle := s.Of(s.Padding(10, 14), s.GapX(12), s.GapY(8), s.Align(s.Center), s.MinWidth(0))
+			rowStyle := s.Of(s.Padding(10, 0), s.GapX(12), s.GapY(8), s.Align(s.Center), s.MinWidth(0))
 			if wide {
 				rowStyle = s.Of(rowStyle, s.Columns(s.Tracks(tracks...)))
-				ui.Box().Style(rowStyle, s.Background(s.Palette.Surface), s.MinHeight(40)).Children(func() {
+				ui.Box().Style(rowStyle, s.MinHeight(40)).Children(func() {
 					for i, label := range labels {
 						cell := ui.Text(label).Style(muted, s.FontSize(12))
 						if i == len(labels)-1 {
@@ -94,7 +97,10 @@ func (a *App) releaseHistoryTable(records [][]localstate.ReleaseTask, showProjec
 									a.historyResultBadge(value, tone)
 									return
 								}
-								text := ui.Text(value)
+								text := ui.Text(value).Style(s.BreakAll(true))
+								if showProject && i == 1 {
+									text.Style(s.FontWeight(s.Semibold))
+								}
 								if i == len(values)-4 {
 									text.Style(s.Font("monospace"), s.FontSize(12), s.BreakAll(true))
 								}

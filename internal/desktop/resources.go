@@ -431,7 +431,11 @@ func (a *App) projectResources(dest page, query *ui.Signal[string]) {
 						a.menuOpen.Set(false)
 						return
 					}
-					a.chooseRelease(entry)
+					if a.release.step.Get() == releaseProjectStep || a.release.project.Get().ID != entry.ID {
+						a.selectReleaseProject(entry)
+					} else {
+						a.menuOpen.Set(false)
+					}
 					return
 				}
 				a.chooseProject(entry.Project)

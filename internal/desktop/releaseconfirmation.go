@@ -167,11 +167,21 @@ func (a *App) preflightPanel() {
 	})
 }
 
+func (a *App) adjustReleaseTargetsButton() {
+	ui.Show(func() bool { return len(a.release.targets.Get()) > 0 && !a.release.busy.Get() }, func() {
+		a.namedAction(ui.Button(""), "adjust", func() string { return a.t("调整目标", "Adjust targets") }).Style(s.AlignSelf(s.Start)).OnClick(func() {
+			a.release.adjustingTargets.Set(true)
+			a.release.message.Set("")
+			a.release.review.Set(nil)
+		})
+	})
+}
+
 func (a *App) releaseConfirmationSummary() {
 	ui.DynamicOn(a.release.review.Get, func(review *releaseReview) {
 		if review == nil {
 			ui.Show(func() bool { return a.release.message.Get() != "" && a.release.host.Get().ID != 0 }, func() {
-				a.toolIcon("refresh", "重新预检", "Run preflight again").Style(s.AlignSelf(s.Start)).
+				a.namedAction(ui.Button(""), "refresh", func() string { return a.t("重新预检", "Run preflight again") }).Style(s.AlignSelf(s.Start)).
 					Disabled(a.release.busy).OnClick(a.reviewRelease)
 			})
 			ui.Show(delayedBusy(func() bool { return a.release.preflight.Get() != nil }), a.preflightPanel, func() {
@@ -184,15 +194,10 @@ func (a *App) releaseConfirmationSummary() {
 					}
 				}
 			})
+			a.adjustReleaseTargetsButton()
 			return
 		}
 		targets := review.batch
-		ui.Text(func() string {
-			if review.registry.Enabled {
-				return a.t("传输方式 · 镜像仓库", "Transfer · Image registry") + " · " + review.registry.Address
-			}
-			return a.t("传输方式 · SSH 直传", "Transfer · Direct SSH")
-		}).Style(muted)
 		if len(targets) == 0 {
 			targets = []batchTarget{{Host: review.host, Check: review.check}}
 		}
@@ -248,17 +253,8 @@ func (a *App) releaseConfirmationSummary() {
 		}
 		a.releaseScopeNotice(len(targets), review.omittedHosts)
 
-		sections := ui.Box().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(20), s.Align(s.Start))
-		sectionWidth := sections.Size()
-		sections.Style(s.Dynamic(func() s.Attr {
-			if sectionWidth.Get().Width >= 640 {
-				return s.Of(s.Columns(s.Tracks(s.Fr(4).Min(0), s.Fr(5).Min(0))), s.Gap(24))
-			}
-			return s.Columns(s.Repeat(1, s.Fr(1).Min(0)))
-		})).Children(func() {
-			a.releaseVersionFacts(review, services, images, reused)
-			a.releaseTargetFacts(targets, review)
-		})
+		a.releaseVersionFacts(review, services, images, reused)
+		a.releaseTargetFacts(targets, review)
 		ui.Text(func() string {
 			return a.t("发布会更新远端服务。启动前保留目标主机最近 7 个历史 Compose 项目，清理符合条件的旧网络、容器及其可写层。镜像和卷会保留。",
 				"Releasing updates remote services. Before startup, the app keeps the 7 newest legacy Compose projects on each target and removes eligible older networks, containers, and their writable layers. Images and volumes are kept.")
@@ -276,14 +272,9 @@ func releaseApproved(review *releaseReview) bool {
 
 func (a *App) releaseVersionFacts(review *releaseReview, services, images []string, reused map[string]string) {
 	ui.Column().Style(reviewSection).Children(func() {
-		ui.Text(func() string { return a.t("项目与版本", "Project and version") }).Style(s.FontWeight(s.Semibold))
-		ui.Box().Style(s.Columns(s.Repeat(2, s.Fr(1).Min(0))), s.Gap(16)).Children(func() {
-			a.releaseReviewFact("项目", "Project", review.projectName)
-			a.releaseReviewFact("部署服务", "Deployment services", strings.Join(services, " / "))
-		})
 		ui.Column().Style(s.Gap(4)).Children(func() {
-			ui.Text(func() string { return a.t("本次发布标识", "Final release tag") }).Style(muted, s.FontSize(12))
-			ui.Text(review.tag).Style(s.Font("monospace"), s.FontSize(19), s.FontWeight(s.Semibold))
+			ui.Text(func() string { return a.t("发布版本", "Release version") }).Style(muted, s.FontSize(12))
+			ui.Text(review.tag).Style(s.Font("monospace"), s.FontSize(18), s.FontWeight(s.Semibold), s.BreakAll(true))
 			ui.Text(func() string {
 				if review.freshTag {
 					return a.t("本次使用新标签，项目模板保持不变。", "New tag for this release only. The project template stays unchanged.")
@@ -294,13 +285,27 @@ func (a *App) releaseVersionFacts(review *releaseReview, services, images []stri
 				return a.t("由项目版本标签模板生成", "Generated from the project tag template")
 			}).Style(muted, s.FontSize(12))
 		})
+		ui.Box().Style(s.Gap(12), s.Dynamic(func() s.Attr {
+			if a.compact.Get() {
+				return s.Columns(s.Repeat(2, s.Fr(1).Min(0)))
+			}
+			return s.Columns(s.Tracks(s.Fr(2).Min(0), s.Fr(2).Min(0), s.Fr(1).Min(0)))
+		})).Children(func() {
+			a.releaseReviewFact("部署服务", "Deployment services", strings.Join(services, " / "))
+			method := a.t("SSH 直传", "Direct SSH")
+			if review.registry.Enabled {
+				method = a.t("镜像仓库", "Image registry") + " · " + review.registry.Address
+			}
+			a.releaseReviewFact("传输方式", "Transfer method", method)
+			a.releaseReviewFact("并行度", "Parallelism", strconv.Itoa(max(1, review.parallelism)))
+		})
 		ui.Column().Style(s.Gap(4)).Children(func() {
 			ui.Text(func() string { return a.t("镜像", "Images") }).Style(muted, s.FontSize(12))
 			if len(images) == 0 {
 				ui.Text("—").Style(muted)
 			}
 			for _, image := range images {
-				ui.Text(image).Style(s.Font("monospace"), s.FontSize(13))
+				ui.Text(image).Style(s.Font("monospace"), s.FontSize(13), s.BreakAll(true))
 				if id := reused[image]; id != "" {
 					ui.Text(func() string { return a.t("复用本机镜像，跳过构建", "Reuse local image and skip build") }).Style(muted, s.FontSize(12))
 					ui.Text(id).Style(s.Font("monospace"), s.FontSize(12), s.BreakAll(true))
@@ -316,9 +321,15 @@ func (a *App) releaseVersionFacts(review *releaseReview, services, images []stri
 
 func (a *App) releaseTargetFacts(targets []batchTarget, review *releaseReview) {
 	ui.Column().Style(reviewSection).Children(func() {
-		ui.Text(func() string {
-			return fmt.Sprintf(a.t("本次发布到 %d 台主机", "Release to %d hosts"), len(targets))
-		}).Style(s.FontWeight(s.Semibold))
+		ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
+			ui.Text(func() string {
+				return fmt.Sprintf(a.t("本次发布到 %d 台主机", "Release to %d hosts"), len(targets))
+			}).Style(section, s.Grow(1))
+			if reviewReady(review) {
+				a.historyResultBadge(a.t("预检通过", "Checks passed"), "success")
+			}
+			a.adjustReleaseTargetsButton()
+		})
 		rows := func() {
 			list := ui.Column().Style(s.Width(s.Fill), s.Gap(0), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border))
 			width := list.Size()
@@ -333,14 +344,6 @@ func (a *App) releaseTargetFacts(targets []batchTarget, review *releaseReview) {
 		} else {
 			rows()
 		}
-		ui.Box().Style(s.Columns(s.Tracks(s.Fr(2).Min(0), s.Fr(1).Min(0))), s.Gap(16)).Children(func() {
-			method := a.t("SSH 直传", "Direct SSH")
-			if review.registry.Enabled {
-				method = a.t("镜像仓库", "Image registry")
-			}
-			a.releaseReviewFact("传输方式", "Transfer method", method)
-			a.releaseReviewFact("并行度", "Parallelism", strconv.Itoa(max(1, review.parallelism)))
-		})
 	})
 }
 
@@ -359,7 +362,7 @@ func (a *App) releaseTargetRow(position int, target batchTarget, narrow func() b
 		label, tone := a.t("待处理", "Blocked"), a.theme.Get().Warning
 		switch {
 		case target.Check.phase == "ready":
-			label, tone = a.t("在线", "Online"), a.theme.Get().Success
+			label, tone = a.t("已通过", "Passed"), a.theme.Get().Success
 		case target.Check.phase == "remote" && target.Check.status == hostcheck.NetworkUnavailable:
 			label, tone = a.t("离线", "Offline"), a.theme.Get().Danger
 		}
@@ -375,7 +378,7 @@ func (a *App) releaseTargetRow(position int, target batchTarget, narrow func() b
 			} else {
 				row.Style(s.Columns(s.Tracks(s.Fr(1).Min(0), s.Fr(1).Min(0), s.Fixed(44), s.Fixed(72))))
 			}
-			ui.Text(name).Style(s.FontWeight(s.Semibold))
+			ui.Text(name).Style(s.FontWeight(s.Semibold), s.BreakAll(true))
 			if compact {
 				badge()
 			}
@@ -399,7 +402,7 @@ func (a *App) releaseReviewFact(zh, en, value string) {
 	}
 	ui.Column().Style(s.Gap(4), s.MinWidth(0)).Children(func() {
 		ui.Text(func() string { return a.t(zh, en) }).Style(muted, s.FontSize(12))
-		ui.Text(value).Style(s.FontWeight(s.Semibold))
+		ui.Text(value).Style(s.FontWeight(s.Semibold), s.BreakAll(true))
 	})
 }
 

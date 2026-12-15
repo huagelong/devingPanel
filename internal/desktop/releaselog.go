@@ -19,15 +19,12 @@ import (
 
 func (a *App) releaseResultLog(id int64, targets func() []localstate.ReleaseTask) {
 	expanded := func() bool { return a.release.openReleaseLog.Get() == id }
-	ui.Column().Style(panel, s.Padding(12), s.Gap(8)).Children(func() {
-		a.namedAction(ui.ButtonBase().Style(ghostStyle), "logs", func() string { return a.t("构建日志", "Build log") }).Style(s.AlignSelf(s.Start)).OnClick(func() {
-			if expanded() {
-				a.release.openReleaseLog.Set(0)
-			} else {
+	ui.Column().Style(s.Gap(8)).Children(func() {
+		ui.Show(expanded, func() { a.liveReleaseLog(id, targets, false) }, func() {
+			a.namedAction(ui.ButtonBase().Style(ghostStyle), "logs", func() string { return a.t("构建日志", "Build log") }).Style(s.AlignSelf(s.Start)).OnClick(func() {
 				a.release.openReleaseLog.Set(id)
-			}
+			})
 		})
-		ui.Show(expanded, func() { a.liveReleaseLog(id, targets, false) })
 	})
 }
 
@@ -36,7 +33,9 @@ func (a *App) liveReleaseLog(id int64, targets func() []localstate.ReleaseTask, 
 	failed, loaded, saving := ui.NewSignal(false), ui.NewSignal(false), ui.NewSignal(false)
 	scroll := ui.NewScrollState()
 	store := a.store
+	retry := ui.NewSignal(0)
 	ui.Effect(func() {
+		retry.Get()
 		tasks := targets()
 		running := a.release.busy.Get()
 		if store == nil {
@@ -84,6 +83,10 @@ func (a *App) liveReleaseLog(id int64, targets func() []localstate.ReleaseTask, 
 	ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
 		if showHeading {
 			ui.Text(a.t("构建日志", "Build log")).Style(section, s.Grow(1))
+		} else {
+			a.namedAction(ui.ButtonBase().Style(ghostStyle), "logs", func() string { return a.t("构建日志", "Build log") }).
+				Style(s.FontWeight(s.Semibold)).OnClick(func() { a.release.openReleaseLog.Set(0) })
+			ui.Box().Style(s.Grow(1))
 		}
 		a.toolIcon("copy", "复制日志", "Copy log").
 			Disabled(func() bool { return body.Get() == "" }).OnClick(func() {
@@ -98,14 +101,20 @@ func (a *App) liveReleaseLog(id int64, targets func() []localstate.ReleaseTask, 
 			OnClick(func() { a.saveReleaseLog(id, body.Get(), saving) })
 	})
 	ui.Show(func() bool { return failed.Get() }, func() {
-		ui.Text(func() string {
-			return a.t("无法读取发布日志，请收起后重试。", "Could not read the release log. Close and reopen it.")
-		}).Style(muted)
+		a.readFailure("无法读取发布日志", "Could not read the release log", func() {
+			failed.Set(false)
+			retry.Set(retry.Get() + 1)
+		})
 	})
 	ui.Show(delayedBusy(func() bool { return !loaded.Get() && !failed.Get() && body.Get() == "" }), func() {
 		a.loadingLine(func() string { return a.t("正在读取发布日志", "Loading release log") })
 	})
-	ui.ScrollView().TrackScroll(scroll).Style(panel, s.BorderWidth(0), s.Background(s.Palette.Surface), s.Height(260), s.MinHeight(200)).Children(func() {
+	ui.ScrollView().TrackScroll(scroll).Style(s.Radius(6), s.Padding(12, 16), s.Background(s.Palette.Surface), s.Dynamic(func() s.Attr {
+		if failed.Get() && body.Get() == "" {
+			return s.Of(s.Height(0), s.Padding(0))
+		}
+		return s.Height(260)
+	})).Children(func() {
 		ui.Text(func() string {
 			if body.Get() != "" || failed.Get() {
 				return body.Get()

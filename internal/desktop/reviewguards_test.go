@@ -124,7 +124,7 @@ func TestRegistryReviewShowsCorrectTransferMethod(t *testing.T) {
 	})
 	tester := ui.NewTester(app.releaseConfirmationSummary, 390, 1000)
 	defer tester.Close()
-	if !tester.HasText("传输方式 · 镜像仓库 · registry.example.com") || !tester.HasText("镜像仓库") || tester.HasText("SSH 直传") {
+	if !tester.HasText("传输方式") || !tester.HasText("镜像仓库 · registry.example.com") || tester.HasText("SSH 直传") {
 		t.Fatal(tester.Texts())
 	}
 }

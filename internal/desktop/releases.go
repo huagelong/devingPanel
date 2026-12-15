@@ -142,7 +142,8 @@ func (a *App) chooseRelease(entry projectSummary) {
 }
 
 func (a *App) releasePage() {
-	ui.Row().Style(s.Gap(16), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border)).Children(func() {
+	ui.Row().Style(s.Gap(16), s.Align(s.Center), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border)).Children(func() {
+		ui.Text(func() string { return a.t("发布", "Releases") }).Style(title, s.Grow(1))
 		for i, label := range [][2]string{{"执行", "Execution"}, {"历史", "History"}} {
 			history := i == 1
 			text := func() string { return a.t(label[0], label[1]) }
@@ -167,20 +168,17 @@ func (a *App) releasePage() {
 }
 
 func (a *App) releaseExecution() {
-	ui.Column().Style(s.Width(s.Fill), s.MaxWidth(872), s.Gap(20)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(20)).Children(func() {
 		ui.Show(func() bool { return !a.dockerReady() && a.release.step.Get() != releaseResultStep }, a.dockerSetup)
 		ui.Show(func() bool { return a.containerBusy.Get() || a.maintenanceBusy.Get() }, func() {
 			a.notice("其他操作尚未结束，请稍后发布。", "Wait for the current operation to finish before releasing.")
 		})
-		ui.Show(func() bool {
-			return a.release.step.Get() != releaseProjectStep || len(a.projects.entries.Get()) > 0
-		}, a.releaseSteps)
 		ui.DynamicOn(a.release.step.Get, func(step int) {
 			switch step {
 			case releaseProjectStep:
 				a.releaseProjects()
 			case releaseConfirmStep:
-				a.releaseWorkspace("确认发布", "Review release", a.releaseConfirmation)
+				a.releaseConfirmation()
 			case releaseResultStep:
 				a.releaseResult()
 			}
@@ -191,55 +189,23 @@ func (a *App) releaseExecution() {
 	})
 }
 
-func (a *App) releaseSteps() {
-	ui.DynamicOn(a.compact.Get, func(compact bool) {
-		ui.Row().Style(s.Gap(12), s.Padding(8, 0), s.Align(s.Center)).Children(func() {
-			for i, label := range [][2]string{{"选择项目", "Select project"}, {"确认发布", "Review"}, {"执行结果", "Result"}} {
-				current := func() bool { return a.release.step.Get() == i+1 }
-				color := func() s.Color {
-					if current() {
-						return s.Palette.Text
-					}
-					return s.Palette.TextMuted
+func (a *App) releaseProjectHeading(name func() string) {
+	ui.Row().Style(s.Align(s.Center), s.Gap(12)).Children(func() {
+		ui.Text(name).Style(section, s.FontSize(20), s.Grow(1), s.MinWidth(0), s.BreakAll(true))
+		ui.Show(func() bool { return a.release.preflight.Get() != nil }, func() {
+			a.namedAction(ui.Button(""), "close", func() string { return a.t("取消预检", "Cancel checks") }).Disabled(func() bool { return a.release.message.Get() == "canceling" }).OnClick(func() {
+				if stop := a.release.cancelPreflight; stop != nil {
+					a.release.message.Set("canceling")
+					stop()
 				}
-				layout := s.Of(s.Align(s.Center), s.Gap(8))
-				if compact {
-					layout = s.Of(layout, s.Direction(s.Vertical), s.Grow(1), s.Basis(0), s.MinWidth(0))
-				}
-				ui.Row().Style(layout).Children(func() {
-					ui.Row().Style(s.Width(26), s.Height(26), s.Radius(13), s.Align(s.Center), s.Justify(s.Center),
-						s.Background(func() s.Color {
-							if current() {
-								return s.Palette.Text
-							}
-							return s.Palette.Surface
-						})).Children(func() {
-						ui.Text(strconv.Itoa(i+1)).Style(s.FontSize(12), s.TextColor(func() s.Color {
-							if current() {
-								return s.Palette.Background
-							}
-							return s.Palette.TextMuted
-						}))
-					})
-					ui.Text(func() string { return a.t(label[0], label[1]) }).Style(s.TextColor(color))
-				})
-				if !compact && i+1 < releaseResultStep {
-					ui.Row().Style(s.Height(1), s.Grow(1), s.Background(s.Palette.Border))
-				}
-			}
+			})
 		})
-	})
-}
-
-func (a *App) releaseWorkspace(zh, en string, content func()) {
-	ui.Column().Style(panel, s.Gap(16), s.Dynamic(func() s.Attr {
-		if a.compact.Get() {
-			return s.Padding(16)
-		}
-		return s.Padding(24)
-	})).Children(func() {
-		ui.Text(func() string { return a.t(zh, en) }).Style(section, s.FontSize(20))
-		content()
+		ui.Show(func() bool {
+			return a.release.preflight.Get() == nil && (a.resources.temporary.Get() || a.collapsed.Get())
+		}, func() {
+			a.namedAction(ui.ButtonBase().Style(ghostStyle), "folder", func() string { return a.t("切换项目", "Switch project") }).
+				Disabled(a.releaseSelectionLocked).OnClick(a.showResources)
+		})
 	})
 }
 
@@ -257,58 +223,58 @@ func (a *App) releaseProjects() {
 			return
 		}
 		if len(entries) == 0 {
-			a.releaseWorkspace("还没有可发布的项目", "No projects to release yet", func() {
-				a.secondaryIcon("folder", "查看项目", "View projects").
-					Style(s.AlignSelf(s.Start)).OnClick(func() { a.navigate(projects) })
-			})
+			ui.Text(func() string { return a.t("还没有可发布的项目", "No projects to release yet") }).Style(section)
+			a.namedAction(ui.Button(""), "folder", func() string { return a.t("查看项目", "View projects") }).
+				Style(s.AlignSelf(s.Start)).OnClick(func() { a.navigate(projects) })
 			return
 		}
 		project := func() projectSummary { return a.releaseSelection(entries) }
-		a.releaseWorkspace("项目与版本", "Project and version", func() {
-			columnWidth := s.Dynamic(func() s.Attr {
-				if a.compact.Get() {
-					return s.Width(s.Fill)
-				}
-				return s.Of(s.Grow(1), s.Basis(0))
-			})
-
-			ui.Row().Style(s.Gap(20), s.Align(s.Start), s.Dynamic(func() s.Attr {
-				if a.compact.Get() {
-					return s.Of(s.Direction(s.Vertical), s.Align(s.Stretch))
-				}
-				return s.Direction(s.Horizontal)
-			})).Children(func() {
-				ui.Column().Style(columnWidth, s.MinWidth(0), s.Gap(8)).Children(func() {
-					label := func() string { return a.t("项目", "Project") }
-					ui.Text(label)
-					ghost(func() string { return projectName(project()) }).Style(s.AlignSelf(s.Start), s.MaxWidth(s.Fill)).Tooltip(func() string { return a.t("切换项目", "Switch project") }).OnClick(a.showResources)
+		a.releaseProjectHeading(func() string { return projectName(project()) })
+		ui.DynamicOn(project, func(entry projectSummary) {
+			manifest, _, err := projectconfig.Load(entry.Directory)
+			if err != nil {
+				ui.Text(a.t("请检查项目目录和配置文件。", "Check the project folder and configuration.")).Style(s.TextColor(s.Palette.Warning))
+				return
+			}
+			tag, _, err := manifest.ReleaseTag(entry.Directory, time.Now())
+			if err != nil {
+				ui.Text(a.t("请检查版本模板和 Git 提交记录。", "Check the tag template and Git history.")).Style(s.TextColor(s.Palette.Warning))
+				return
+			}
+			ui.Column().Style(reviewSection).Children(func() {
+				a.releaseReviewFact("预计版本", "Estimated version", tag)
+				ui.Dynamic(func() {
+					if a.projectStatuses == nil {
+						return
+					}
+					if status := a.projectStatuses.Get(); status != nil && status.err == nil {
+						if row, ok := status.byID[entry.ID]; ok {
+							a.releaseReviewFact("已绑定主机", "Bound hosts", strconv.Itoa(row.targets))
+						}
+					}
 				})
-				ui.Column().Style(columnWidth, s.MinWidth(0)).Children(func() {
-					ui.Column().Style(s.Gap(4), s.Padding(8, 12), s.Radius(6), s.Background(s.Palette.Surface)).Children(func() {
-						ui.Text(func() string {
-							return a.t("预计发布标识，以确认页为准", "Estimated tag, finalized at review")
-						})
-						ui.DynamicOn(project, func(entry projectSummary) {
-							manifest, _, err := projectconfig.Load(entry.Directory)
-							if err != nil {
-								ui.Text(a.t("请检查项目目录和配置文件。", "Check the project folder and configuration.")).Style(s.TextColor(s.Palette.Warning))
-								return
-							}
-							tag, _, err := manifest.ReleaseTag(entry.Directory, time.Now())
-							if err != nil {
-								ui.Text(a.t("请检查版本模板和 Git 提交记录。", "Check the tag template and Git history.")).Style(s.TextColor(s.Palette.Warning))
-								return
-							}
-							ui.Text(tag).Style(section)
-							ui.Text(a.t("由项目版本标签模板生成", "Generated from the project tag template")).Style(muted, s.FontSize(12))
-						})
+			})
+			ui.Column().Style(reviewSection).Children(func() {
+				ui.Text(a.t("部署服务", "Deployment services")).Style(section)
+				for _, build := range manifest.Builds {
+					ui.Row().Style(s.Gap(12), s.Align(s.Center), s.Wrap(true)).Children(func() {
+						ui.Icon(actionIcon("box")).Style(muted, s.Width(16), s.Height(16))
+						ui.Text(build.Service).Style(s.FontWeight(s.Semibold), s.BreakAll(true))
+						ui.Text(build.Image).Style(muted, s.Font("monospace"), s.BreakAll(true))
 					})
-				})
+				}
 			})
-			ui.Row().Style(releaseActionBar).Children(func() {
-				a.loadingButton(ui.PrimaryButton(""), "next", func() string { return a.t("下一步", "Next") }, func() string { return a.t("正在读取目标主机", "Loading targets") }, a.release.readingTargets.Get).Disabled(func() bool { return a.releaseWorkInProgress() || !a.dockerReady() }).
-					OnClick(func() { a.selectReleaseProject(project()) })
-			})
+		})
+		ui.Row().Style(releaseActionBar, s.Align(s.Center)).Children(func() {
+			ui.Text(func() string {
+				return a.t("预检会核对版本和目标主机，不会部署。", "Check the version and target hosts without deploying.")
+			}).Style(muted, s.Grow(1))
+			a.namedAction(ui.PrimaryButton(""), "verify", func() string {
+				if a.release.readingTargets.Get() {
+					return a.t("正在读取目标主机", "Loading targets")
+				}
+				return a.t("开始预检", "Run preflight")
+			}).Disabled(func() bool { return a.releaseSelectionLocked() || !a.dockerReady() }).OnClick(func() { a.selectReleaseProject(project()) })
 		})
 	})
 }
@@ -695,13 +661,11 @@ func (a *App) finishReleaseReview(review *releaseReview, message string) {
 }
 
 func (a *App) releaseConfirmation() {
-	ui.Show(func() bool { return a.release.preflight.Get() != nil }, func() {
-		a.namedAction(ui.Button(""), "close", func() string { return a.t("取消预检", "Cancel checks") }).Style(s.AlignSelf(s.End)).Disabled(func() bool { return a.release.message.Get() == "canceling" }).OnClick(func() {
-			if stop := a.release.cancelPreflight; stop != nil {
-				a.release.message.Set("canceling")
-				stop()
-			}
-		})
+	a.releaseProjectHeading(func() string {
+		if review := a.release.review.Get(); review != nil {
+			return review.projectName
+		}
+		return projectName(a.release.project.Get())
 	})
 	ui.Show(func() bool { return a.release.message.Get() != "" }, func() {
 		ui.Text(func() string { return a.releaseError(a.release.message.Get()) }).Style(s.TextColor(s.Palette.Danger)).Role(ui.RoleStatus)
@@ -718,25 +682,17 @@ func (a *App) releaseConfirmation() {
 		}, func() {
 			a.namedAction(ui.Button(""), "refresh", func() string { return a.t("换新标签", "New tag") }).OnClick(func() { a.reviewReleaseVersion(true) })
 		})
-		a.toolIcon("back", "上一步", "Back").Disabled(a.release.busy).OnClick(func() {
+		a.toolIcon("back", "返回版本预览", "Back to version preview").Disabled(a.release.busy).OnClick(func() {
 			a.release.message.Set("")
 			a.release.step.Set(releaseProjectStep)
 		})
-		ui.Show(func() bool { return len(a.release.targets.Get()) > 0 }, func() {
-			a.toggleIcon(ui.ButtonBase().Style(ghostStyle), "adjust", "check", a.release.adjustingTargets.Get, func() string {
-				if a.release.adjustingTargets.Get() {
-					return a.t("完成调整", "Done")
-				}
-				return a.t("调整目标", "Adjust targets")
-			}).Disabled(a.release.busy).OnClick(func() {
-				adjusting := !a.release.adjustingTargets.Get()
-				a.release.adjustingTargets.Set(adjusting)
-				if adjusting {
-					a.release.message.Set("")
-					a.release.review.Set(nil)
-				} else {
-					a.reviewRelease()
-				}
+		ui.Show(a.release.adjustingTargets, func() {
+			a.namedAction(ui.PrimaryButton(""), "check", func() string { return a.t("完成调整", "Done") }).
+				Disabled(func() bool {
+					return a.releaseWorkInProgress() || !a.dockerReady() || len(a.release.batchHosts.Get()) == 0
+				}).OnClick(func() {
+				a.release.adjustingTargets.Set(false)
+				a.reviewRelease()
 			})
 		})
 		ui.Show(func() bool { return !a.release.adjustingTargets.Get() }, func() {
@@ -774,7 +730,7 @@ func (a *App) releaseScopeNotice(selected int, omitted []string) {
 	if len(omitted) == 0 {
 		return
 	}
-	ui.Column().Style(panel, s.Gap(4)).Children(func() {
+	ui.Column().Style(reviewSection, s.Gap(4)).Children(func() {
 		count := strconv.Itoa(selected) + "/" + strconv.Itoa(selected+len(omitted))
 		ui.Text(func() string { return a.t("本次发布范围 "+count+" 台", "Release scope "+count+" hosts") }).Style(section)
 		list := func() {

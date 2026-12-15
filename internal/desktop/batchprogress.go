@@ -84,16 +84,16 @@ func (a *App) batchTargetActions(task localstate.ReleaseTask) {
 	ui.Show(func() bool {
 		return task.Result == "failed" && a.release.batchWaiting.Get() == task.BatchID
 	}, func() {
-		ui.Show(func() bool { return canRetryBatchTarget(task) }, func() {
-			a.secondaryIcon("refresh", "重试该主机", "Retry this host").
-				Style(style.AlignSelf(style.Start)).
+		ui.Row().Style(style.Wrap(true), style.Gap(8)).Children(func() {
+			ui.Show(func() bool { return canRetryBatchTarget(task) }, func() {
+				a.namedAction(ui.Button(""), "refresh", func() string { return a.t("重试该主机", "Retry this host") }).
+					Disabled(func() bool { return a.release.batchRetrying.Get() || a.release.stoppingBatch.Get() }).
+					OnClick(func() { a.requestBatchRetry(task) })
+			})
+			a.namedAction(ui.Button(""), "skip", func() string { return a.t("跳过此台继续", "Skip and continue") }).
 				Disabled(func() bool { return a.release.batchRetrying.Get() || a.release.stoppingBatch.Get() }).
-				OnClick(func() { a.requestBatchRetry(task) })
+				OnClick(func() { a.changeBatchSkip(task, false) })
 		})
-		a.secondaryIcon("skip", "跳过此台继续", "Skip and continue").
-			Style(style.AlignSelf(style.Start)).
-			Disabled(func() bool { return a.release.batchRetrying.Get() || a.release.stoppingBatch.Get() }).
-			OnClick(func() { a.changeBatchSkip(task, false) })
 		ui.Text(func() string {
 			return a.t("跳过后其余任务继续，8 秒内可撤销。", "Skipping continues the rest. You can undo within 8 seconds.")
 		}).Style(muted)
@@ -102,7 +102,7 @@ func (a *App) batchTargetActions(task localstate.ReleaseTask) {
 		return task.Result == "skipped" && task.SkipUntilMS > a.release.batchClock.Get() &&
 			task.SkipUntilMS > time.Now().UnixMilli() && a.release.busy.Get()
 	}, func() {
-		a.secondaryIcon("undo", "撤销跳过", "Undo skip").
+		a.namedAction(ui.Button(""), "undo", func() string { return a.t("撤销跳过", "Undo skip") }).
 			Style(style.AlignSelf(style.Start)).Disabled(a.release.stoppingBatch).
 			OnClick(func() { a.changeBatchSkip(task, true) })
 	})

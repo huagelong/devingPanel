@@ -391,6 +391,10 @@ func (a *App) renderPage(current page) {
 		a.containersPage()
 		return
 	}
+	if current == deploy {
+		a.releasePage()
+		return
+	}
 	name := pageNames[current]
 	ui.Row().Style(s.Align(s.Center), s.Gap(12)).Children(func() {
 		heading := title
@@ -407,8 +411,6 @@ func (a *App) renderPage(current page) {
 		a.dashboard()
 	case settings:
 		a.settingsPage()
-	case deploy:
-		a.releasePage()
 	}
 }
 

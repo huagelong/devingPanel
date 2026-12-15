@@ -5,6 +5,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -53,6 +54,40 @@ func TestReleaseHistoryTableAlignment(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+			}
+		})
+	}
+}
+
+func TestReleaseRollbackPickerShowsVersionAndCancelKeepsHistory(t *testing.T) {
+	archive := filepath.Join(t.TempDir(), "test.tar")
+	if err := os.WriteFile(archive, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, width := range []int{1200, 390} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			app := New(t.Context())
+			app.compact.Set(width < 768)
+			app.hosts.entries.Set([]localstate.Host{{ID: 1}, {ID: 2}})
+			first := localstate.ReleaseTask{ID: 1, Project: "catalog", Tag: strings.Repeat("abcd", 10), HostID: 1, Host: "web-1", Result: "healthy", HasMaterials: true, Archive: archive}
+			second := first
+			second.ID, second.HostID, second.Host = 2, 2, "web-2"
+			tester := ui.NewTester(func() { app.releaseHistoryTable([][]localstate.ReleaseTask{{first, second}}, true) }, float32(width), 600)
+			defer tester.Close()
+			tester.Frame()
+			if err := tester.Click("回滚"); err != nil {
+				t.Fatal(err)
+			}
+			tester.Advance(250 * time.Millisecond)
+			for _, label := range []string{"选择回滚主机", first.Project, first.Tag, first.Host, second.Host, "关闭"} {
+				bounds, found := tester.Find(label)
+				if !found || bounds.X < 0 || bounds.X+bounds.W > float32(width)+1 {
+					t.Fatalf("rollback target %s missing or clipped: %v %v", label, bounds, tester.Texts())
+				}
+			}
+			captureDesktopLayout(t, tester, fmt.Sprintf("release-rollback-%d.png", width))
+			if err := tester.Click("关闭"); err != nil || app.release.busy.Get() || !tester.HasText("详情") || tester.HasText("选择回滚主机") {
+				t.Fatalf("closing the picker should leave history idle: %v", err)
 			}
 		})
 	}

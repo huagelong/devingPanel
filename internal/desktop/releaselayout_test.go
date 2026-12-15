@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/huagelong/devingPanel/internal/hostcheck"
@@ -37,16 +38,22 @@ func TestReleaseEntryLayout(t *testing.T) {
 			a.projects.entries.Set([]projectSummary{{Project: localstate.Project{ID: 1, Directory: directory}, name: manifest.Name}})
 			tester := ui.NewTester(a.View, float32(width), 850)
 			defer tester.Close()
-			for _, label := range []string{"执行", "历史", "选择项目", "确认发布", "执行结果", "项目与版本", "预计发布标识，以确认页为准", manifest.Tag, "下一步"} {
+			if tester.HasText("下一步") || tester.HasText("开始发布") {
+				t.Fatal("preview must offer a check, not a wizard or an unchecked release")
+			}
+			if tester.HasText("切换项目") != (width < 1100) {
+				t.Fatal("switch projects should only appear when the project list is hidden")
+			}
+			for _, label := range []string{"执行", "历史", manifest.Name, "部署服务", "web", "example/web", "预计版本", manifest.Tag, "开始预检"} {
 				bounds, ok := tester.Find(label)
 				if !ok || bounds.X < 0 || bounds.X+bounds.W > float32(width)+1 {
 					t.Fatalf("%s outside viewport: %v", label, bounds)
 				}
 			}
 			if width < 768 {
-				project, _ := tester.Find("项目")
-				tag, _ := tester.Find("预计发布标识，以确认页为准")
-				next, _ := tester.Find("下一步")
+				project, _ := tester.Find(manifest.Name)
+				tag, _ := tester.Find("预计版本")
+				next, _ := tester.Find("开始预检")
 				if project.Y+project.H > tag.Y || tag.Y+tag.H >= next.Y {
 					t.Fatal("project select, tag preview and next action must stack without overlap")
 				}
@@ -63,6 +70,34 @@ func TestReleaseEntryLayout(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestReleaseProjectClickStartsChecksOnlyInExecution(t *testing.T) {
+	app := New(t.Context())
+	store, err := localstate.Open(t.Context(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	app.store = store
+	app.dataStatus.Set("ready")
+	app.docker.Set(dockerStatus{version: "test"})
+	app.projects.busy.Set(true)
+	first := projectSummary{Project: localstate.Project{ID: 1}, name: "shop"}
+	second := projectSummary{Project: localstate.Project{ID: 2}, name: "catalog"}
+	app.projects.entries.Set([]projectSummary{first, second})
+	app.release.project.Set(first)
+	app.release.history.Set(true)
+	tester := ui.NewTester(func() { app.projectResources(deploy, ui.NewSignal("")) }, 300, 640)
+	defer tester.Close()
+	if err := tester.Click("catalog"); err != nil || app.release.historyProject.Get() != 2 || app.release.project.Get() != first || app.release.message.Get() != "" {
+		t.Fatalf("history selection must only filter records: %v", err)
+	}
+	app.release.history.Set(false)
+	tester.Frame()
+	if err := tester.Click("catalog"); err != nil || app.release.project.Get() != second || app.release.message.Get() != "draft" || app.release.busy.Get() {
+		t.Fatalf("execution must check unsaved changes before reading hosts: %v", err)
 	}
 }
 
@@ -133,10 +168,9 @@ func TestReleaseConfirmationTargets(t *testing.T) {
 			tester := ui.NewTester(a.View, float32(width), 1080)
 			defer tester.Close()
 			tester.Frame()
-			version, _ := tester.Find("项目与版本")
+			version, _ := tester.Find("发布版本")
 			hostList, _ := tester.Find("本次发布到 2 台主机")
-			if width >= 1100 && (version.Y != hostList.Y || version.X >= hostList.X) ||
-				width < 768 && (version.Y >= hostList.Y || version.X != hostList.X) {
+			if version.Y >= hostList.Y || version.X != hostList.X {
 				t.Fatalf("version and host sections have incorrect layout at %d: %v, %v", width, version, hostList)
 			}
 			order := []string{"1. vps2", "2. vps1"}
@@ -160,7 +194,7 @@ func TestReleaseConfirmationTargets(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			for _, label := range []string{"项目与版本", "本次发布到 2 台主机", "部署服务", "传输方式", "并行度", "调整目标", "开始发布"} {
+			for _, label := range []string{"myapp", "发布版本", "a1b2c3d", "本次发布到 2 台主机", "部署服务", "传输方式", "并行度", "调整目标", "开始发布"} {
 				bounds, ok := tester.Find(label)
 				if !ok || bounds.X < 0 || bounds.X+bounds.W > float32(width)+1 {
 					t.Fatalf("%s outside viewport: %v", label, bounds)
@@ -211,7 +245,11 @@ func TestReleaseResultLayout(t *testing.T) {
 			a.release.step.Set(releaseResultStep)
 			tester := ui.NewTester(a.View, float32(width), 900)
 			defer tester.Close()
-			for _, label := range []string{"devinggo", "test-release", "顺序", "主机", "状态", "阶段", "进度", "耗时", "vps1", "vps2", "构建日志", "终止"} {
+			labels := []string{"devinggo", "test-release", "目标主机", "预检", "镜像", "传输", "部署", "健康检查", "0/2 台通过健康检查", "vps1", "vps2", "45%", "传输中", "等待", "构建日志", "终止"}
+			if width >= 1100 {
+				labels = append(labels, "顺序", "主机", "状态", "阶段", "进度", "耗时")
+			}
+			for _, label := range labels {
 				bounds, ok := tester.Find(label)
 				if !ok || bounds.X < 0 || bounds.X+bounds.W > float32(width)+1 {
 					t.Fatalf("%s outside viewport: %v", label, bounds)
@@ -256,6 +294,12 @@ func TestReleaseResultLayout(t *testing.T) {
 			if a.release.openReleaseLog.Get() != first.ID || !tester.HasText("跳过此台继续") || !tester.HasText("已暂停") {
 				t.Fatal("task updates must keep the log open and surface failure recovery")
 			}
+			recovery, _ := tester.Find("跳过此台继续")
+			waiting, _ := tester.Find("vps2")
+			if recovery.Y >= waiting.Y || tester.HasText("45%") || !tester.HasText("容器已启动，但健康检查未通过。") {
+				t.Fatal("the failed host must replace progress with the cause and actions before the waiting host")
+			}
+			captureDesktopLayout(t, tester, fmt.Sprintf("release-paused-%d.png", width))
 			if width < 768 {
 				tester.Scroll(ui.Point{X: 190, Y: 800}, 0, 1500)
 				tester.Frame()
@@ -281,6 +325,56 @@ func TestReleaseResultLayout(t *testing.T) {
 			tester.Frame()
 			if a.release.openReleaseLog.Get() != next.ID || !tester.HasText("复制日志") {
 				t.Fatal("starting a new release did not open its log")
+			}
+		})
+	}
+}
+
+func TestReleaseOutcomeKeepsUnknownVisibleDuringParallelWork(t *testing.T) {
+	app := New(t.Context())
+	tasks := []localstate.ReleaseTask{{Result: "running", Phase: "deploying"}, {Result: "unknown", Phase: "uploading"}}
+	tester := ui.NewTester(func() { app.releaseOutcome(tasks, false) }, 390, 120)
+	defer tester.Close()
+	if !tester.HasText("待核实") || tester.HasText("发布进行中") {
+		t.Fatalf("a running peer hid the unresolved host: %v", tester.Texts())
+	}
+}
+
+func TestReleaseResultTracksHealthAndUnverifiedHosts(t *testing.T) {
+	for _, width := range []int{1200, 390} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			app := New(t.Context())
+			app.theme.Set(desktopTheme(true))
+			app.dataStatus.Set("ready")
+			app.page.Set(deploy)
+			app.release.step.Set(releaseResultStep)
+			task := localstate.ReleaseTask{ID: 10, Project: "catalog", Tag: strings.Repeat("a1b2c3d4", 5), Host: "web-1", Platform: "linux/amd64", Phase: "verifying", Result: "running", StartedMS: time.Now().UnixMilli()}
+			app.updateReleaseTask(task)
+			app.release.busy.Set(true)
+			tester := ui.NewTester(app.View, float32(width), 840)
+			defer tester.Close()
+			tester.Advance(time.Second)
+			if !tester.HasText("已用时") || !tester.HasText("正在核对容器状态和镜像版本") || !tester.HasText("无法读取发布日志") {
+				t.Fatal(tester.Texts())
+			}
+			if err := tester.Click("重试"); err != nil || !tester.HasText("无法读取发布日志") || app.release.openReleaseLog.Get() != task.ID {
+				t.Fatalf("failed log retry should preserve the open release: %v", err)
+			}
+			captureDesktopLayout(t, tester, fmt.Sprintf("release-dark-running-%d.png", width))
+			app.release.busy.Set(false)
+			task.FinishedMS = task.StartedMS + 18000
+			for _, sample := range []struct{ result, label string }{{"unknown", "核实远端结果"}, {"started", "已启动，未验证就绪"}, {"failed", "发布失败"}, {"healthy", "发布成功"}} {
+				task.Result = sample.result
+				app.updateReleaseTask(task)
+				tester.Frame()
+				healthy := sample.result == "healthy"
+				if !tester.HasText(sample.label) || tester.HasText("发布成功") != healthy || tester.HasText("1/1 台通过健康检查") != healthy || !tester.HasText("耗时 18s") {
+					t.Fatalf("wrong result for %s: %v", sample.result, tester.Texts())
+				}
+			}
+			captureDesktopLayout(t, tester, fmt.Sprintf("release-dark-success-%d.png", width))
+			if err := tester.Click("准备下一次发布"); err != nil || app.release.active.Get() != nil || app.release.step.Get() != releaseProjectStep {
+				t.Fatalf("cannot return to the preview: %v", err)
 			}
 		})
 	}

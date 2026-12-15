@@ -91,10 +91,17 @@ func (a *App) releaseHistoryList() {
 	labels := []string{a.t("全部结果", "All results"), a.t("待核实", "Unknown"), a.t("失败", "Failed"), a.t("运行中", "Running"), a.t("等待中", "Pending"), a.t("健康", "Healthy"), a.t("已启动", "Started"), a.t("已取消", "Canceled"), a.t("已跳过", "Skipped")}
 	values := []string{"", "unknown", "failed", "running", "pending", "healthy", "started", "canceled", "skipped"}
 	filter := ui.NewSignal(labels[0])
-	a.inventorySearch(query, func() string {
-		return a.t("搜索项目、主机、版本或日期", "Search projects, hosts, tags or dates")
+	ui.Box().Style(s.Gap(12), s.Dynamic(func() s.Attr {
+		if a.compact.Get() {
+			return s.Columns(s.Repeat(1, s.Fr(1).Min(0)))
+		}
+		return s.Columns(s.Tracks(s.Fr(1).Min(0), s.Fixed(192)))
+	})).Children(func() {
+		a.inventorySearch(query, func() string {
+			return a.t("搜索项目、主机、版本或日期", "Search projects, hosts, tags or dates")
+		})
+		ui.Select(filter, labels).Label(a.t("按主机结果筛选", "Filter by host result")).Style(s.Width(s.Fill))
 	})
-	ui.Select(filter, labels).Label(a.t("按主机结果筛选", "Filter by host result")).Style(s.MaxWidth(240))
 	result := ui.NewSignal[*historyResult](nil)
 	ui.Watch(query.Get, func(_, _ string) { page.Set(0); result.Set(nil) })
 	ui.Watch(filter.Get, func(_, _ string) { page.Set(0); result.Set(nil) })
@@ -174,24 +181,25 @@ func (a *App) releaseHistoryDetails(selected int64) {
 	})
 }
 
-func (a *App) releaseHistoryContent(id int64, tasks []localstate.ReleaseTask, showTargets *ui.Signal[*bool]) {
-	first := tasks[0]
+func (a *App) releaseHealthCount(tasks []localstate.ReleaseTask) string {
 	healthy := 0
 	for _, task := range tasks {
 		if task.Result == "healthy" {
 			healthy++
 		}
 	}
-	label, tone := a.historyResult(tasks)
-	ui.Column().Style(panel, s.Background(s.Palette.Surface.Alpha(0.45)), s.Gap(8)).Children(func() {
-		ui.Text(first.Project).Style(section, s.FontSize(16))
-		ui.Text(first.Tag).Style(muted, s.Font("monospace"))
+	return fmt.Sprintf(a.t("%d/%d 台通过健康检查", "%d/%d hosts passed health checks"), healthy, len(tasks))
+}
+
+func (a *App) releaseHistoryContent(id int64, tasks []localstate.ReleaseTask, showTargets *ui.Signal[*bool]) {
+	first := tasks[0]
+	ui.Column().Style(s.Gap(8)).Children(func() {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
-			a.historyResultBadge(label, tone)
-			ui.Text(func() string {
-				return fmt.Sprintf(a.t("%d/%d 台通过健康检查", "%d/%d hosts passed health checks"), healthy, len(tasks))
-			})
+			ui.Text(first.Project).Style(section, s.FontSize(20), s.Grow(1), s.MinWidth(0), s.BreakAll(true))
+			a.releaseOutcome(tasks, false)
 		})
+		ui.Text(first.Tag).Style(muted, s.Font("monospace"), s.BreakAll(true))
+		ui.Text(func() string { return a.releaseHealthCount(tasks) })
 		ui.Text(func() string {
 			return fmt.Sprintf(a.t("发布于 %s · 耗时 %s", "Released at %s · Elapsed %s"), first.CreatedAt, releaseElapsed(tasks))
 		}).Style(muted, s.FontSize(12))
@@ -204,7 +212,7 @@ func (a *App) releaseHistoryContent(id int64, tasks []localstate.ReleaseTask, sh
 		return len(tasks) <= 4
 	}
 	ui.Column().Style(s.Gap(4), s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border), s.Padding(8, 0, 0, 0)).Children(func() {
-		a.iconAction(ui.ButtonBase().Style(ghostStyle), "server", func() string {
+		a.namedAction(ui.ButtonBase().Style(ghostStyle), "server", func() string {
 			return fmt.Sprintf(a.t("目标主机（%d 台）", "Target hosts (%d)"), len(tasks))
 		}).Style(s.AlignSelf(s.Start)).OnClick(func() {
 			next := !expanded()
@@ -238,7 +246,7 @@ func (a *App) releaseHistoryHost(task localstate.ReleaseTask) {
 	}
 	ui.Column().Style(s.Gap(6), s.Padding(10, 0), s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border)).Children(func() {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true)).Children(func() {
-			ui.Text(task.Host).Style(s.FontWeight(s.Semibold))
+			ui.Text(task.Host).Style(s.FontWeight(s.Semibold), s.BreakAll(true))
 			label, tone := a.historyResult([]localstate.ReleaseTask{task})
 			a.historyResultBadge(label, tone)
 		})
@@ -274,12 +282,12 @@ func (a *App) releaseHistoryHost(task localstate.ReleaseTask) {
 			a.releaseUploadProgress(task.ID)
 		}
 		expanded := ui.NewSignal(false)
-		a.toolIcon("info", "技术信息", "Technical details").Style(s.AlignSelf(s.Start)).
+		a.namedAction(ui.ButtonBase().Style(ghostStyle), "info", func() string { return a.t("技术信息", "Technical details") }).Style(s.AlignSelf(s.Start)).
 			OnClick(func() { expanded.Set(!expanded.Get()) })
 		ui.Show(expanded.Get, func() {
 			ui.Text(task.Platform).Style(muted)
 			for _, image := range task.Images {
-				ui.Text(image).Style(muted, s.Font("monospace"))
+				ui.Text(image).Style(muted, s.Font("monospace"), s.BreakAll(true))
 			}
 			ui.Text(a.t("耗时", "Elapsed") + " · " + releaseElapsed([]localstate.ReleaseTask{task})).Style(muted)
 		})
@@ -309,7 +317,7 @@ func (a *App) releaseHistoryHost(task localstate.ReleaseTask) {
 			a.registryReviewAction(task)
 		}
 		if task.Cleanup == "unknown" || (task.Result == "unknown" && slices.Contains([]string{"uploading", "loading", "deploying", "verifying", "rollback"}, task.Phase)) {
-			a.iconAction(ui.Button(""), "verify", func() string {
+			a.namedAction(ui.Button(""), "verify", func() string {
 				if a.release.verifying.Get() == task.ID {
 					return a.t("正在核实", "Verifying")
 				}
