@@ -45,7 +45,7 @@ func (a *App) retentionConfirmation(versions []localstate.RetentionVersion, prot
 					a.t("将删除远端镜像标签、部署目录和未被其他版本使用的本机归档。发布记录会保留。", "Cleanup removes remote image tags, deployment directories and unshared local archives. Release history is kept."))
 			},
 			actions: func() {
-				a.primaryIcon("delete", "确认清理", "Confirm cleanup").Style(destructiveAction).OnClick(func() { choose(1) })
+				a.namedAction(ui.PrimaryButton(""), "delete", func() string { return a.t("确认清理", "Confirm cleanup") }).Style(destructiveAction).OnClick(func() { choose(1) })
 			},
 		})
 	}}

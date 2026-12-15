@@ -21,7 +21,6 @@ func TestProjectEditorLayout(t *testing.T) {
 			a.docker.Set(dockerStatus{version: "test"})
 			a.dataStatus.Set("ready")
 			e := makeProjectEditor(localstate.Project{Directory: `D:\code\devinggo`}, projectconfig.Manifest{Name: "devinggo", Tag: "{timestamp}", Builds: []projectconfig.Build{{Service: "web", Dockerfile: "Dockerfile", Image: "devinggo", Platform: "auto"}}, Deploy: projectconfig.Deploy{Compose: projectconfig.Compose{Files: []string{"compose.yaml"}}}}, nil, nil)
-			e.environment = newEnvironmentEditor("项目通用", nil)
 			a.projects.editor.Set(e)
 			tt := ui.NewTester(a.View, float32(width), 850)
 			defer tt.Close()

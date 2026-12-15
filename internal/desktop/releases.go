@@ -163,6 +163,10 @@ func (a *App) releasePage() {
 
 func (a *App) releaseExecution() {
 	ui.Column().Style(s.Width(s.Fill), s.MaxWidth(872), s.Gap(20)).Children(func() {
+		ui.Show(func() bool { return !a.dockerReady() && a.release.step.Get() != releaseResultStep }, a.dockerSetup)
+		ui.Show(func() bool { return a.containerBusy.Get() || a.maintenanceBusy.Get() }, func() {
+			a.notice("其他操作尚未结束，请稍后发布。", "Wait for the current operation to finish before releasing.")
+		})
 		ui.Show(func() bool {
 			return a.release.step.Get() != releaseProjectStep || len(a.projects.entries.Get()) > 0
 		}, a.releaseSteps)
@@ -278,22 +282,24 @@ func (a *App) releaseProjects() {
 					ui.Column().Style(s.Gap(4), s.Padding(8, 12), s.Radius(6), s.Background(s.Palette.Surface)).Children(func() {
 						ui.Text(func() string { return a.t("发布标识", "Release tag") })
 						ui.DynamicOn(project, func(entry projectSummary) {
-							tag := "—"
-							if manifest, _, err := projectconfig.Load(entry.Directory); err == nil {
-								if generated, _, err := manifest.ReleaseTag(entry.Directory, time.Now()); err == nil {
-									tag = generated
-								}
+							manifest, _, err := projectconfig.Load(entry.Directory)
+							if err != nil {
+								ui.Text(a.t("请检查项目目录和配置文件。", "Check the project folder and configuration.")).Style(s.TextColor(s.Palette.Warning))
+								return
+							}
+							tag, _, err := manifest.ReleaseTag(entry.Directory, time.Now())
+							if err != nil {
+								ui.Text(a.t("请检查版本模板和 Git 提交记录。", "Check the tag template and Git history.")).Style(s.TextColor(s.Palette.Warning))
+								return
 							}
 							ui.Text(tag).Style(section)
+							ui.Text(a.t("由项目版本标签模板生成", "Generated from the project tag template")).Style(muted, s.FontSize(12))
 						})
-						ui.Text(func() string {
-							return a.t("由项目版本标签模板生成", "Generated from the project tag template")
-						}).Style(muted, s.FontSize(12))
 					})
 				})
 			})
 			ui.Row().Style(releaseActionBar).Children(func() {
-				a.loadingButton(ui.PrimaryButton(""), "next", func() string { return a.t("下一步", "Next") }, func() string { return a.t("正在读取目标主机", "Loading targets") }, a.release.readingTargets.Get).Disabled(a.release.busy).
+				a.loadingButton(ui.PrimaryButton(""), "next", func() string { return a.t("下一步", "Next") }, func() string { return a.t("正在读取目标主机", "Loading targets") }, a.release.readingTargets.Get).Disabled(func() bool { return a.releaseWorkInProgress() || !a.dockerReady() }).
 					OnClick(func() { a.selectReleaseProject(project()) })
 			})
 		})
@@ -301,7 +307,11 @@ func (a *App) releaseProjects() {
 }
 
 func (a *App) selectReleaseProject(project projectSummary) {
-	if a.release.busy.Get() || a.store == nil {
+	if a.releaseSelectionLocked() {
+		return
+	}
+	a.chooseRelease(project)
+	if !a.dockerReady() || a.store == nil {
 		return
 	}
 	if a.releaseProjectDirty(project.ID) {
@@ -425,7 +435,7 @@ func (a *App) releaseProjectDirty(projectID int64) bool {
 }
 
 func (a *App) reviewRelease() {
-	if a.release.busy.Get() {
+	if a.releaseWorkInProgress() || !a.dockerReady() {
 		return
 	}
 	a.release.review.Set(nil)
@@ -602,7 +612,7 @@ func (a *App) releaseConfirmation() {
 			})
 		})
 		ui.Show(func() bool { return !a.release.adjustingTargets.Get() }, func() {
-			a.iconAction(ui.PrimaryButton(""), "rocket", func() string {
+			a.namedAction(ui.PrimaryButton(""), "rocket", func() string {
 				if a.release.preflight.Get() != nil {
 					return a.t("检查中…", "Checking…")
 				}
@@ -612,7 +622,7 @@ func (a *App) releaseConfirmation() {
 				return a.t("开始发布", "Start release")
 			}).
 				Disabled(func() bool {
-					return a.release.busy.Get() || !reviewReady(a.release.review.Get())
+					return a.releaseWorkInProgress() || !a.dockerReady() || !reviewReady(a.release.review.Get())
 				}).OnClick(a.startLocalBuild)
 		})
 	})

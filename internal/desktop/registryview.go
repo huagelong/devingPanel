@@ -60,6 +60,9 @@ func (a *App) registrySettings() {
 	}
 	load()
 	locked := func() bool { return busy.Get() || !loaded.Get() || a.settingsLocked() || a.releaseWorkInProgress() }
+	dirty := func() bool {
+		return address.Get() != saved.Get().Address || username.Get() != saved.Get().Username || token.Get() != ""
+	}
 	save := func(action string) {
 		if locked() {
 			return
@@ -189,8 +192,16 @@ func (a *App) registrySettings() {
 			enabled := ui.NewSignal(saved.Get().Enabled)
 			ui.Effect(func() { enabled.Set(saved.Get().Enabled) })
 			ui.Checkbox(enabled, a.t("发布使用镜像仓库", "Use registry for releases")).
-				Disabled(func() bool { return locked() || saved.Get().CredentialRef == "" }).
+				Disabled(func() bool { return locked() || dirty() || saved.Get().CredentialRef == "" }).
 				OnChange(func() { enabled.Set(saved.Peek().Enabled); save("toggle") })
+		})
+		ui.Show(dirty, func() {
+			ui.Text(func() string {
+				return a.t("请先保存仓库修改，再切换发布方式。", "Save changes before switching the release method.")
+			}).Style(muted)
+		})
+		ui.Show(func() bool { return saved.Get().Enabled }, func() {
+			ui.Text(func() string { return a.t("当前发布仓库 · ", "Active registry · ") + saved.Get().Address }).Style(s.BreakAll(true))
 		})
 		ui.Show(delayedBusy(busy.Get), func() {
 			a.loadingLine(func() string {

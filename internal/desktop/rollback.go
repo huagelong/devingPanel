@@ -150,7 +150,7 @@ func validateRollbackRemote(client *ssh.Client, plan *rollbackPlan, source local
 }
 
 func (a *App) requestRollback(source localstate.ReleaseTask) {
-	if a.release.busy.Get() || a.release.verifying.Get() != 0 || source.RollbackOf != 0 || !source.HasMaterials {
+	if a.releaseWorkInProgress() || source.RollbackOf != 0 || !source.HasMaterials || source.Cleanup != "" {
 		return
 	}
 	a.release.busy.Set(true)

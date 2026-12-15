@@ -17,7 +17,8 @@ import (
 )
 
 type environmentEditor struct {
-	scope, name, value, message             *ui.Signal[string]
+	scope                                   *ui.Signal[int64]
+	name, value, message                    *ui.Signal[string]
 	expanded, sensitive, editing, showValue *ui.Signal[bool]
 	records                                 *ui.Signal[[]localstate.EnvironmentVariable]
 }
@@ -33,9 +34,9 @@ func validEnvironmentName(name string) bool {
 	return !slices.Contains([]string{"PATH", "HOME", "SYSTEMROOT", "WINDIR", "PROGRAMFILES", "PROGRAMDATA", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME"}, key)
 }
 
-func newEnvironmentEditor(common string, records []localstate.EnvironmentVariable) environmentEditor {
+func newEnvironmentEditor(records []localstate.EnvironmentVariable) environmentEditor {
 	return environmentEditor{
-		scope: ui.NewSignal(common), name: ui.NewSignal(""), value: ui.NewSignal(""), message: ui.NewSignal(""),
+		scope: ui.NewSignal(int64(0)), name: ui.NewSignal(""), value: ui.NewSignal(""), message: ui.NewSignal(""),
 		expanded: ui.NewSignal(false), sensitive: ui.NewSignal(true), editing: ui.NewSignal(false), showValue: ui.NewSignal(false),
 		records: ui.NewSignalFunc(records, slices.Equal),
 	}
@@ -55,23 +56,28 @@ func environmentHostLabel(host localstate.Host) string {
 	return host.Name + " · " + host.User + "@" + host.NetworkAddress()
 }
 
+func (form *environmentEditor) dirty() bool {
+	return form.name.Get() != "" || form.value.Get() != ""
+}
+
 func (a *App) projectEnvironmentForm(editor *projectEditor) {
 	form := &editor.environment
-	previousScope := form.scope.Peek()
-	ui.Effect(func() {
-		scope := form.scope.Get()
-		if previousScope != scope {
-			previousScope = scope
-			form.resetDraft()
-		}
-	})
 	ui.Dynamic(func() {
 		common := a.t("项目通用", "Project-wide")
 		options := []string{common}
 		scopes := map[string]int64{common: 0}
+		hostID := form.scope.Get()
+		selected := common
+		bound := hostID == 0 || slices.Contains(editor.targets.Get(), hostID)
 		for _, host := range a.hosts.entries.Get() {
-			if slices.Contains(editor.targets.Get(), host.ID) {
+			if slices.Contains(editor.targets.Get(), host.ID) || host.ID == hostID || slices.ContainsFunc(form.records.Get(), func(variable localstate.EnvironmentVariable) bool { return variable.HostID == host.ID }) {
 				label := environmentHostLabel(host)
+				if !slices.Contains(editor.targets.Get(), host.ID) {
+					label += a.t("（已解绑）", " (unbound)")
+				}
+				if host.ID == hostID {
+					selected = label
+				}
 				options = append(options, label)
 				scopes[label] = host.ID
 			}
@@ -82,8 +88,12 @@ func (a *App) projectEnvironmentForm(editor *projectEditor) {
 				return a.t("主机专属值覆盖项目通用值。", "Host-specific values override project-wide values.")
 			}).Style(muted)
 			ui.Text(func() string { return a.t("配置范围", "Scope") })
-			ui.Select(form.scope, options).Style(a.projectFieldStyle()).Label(func() string { return a.t("配置范围", "Scope") }).
-				Disabled(func() bool { return a.projectChangesBlocked() || form.name.Get() != "" || form.value.Get() != "" })
+			choice := ui.NewSignal(selected)
+			ui.Select(choice, options).Style(a.projectFieldStyle()).Label(func() string { return a.t("配置范围", "Scope") }).
+				Disabled(func() bool { return a.projectChangesBlocked() || form.dirty() }).OnChange(func() { form.resetDraft(); form.scope.Set(scopes[choice.Peek()]) })
+			if !bound {
+				ui.Text(a.t("已解绑。保留的变量将在重新绑定后生效。", "Unbound. Retained variables apply again after rebinding.")).Style(muted)
+			}
 			ui.Show(form.expanded.Get, func() {
 				ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
 					ui.TextInput(form.name).Placeholder("KEY").Label(func() string { return a.t("变量名", "Variable name") }).
@@ -105,28 +115,34 @@ func (a *App) projectEnvironmentForm(editor *projectEditor) {
 					}).Style(muted)
 				})
 				ui.Row().Style(s.Wrap(true), s.Gap(8)).Children(func() {
-					a.iconAction(ui.PrimaryButton(""), "save", func() string {
+					a.namedAction(ui.PrimaryButton(""), "save", func() string {
 						if editor.record.ID == 0 {
-							return a.t("创建项目以保存变量", "Create project to save variables")
+							return a.t("创建项目并保存变量", "Create project and save variable")
 						}
 						return a.t("保存变量", "Save variable")
 					}).
 						Disabled(func() bool {
-							_, found := scopes[form.scope.Get()]
-							return a.projectChangesBlocked() || !found || editor.record.Directory == ""
+							return a.projectChangesBlocked() || !bound || editor.record.Directory == ""
 						}).
 						OnClick(func() {
 							if editor.record.ID == 0 {
+								if !a.validVariableDraft(form, hostID) {
+									return
+								}
+								a.projects.saveVariableAfterCreate = true
 								a.saveProjectDraft(editor, false)
+								if !a.projects.busy.Peek() {
+									a.projects.saveVariableAfterCreate = false
+								}
 								return
 							}
-							a.saveProjectEnvironment(editor, scopes[form.scope.Get()])
+							a.saveProjectEnvironment(editor, hostID)
 						})
 					a.secondaryIcon("undo", "放弃修改", "Discard changes").
 						Disabled(a.projectChangesBlocked).OnClick(form.resetDraft)
 				})
 			})
-			ui.Show(func() bool { return !form.expanded.Get() }, func() {
+			ui.Show(func() bool { return bound && !form.expanded.Get() }, func() {
 				a.toolIcon("plus", "添加变量", "Add variable").Style(s.AlignSelf(s.Start)).Disabled(a.projectChangesBlocked).OnClick(func() { form.message.Set(""); form.expanded.Set(true) })
 			})
 			ui.Column().Style(s.Width(s.Fill), s.MaxWidth(440), s.Padding(12, 16), s.Radius(6), s.Background(s.Palette.Surface)).Children(func() {
@@ -137,17 +153,13 @@ func (a *App) projectEnvironmentForm(editor *projectEditor) {
 			ui.Show(func() bool { return form.message.Get() != "" }, func() { ui.Text(form.message).Style(muted) })
 		})
 		ui.Dynamic(func() {
-			hostID, found := scopes[form.scope.Get()]
-			if !found {
-				return
-			}
 			for _, variable := range form.records.Get() {
 				if variable.HostID != hostID {
 					continue
 				}
 				ui.Row().Style(panel, s.Wrap(true), s.Gap(8)).Children(func() {
 					ui.Text(variable.Name).Style(s.Grow(1))
-					a.secondaryIcon("edit", "编辑", "Edit").Disabled(a.projectChangesBlocked).OnClick(func() {
+					a.secondaryIcon("edit", "编辑", "Edit").Disabled(func() bool { return !bound || a.projectChangesBlocked() || form.dirty() }).OnClick(func() {
 						form.showValue.Set(false)
 						form.name.Set(variable.Name)
 						form.sensitive.Set(variable.CredentialRef != "")
@@ -156,8 +168,19 @@ func (a *App) projectEnvironmentForm(editor *projectEditor) {
 						form.editing.Set(true)
 						form.message.Set("")
 					})
-					a.secondaryIcon("delete", "删除", "Delete").Disabled(a.projectChangesBlocked).OnClick(func() {
-						a.changeProjectEnvironment(editor, variable, true)
+					a.secondaryIcon("delete", "删除", "Delete").Disabled(func() bool { return a.projectChangesBlocked() || form.dirty() }).OnClick(func() {
+						detail := a.t("删除后无法恢复原值。", "The original value cannot be recovered.")
+						if variable.HostID != 0 && slices.ContainsFunc(form.records.Peek(), func(other localstate.EnvironmentVariable) bool {
+							return other.HostID == 0 && other.Name == variable.Name
+						}) {
+							detail += a.t("下次发布时，这台主机将使用同名通用值。", " This host will use the project-wide value on the next release.")
+						}
+						a.showConfirmation(mygo.MessageOptions{Title: a.t("删除环境变量？", "Delete variable?"), Message: variable.Name + "\n" + selected,
+							Detail: detail, Buttons: []string{a.t("取消", "Cancel"), a.t("确认删除", "Delete")}, DestructiveButtons: []int{1}}, []string{"delete"}, func(choice int) {
+							if choice == 1 && a.projects.editor.Peek() == editor {
+								a.changeProjectEnvironment(editor, variable, true)
+							}
+						})
 					})
 				})
 			}
@@ -165,20 +188,27 @@ func (a *App) projectEnvironmentForm(editor *projectEditor) {
 	})
 }
 
-func (a *App) saveProjectEnvironment(editor *projectEditor, hostID int64) {
-	form := &editor.environment
+func (a *App) validVariableDraft(form *environmentEditor, hostID int64) bool {
 	name, value := strings.TrimSpace(form.name.Get()), form.value.Get()
 	if !validEnvironmentName(name) || strings.ContainsAny(value, "\x00\r\n") {
 		form.message.Set(a.t("请检查变量名和单行变量值。该变量名可能为发布保留。", "Check the variable name and single-line value. The name may be reserved."))
-		return
+		return false
 	}
 	for _, record := range form.records.Get() {
 		if strings.EqualFold(record.Name, name) && (record.Name != name || (record.HostID == hostID && !form.editing.Get())) {
 			form.message.Set(a.t("变量名已存在。请沿用现有名称的大小写，或点击编辑修改当前范围的值。", "This name already exists. Match its capitalization or choose Edit to change the value in this scope."))
-			return
+			return false
 		}
 	}
-	a.changeProjectEnvironment(editor, localstate.EnvironmentVariable{HostID: hostID, Name: name, Value: value}, false)
+	return true
+}
+
+func (a *App) saveProjectEnvironment(editor *projectEditor, hostID int64) {
+	form := &editor.environment
+	if !a.validVariableDraft(form, hostID) {
+		return
+	}
+	a.changeProjectEnvironment(editor, localstate.EnvironmentVariable{HostID: hostID, Name: strings.TrimSpace(form.name.Get()), Value: form.value.Get()}, false)
 }
 
 func (a *App) changeProjectEnvironment(editor *projectEditor, variable localstate.EnvironmentVariable, remove bool) {

@@ -1,10 +1,8 @@
 package desktop
 
 import (
-	"context"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -74,7 +72,7 @@ func (a *App) imageRowActions(host localstate.Host, image dockerImage, inventory
 		Disabled(func() bool {
 			return inventory.updating() || reason != "" || a.containerBusy.Get() || a.releaseWorkInProgress()
 		}).
-		Style(s.AlignSelf(s.Start), s.TextColor(s.Palette.Danger)).OnClick(func() { a.requestImageDeletion(host, image) })
+		Style(s.AlignSelf(s.Start), s.TextColor(s.Palette.Danger)).OnClick(func() { a.requestImageDeletion(host, inventory.instance, image) })
 }
 
 func (a *App) imageSelectionCell(ref string, checked *ui.Signal[bool], inventory *containerInventory) {
@@ -144,12 +142,15 @@ func (a *App) imageSelectionBar(host localstate.Host, inventory *containerInvent
 	})
 }
 
-func (a *App) requestImageDeletion(host localstate.Host, image dockerImage) {
+func (a *App) requestImageDeletion(host localstate.Host, instance string, image dockerImage) {
 	if a.containerBusy.Get() || a.releaseWorkInProgress() || a.store == nil || host.Fingerprint == "" ||
 		image.Repository == "" || image.Tag == "" || image.Repository == "<none>" || image.Tag == "<none>" {
 		return
 	}
-	a.containerBusy.Set(true)
+	if instance == "" {
+		a.containerFeedback.Set(a.t("无法核对 Docker 实例，请刷新后重试。", "Could not verify the Docker engine. Refresh and try again."))
+		return
+	}
 	a.containerFeedback.Set("")
 	ref := image.reference()
 	options := mygo.MessageOptions{
@@ -159,43 +160,7 @@ func (a *App) requestImageDeletion(host localstate.Host, image dockerImage) {
 		Buttons: []string{a.t("取消", "Cancel"), a.t("删除", "Delete")}, DefaultButton: 0, CancelButton: 0,
 		DestructiveButtons: []int{1},
 	}
-	store := a.store
-	go func() {
-		reply, err := a.confirmAction(options, "delete")
-		result := ""
-		if err == nil && reply.Button == 1 && a.ctx.Err() == nil {
-			ctx, cancel := context.WithTimeout(a.ctx, 30*time.Second)
-			result = deleteRemoteImage(ctx, store, host, image)
-			cancel()
-		}
-		mygo.RunOnMain(func() {
-			a.containerBusy.Set(false)
-			if result == "" {
-				return
-			}
-			a.containerUpdate.Set(a.containerUpdate.Get() + 1)
-			switch result {
-			case "success":
-				a.containerFeedback.Set(a.t("已删除镜像标签", "Image tag deleted") + " · " + ref)
-			case "protected":
-				a.containerFeedback.Set(a.t("镜像仍被容器或发布记录引用。", "The image is still referenced by a container or release."))
-			case "changed":
-				a.containerFeedback.Set(a.t("镜像标签已变化，请刷新后重新确认。", "The image tag changed. Refresh and confirm it again."))
-			default:
-				a.containerFeedback.Set(a.t("未能确认镜像删除结果，请检查主机和镜像列表。", "Could not confirm image deletion. Check the host and image list."))
-			}
-		})
-	}()
-}
-
-func deleteRemoteImage(ctx context.Context, store *localstate.Store, host localstate.Host, image dockerImage) string {
-	client, closeClient, err := connectDiskCleanupHost(ctx, store, host)
-	if err != nil {
-		return "failed"
-	}
-	defer closeClient()
-	return deleteImageTag(image, func() (map[string]bool, error) { return store.ProtectedImageReferences(ctx) },
-		func(args ...string) ([]byte, error) { return remoteCommand(client, args...) })
+	a.confirmImageCleanup(host, imageCleanupPlan{instance: instance, tags: []dockerImage{image}}, options)
 }
 
 func deleteImageTag(image dockerImage, references func() (map[string]bool, error), run func(...string) ([]byte, error)) string {

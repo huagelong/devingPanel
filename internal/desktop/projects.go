@@ -57,18 +57,20 @@ type projectEditor struct {
 	tab         *ui.Signal[string]
 	environment environmentEditor
 	needsReview *ui.Signal[bool]
+	reviewKeys  localstate.BackupProject
 }
 
 type projectPageState struct {
-	afterSave    func()
-	entries      *ui.Signal[[]projectSummary]
-	loadFailed   *ui.Signal[bool]
-	editor       *ui.Signal[*projectEditor]
-	busy         *ui.Signal[bool]
-	operation    *ui.Signal[string]
-	message      *ui.Signal[projectMessage]
-	detail       *ui.Signal[string]
-	creationName *ui.Signal[*ui.Signal[string]]
+	afterSave               func()
+	saveVariableAfterCreate bool
+	entries                 *ui.Signal[[]projectSummary]
+	loadFailed              *ui.Signal[bool]
+	editor                  *ui.Signal[*projectEditor]
+	busy                    *ui.Signal[bool]
+	operation               *ui.Signal[string]
+	message                 *ui.Signal[projectMessage]
+	detail                  *ui.Signal[string]
+	creationName            *ui.Signal[*ui.Signal[string]]
 }
 
 func newProjectPageState() projectPageState {
@@ -159,8 +161,14 @@ func (a *App) projectDetails(editor *projectEditor) {
 		}
 		return editor.manifest.Name
 	}
-	ready := func() bool {
-		return editor.record.ID != 0 && editor.baseline != nil && len(editor.targets.Get()) > 0 && !editor.dirty() && !editor.needsReview.Get()
+	issue := func() string {
+		if editor.record.Directory == "" {
+			return a.t("请选择项目目录", "Select a project folder")
+		}
+		if editor.record.ID == 0 {
+			return a.t("请先保存项目", "Save the project first")
+		}
+		return a.projectIssue(dashboardProject{entry: projectSummary{Project: editor.record}, targets: len(editor.targets.Get()), valid: editor.baseline != nil, needsReview: editor.needsReview.Get()})
 	}
 	ui.Row().Style(s.Dynamic(func() s.Attr {
 		if a.compact.Get() {
@@ -175,18 +183,18 @@ func (a *App) projectDetails(editor *projectEditor) {
 					ui.Text(editor.record.Directory).Style(muted)
 				}
 				ui.Badge(func() string {
-					if ready() {
-						return a.t("就绪", "Ready")
+					if reason := issue(); reason != "" {
+						return reason
 					}
-					return a.t("待完善", "Needs setup")
+					return a.t("就绪", "Ready")
 				})
 			})
 		})
 		a.primaryIcon("rocket", "发布", "Release").Disabled(func() bool {
-			return !ready() || a.projectChangesBlocked() || a.release.batchWaiting.Get() != "" || a.release.batchVerifying.Get() != ""
+			return issue() != "" || a.projects.busy.Get() || a.releaseSelectionLocked()
 		}).OnClick(func() {
 			a.release.history.Set(false)
-			a.release.step.Set(1)
+			a.release.step.Set(releaseProjectStep)
 			a.navigate(deploy)
 			a.selectReleaseProject(projectSummary{editor.record, name()})
 		})
@@ -575,13 +583,16 @@ func (a *App) loadProjectEditor(store *localstate.Store, record localstate.Proje
 	}
 	editor := makeProjectEditor(record, manifest, baseline, ids)
 	needsReview, err := store.ProjectNeedsReview(ctx, record.ID)
+	if err == nil && needsReview {
+		editor.reviewKeys, err = store.ProjectReviewKeys(ctx, record.ID)
+	}
 	if err != nil {
 		a.finishProject(nil, projectDatabaseError, "")
 		return
 	}
 	mygo.RunOnMain(func() {
 		editor.needsReview.Set(needsReview)
-		editor.environment = newEnvironmentEditor(a.t("项目通用", "Project-wide"), variables)
+		editor.environment.records.Set(variables)
 		if draft != nil {
 			editor.adoptProjectDraft(draft)
 		}
@@ -600,6 +611,7 @@ func makeProjectEditor(record localstate.Project, manifest projectconfig.Manifes
 		targetDraft: ui.NewSignalFunc(slices.Clone(targets), slices.Equal),
 		tab:         ui.NewSignal("general"),
 		needsReview: ui.NewSignal(false),
+		environment: newEnvironmentEditor(nil),
 	}
 }
 
@@ -635,6 +647,12 @@ func (a *App) finishProject(editor *projectEditor, message projectMessage, detai
 		}
 		a.projects.operation.Set("")
 		a.projects.busy.Set(false)
+		if a.projects.saveVariableAfterCreate {
+			a.projects.saveVariableAfterCreate = false
+			if message == projectSaved && editor != nil && editor.record.ID != 0 && editor.environment.dirty() {
+				a.saveProjectEnvironment(editor, 0)
+			}
+		}
 		next := a.projects.afterSave
 		a.projects.afterSave = nil
 		if next != nil && message == projectSaved && editor != nil && !editor.dirty() {

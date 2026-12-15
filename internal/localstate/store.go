@@ -30,6 +30,10 @@ func Open(ctx context.Context, directory string) (*Store, error) {
 		{SQL: `CREATE TABLE IF NOT EXISTS project_restore_review (
 			project_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE
 		)`},
+		{SQL: `CREATE TABLE IF NOT EXISTS project_restore_keys (
+			project_id INTEGER PRIMARY KEY REFERENCES project_restore_review(project_id) ON DELETE CASCADE,
+			environment TEXT NOT NULL, build_args TEXT NOT NULL
+		)`},
 		{SQL: `CREATE TABLE IF NOT EXISTS hosts (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			name TEXT NOT NULL,

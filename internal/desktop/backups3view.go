@@ -184,15 +184,22 @@ func (a *App) s3BackupSettings(preview func([]byte, string) error) {
 	}
 	listOrChange := func(change func(context.Context, s3Backup) error, success string) {
 		var result []types.Object
+		changed := false
 		withRemote(func(request context.Context, remote s3Backup) error {
 			if change != nil {
 				if err := change(request, remote); err != nil {
 					return err
 				}
+				changed = true
 			}
 			return refreshObjects(request, remote, &result)
 		}, func(err error) {
 			if err != nil {
+				if changed {
+					objects.Set(nil)
+					message.Set(success + a.t("列表刷新失败，请手动刷新。", " Could not reload the list. Refresh to retry."))
+					return
+				}
 				message.Set(a.t("S3 操作失败，请检查配置和对象权限。", "S3 operation failed. Check configuration and object permissions."))
 				return
 			}

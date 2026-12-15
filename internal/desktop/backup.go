@@ -40,12 +40,25 @@ func (a *App) backupSettings() {
 		message.Set("")
 		dialog.Set(kind)
 	}
-	run := func(work func() error, finish func(error)) {
+	var stopOperation context.CancelFunc
+	cancelOperation := func() {
+		if stopOperation != nil {
+			stopOperation()
+			stopOperation = nil
+			busy.Set(false)
+		}
+	}
+	run := func(work func(context.Context) error, finish func(error)) {
+		cancelOperation()
+		request, stop := context.WithCancel(ctx)
+		stopOperation = stop
 		busy.Set(true)
 		go func() {
-			err := work()
+			defer stop()
+			err := work(request)
 			mygo.RunOnMain(func() {
-				if ctx.Err() == nil {
+				if request.Err() == nil {
+					stopOperation = nil
 					busy.Set(false)
 					finish(err)
 				}
@@ -78,7 +91,7 @@ func (a *App) backupSettings() {
 			options := mygo.SaveDialogOptions{Parent: a.window, Title: a.t("导出配置", "Export configuration"),
 				DefaultPath: "devingpanel-" + time.Now().Format("20060102-150405") + ".json"}
 			var path string
-			run(func() error {
+			run(func(ctx context.Context) error {
 				var err error
 				path, err = mygo.Dialog.Save(options)
 				if err != nil || path == "" || ctx.Err() != nil {
@@ -104,7 +117,7 @@ func (a *App) backupSettings() {
 			selected := envelope
 			password.Set("")
 			var result localstate.BackupConfig
-			run(func() error {
+			run(func(context.Context) error {
 				var err error
 				result, err = selected.Decrypt(value)
 				return err
@@ -133,7 +146,7 @@ func (a *App) backupSettings() {
 		options := mygo.OpenDialogOptions{Parent: a.window, Title: a.t("选择文件导入", "Choose backup file")}
 		var path string
 		var selected localstate.BackupEnvelope
-		run(func() error {
+		run(func(ctx context.Context) error {
 			blocked, err := store.RestoreBlocked(ctx)
 			if err != nil {
 				return err
@@ -207,7 +220,7 @@ func (a *App) backupSettings() {
 		})
 		ui.Row().Style(s.Gap(16), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border)).Children(func() {
 			underlineTab(func() string { return a.t("本地备份", "Local backup") }, func() bool { return !cloud.Get() }, func() { cloud.Set(false) })
-			underlineTab(func() string { return a.t("S3 备份", "S3 backup") }, cloud.Get, func() { cloud.Set(true) })
+			underlineTab(func() string { return a.t("S3 备份", "S3 backup") }, cloud.Get, func() { cancelOperation(); cloud.Set(true) })
 		})
 		ui.Show(cloud, func() {
 			a.s3BackupSettings(func(data []byte, name string) error {
@@ -241,10 +254,16 @@ func (a *App) backupSettings() {
 		})
 	})
 	ui.DialogFor(dialog, func(kind string, body ui.Element) {
-		ui.OnCleanup(func() { password.Set(""); repeated.Set("") })
+		ui.OnCleanup(func() {
+			if kind == "decrypt" {
+				cancelOperation()
+			}
+			password.Set("")
+			repeated.Set("")
+		})
 		title := func() string { return a.backupDialogTitle(kind) }
 		a.renderDialog(body, dialogLayout{
-			title: title, close: func() { open("") },
+			title: title, close: func() { cancelOperation(); open("") },
 			content: func() {
 				switch kind {
 				case "password":
@@ -271,7 +290,7 @@ func (a *App) backupSettings() {
 			},
 			actions: func() {
 				icon := map[string]string{"password": "save", "export": "export", "decrypt": "unlock", "restore": "import"}[kind]
-				button := a.iconAction(ui.PrimaryButton(""), icon, title)
+				button := a.namedAction(ui.PrimaryButton(""), icon, title)
 				if kind == "restore" {
 					button.Style(destructiveAction)
 				}
@@ -292,16 +311,49 @@ func (a *App) backupCounts(hosts, projects int) string {
 	return fmt.Sprintf(a.t("%d 台主机 · %d 个项目", "%d hosts · %d projects"), hosts, projects)
 }
 
+func (editor *projectEditor) missingReviewKeys() (environment, arguments []string) {
+	for _, key := range editor.reviewKeys.Environment {
+		if !slices.ContainsFunc(editor.environment.records.Get(), func(variable localstate.EnvironmentVariable) bool {
+			return variable.Name == key && (variable.HostID == 0 || slices.Contains(editor.targets.Get(), variable.HostID))
+		}) {
+			environment = append(environment, key)
+		}
+	}
+	for _, key := range editor.reviewKeys.BuildArgs {
+		if !slices.ContainsFunc(editor.manifest.Builds, func(build projectconfig.Build) bool { _, found := build.Args[key]; return found }) {
+			arguments = append(arguments, key)
+		}
+	}
+	return environment, arguments
+}
+
 func (a *App) restoredProjectReview(editor *projectEditor) {
 	confirm := ui.NewSignal(false)
 	ui.Column().Style(panel).Children(func() {
 		ui.Text(func() string {
 			return a.t("请核对项目路径、构建参数、环境变量，并重新确认目标主机指纹。", "Review the project path, build arguments, and environment. Verify each target host fingerprint.")
 		}).Style(muted)
-		a.secondaryIcon("check", "确认已复核项目", "Confirm project review").
+		ui.Dynamic(func() {
+			environment, arguments := editor.missingReviewKeys()
+			for _, group := range []struct {
+				label, tab string
+				names      []string
+			}{
+				{a.t("待补充环境变量", "Missing variables"), "environment", environment},
+				{a.t("待补充构建参数", "Missing build arguments"), "build", arguments},
+			} {
+				if len(group.names) > 0 {
+					ui.Text(group.label + " · " + strings.Join(group.names, ", ")).Style(s.BreakAll(true))
+					ui.Button(a.t("去补充", "Edit") + " · " + group.label).Style(s.AlignSelf(s.Start)).OnClick(func() { editor.tab.Set(group.tab) })
+				}
+			}
+			ui.Text(a.t("备份只记录键名，请逐台核对变量范围，并逐项检查构建参数值。", "Backups record names only. Check each host’s variables and each build’s values.")).Style(muted)
+		})
+		a.namedAction(ui.Button(""), "check", func() string { return a.t("确认已复核项目", "Confirm project review") }).Style(s.AlignSelf(s.Start)).
 			Disabled(func() bool {
 				targets, hosts := editor.targets.Get(), a.hosts.entries.Get()
-				return editor.baseline == nil || editor.dirty() || len(targets) == 0 || a.projectChangesBlocked() ||
+				environment, arguments := editor.missingReviewKeys()
+				return len(environment)+len(arguments) > 0 || editor.baseline == nil || editor.dirty() || len(targets) == 0 || a.projectChangesBlocked() ||
 					slices.ContainsFunc(targets, func(id int64) bool {
 						return !slices.ContainsFunc(hosts, func(host localstate.Host) bool { return host.ID == id && host.Fingerprint != "" })
 					})
@@ -317,7 +369,7 @@ func (a *App) restoredProjectReview(editor *projectEditor) {
 				})
 			},
 			actions: func() {
-				a.primaryIcon("check", "确认已复核", "Confirm review").OnClick(func() {
+				a.namedAction(ui.PrimaryButton(""), "check", func() string { return a.t("确认已复核", "Confirm review") }).Disabled(a.projectChangesBlocked).OnClick(func() {
 					confirm.Set(false)
 					store := a.store
 					a.projects.operation.Set(a.t("正在保存项目复核结果", "Saving project review"))
@@ -379,7 +431,7 @@ func (a *App) backupMessage(code string) string {
 }
 
 func (a *App) backupRestoreLocked() bool {
-	return a.releaseWorkInProgress() || a.projects.busy.Get() || a.containerBusy.Get() ||
+	return a.releaseWorkInProgress() || a.projects.busy.Get() ||
 		a.hosts.form.Get() != nil || a.hosts.groupDialog.Get() != nil
 }
 

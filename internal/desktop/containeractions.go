@@ -38,6 +38,11 @@ func (a *App) containerActionLabel(action containerAction) string {
 }
 
 func (a *App) containerOperationFeedback() {
+	ui.Show(func() bool { return !a.containerBusy.Get() && a.releaseWorkInProgress() }, func() {
+		ui.Text(func() string {
+			return a.t("发布或维护操作尚未结束，暂时不能更改容器和镜像。", "Container and image changes are disabled during releases and maintenance.")
+		}).Style(muted)
+	})
 	ui.Show(delayedBusy(a.containerBusy.Get), func() {
 		a.loadingLine(func() string {
 			if a.containerOperation.Get() != "" {

@@ -147,7 +147,7 @@ func (a *App) changeHostGroup(previous, input string, deleting bool, busy *ui.Si
 	store := a.store
 	busy.Set(true)
 	issue.Set("")
-	a.release.busy.Set(true)
+	a.maintenanceBusy.Set(true)
 	go func() {
 		ctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
 		defer cancel()
@@ -162,7 +162,7 @@ func (a *App) changeHostGroup(previous, input string, deleting bool, busy *ui.Si
 			name, err = store.CreateHostGroup(ctx, input)
 		}
 		mygo.RunOnMain(func() {
-			a.release.busy.Set(false)
+			a.maintenanceBusy.Set(false)
 			busy.Set(false)
 			if err != nil {
 				switch {

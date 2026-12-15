@@ -46,7 +46,7 @@ func (a *App) renderDialog(element ui.Element, layout dialogLayout) {
 			if label == nil {
 				label = func() string { return a.t("取消", "Cancel") }
 			}
-			cancel := a.iconAction(ui.Button(""), "close", label).OnClick(layout.close)
+			cancel := a.namedAction(ui.Button(""), "close", label).OnClick(layout.close)
 			if layout.busy != nil {
 				cancel.Disabled(layout.busy)
 			}

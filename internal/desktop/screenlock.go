@@ -306,7 +306,7 @@ func (a *App) securitySettings() {
 			a.lockIntervalInput(minutes, label, disabled)
 			if config.Minutes == 0 {
 				a.lockFeedback(message)
-				a.primaryIcon("lock", "启用锁屏", "Enable screen lock").
+				a.namedAction(ui.PrimaryButton(""), "lock", func() string { return a.t("启用锁屏", "Enable screen lock") }).
 					Style(s.AlignSelf(s.Start)).Disabled(disabled).OnClick(save)
 				ui.Text(func() string {
 					return a.t("忘记密码后无法在客户端内找回。", "Keep your password safe. The app cannot recover it.")
@@ -314,10 +314,12 @@ func (a *App) securitySettings() {
 				return
 			}
 			ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
-				a.secondaryIcon("save", "保存间隔", "Save interval").Disabled(disabled).OnClick(func() { mode.Set("interval") })
-				a.secondaryIcon("key", "修改锁屏密码", "Change lock password").Disabled(disabled).OnClick(func() { mode.Set("change") })
-				a.primaryIcon("lock", "立即锁屏", "Lock now").OnClick(a.lockScreen)
-				a.secondaryIcon("unlock", "关闭锁屏", "Disable screen lock").Disabled(disabled).OnClick(func() { mode.Set("disable") })
+				a.namedAction(ui.Button(""), "save", func() string { return a.t("保存间隔", "Save interval") }).Disabled(disabled).OnClick(func() { mode.Set("interval") })
+				a.namedAction(ui.Button(""), "key", func() string { return a.t("修改锁屏密码", "Change lock password") }).Disabled(disabled).OnClick(func() { mode.Set("change") })
+				a.namedAction(ui.PrimaryButton(""), "lock", func() string { return a.t("立即锁屏", "Lock now") }).OnClick(a.lockScreen)
+			})
+			ui.Row().Style(s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border), s.Padding(12, 0, 0, 0)).Children(func() {
+				a.namedAction(ui.Button(""), "unlock", func() string { return a.t("关闭锁屏", "Disable screen lock") }).Style(s.TextColor(s.Palette.Danger)).Disabled(disabled).OnClick(func() { mode.Set("disable") })
 			})
 			ui.DialogFor(mode, func(action string, dialog ui.Element) {
 				ui.OnCleanup(func() {
@@ -347,7 +349,7 @@ func (a *App) securitySettings() {
 					feedback: func() { a.lockFeedback(message) },
 					actions: func() {
 						if action == "disable" {
-							a.primaryIcon("unlock", "确认关闭锁屏", "Confirm disabling screen lock").Style(destructiveAction).Disabled(disabled).OnClick(save)
+							a.namedAction(ui.PrimaryButton(""), "unlock", func() string { return a.t("确认关闭锁屏", "Disable screen lock") }).Style(destructiveAction).Disabled(disabled).OnClick(save)
 						} else {
 							a.primaryIcon("save", "确认保存", "Confirm save").Disabled(disabled).OnClick(save)
 						}

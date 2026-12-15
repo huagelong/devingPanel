@@ -143,22 +143,22 @@ func (a *App) retentionPanel() {
 			ui.Select(selected, options).Label(label).Disabled(a.retentionLocked).Style(s.MaxWidth(340)).
 				OnChange(func() {
 					if value := selected.Peek(); value != custom {
-						if !a.saveRetention(value) {
+						a.saveRetention(value, func() {
 							previous := a.retention.count.Peek()
 							if slices.Contains(options[:len(options)-1], previous) {
 								selected.Set(previous)
 							} else {
 								selected.Set(custom)
 							}
-						}
+						})
 					}
 				})
 			ui.Show(func() bool { return selected.Get() == custom }, func() {
 				ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
-					ui.TextInput(draft).OnSubmit(func() { a.saveRetention(draft.Peek()) }).
+					ui.TextInput(draft).OnSubmit(func() { a.saveRetention(draft.Peek(), nil) }).
 						Label(a.t("自定义数量", "Custom count")).Disabled(a.retentionLocked).Style(s.MaxWidth(160))
 					a.secondaryIcon("check", "应用", "Apply").Disabled(a.retentionLocked).
-						OnClick(func() { a.saveRetention(draft.Peek()) })
+						OnClick(func() { a.saveRetention(draft.Peek(), nil) })
 				})
 			})
 		})
@@ -171,9 +171,9 @@ func (a *App) retentionPanel() {
 			ui.Box().Style(s.Height(1), s.Background(s.Palette.Border))
 			ui.Checkbox(a.retention.automatic, a.t("自动清理", "Automatic cleanup")).Disabled(a.retentionLocked).
 				OnChange(func() {
-					if !a.saveRetention(a.retention.count.Peek()) {
+					a.saveRetention(a.retention.count.Peek(), func() {
 						a.retention.automatic.Set(a.retention.schedule.Peek().Enabled)
-					}
+					})
 				})
 		})
 		ui.Text(func() string {
@@ -194,17 +194,15 @@ func (a *App) retentionLocked() bool {
 	return a.releaseWorkInProgress() || a.dataStatus.Get() == "loading" || a.dataStatus.Get() == "error"
 }
 
-func (a *App) saveRetention(value string) bool {
+func (a *App) saveRetention(value string, rollback func()) {
 	if a.retentionLocked() {
-		return false
+		return
 	}
 	count, err := strconv.Atoi(strings.TrimSpace(value))
 	if err != nil || count < 1 {
 		a.retention.message.Set(a.t("请输入大于等于 1 的整数。", "Enter a whole number of at least 1."))
-		return false
+		return
 	}
-	ctx, cancel := context.WithTimeout(a.ctx, 3*time.Second)
-	defer cancel()
 	schedule := a.retention.schedule.Get()
 	if enabled := a.retention.automatic.Get(); enabled != schedule.Enabled {
 		schedule.Enabled = enabled
@@ -213,21 +211,34 @@ func (a *App) saveRetention(value string) bool {
 			schedule.Next = time.Now().Add(24 * time.Hour)
 		}
 	}
-	if err := a.store.SaveRetentionPolicy(ctx, count, schedule); err != nil {
-		a.retention.message.Set(a.t("保留策略保存失败。", "Could not save the retention policy."))
-		return false
-	}
-	a.retention.schedule.Set(schedule)
-	a.retention.count.Set(strconv.Itoa(count))
-	a.retention.message.Set(a.t("保留策略已保存。", "Retention policy saved."))
-	return true
+	a.maintenanceBusy.Set(true)
+	a.retention.message.Set(a.t("正在保存保留策略", "Saving retention policy"))
+	store := a.store
+	go func() {
+		ctx, cancel := context.WithTimeout(a.ctx, 3*time.Second)
+		defer cancel()
+		err := store.SaveRetentionPolicy(ctx, count, schedule)
+		mygo.RunOnMain(func() {
+			a.maintenanceBusy.Set(false)
+			if err != nil {
+				if rollback != nil {
+					rollback()
+				}
+				a.retention.message.Set(a.t("保留策略保存失败。", "Could not save the retention policy."))
+				return
+			}
+			a.retention.schedule.Set(schedule)
+			a.retention.count.Set(strconv.Itoa(count))
+			a.retention.message.Set(a.t("保留策略已保存。", "Retention policy saved."))
+		})
+	}()
 }
 
 func (a *App) previewCleanup() {
 	if a.retentionLocked() || a.projects.busy.Get() {
 		return
 	}
-	a.release.busy.Set(true)
+	a.maintenanceBusy.Set(true)
 	a.retention.message.Set(a.t("正在检查保留版本", "Checking retained versions"))
 	store, hosts := a.store, a.hosts.entries.Get()
 	noTargets := a.t("暂无可清理版本。", "No versions qualify for cleanup.")
@@ -290,7 +301,7 @@ func (a *App) finishCleanupPreview(tasks []localstate.ReleaseTask, message strin
 			}
 		}
 		a.retention.message.Set(message)
-		a.release.busy.Set(false)
+		a.maintenanceBusy.Set(false)
 	})
 }
 

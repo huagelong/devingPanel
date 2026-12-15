@@ -58,7 +58,10 @@ func (s *Store) BackupSnapshot(ctx context.Context) (BackupConfig, error) {
 		'groups',(SELECT json_group_array(name) FROM host_groups),
 		'projects',(SELECT json_group_array(json_object('id',p.id,'directory',p.directory,
 			'targets',(SELECT json_group_array(host_id) FROM (SELECT host_id FROM project_targets WHERE project_id=p.id ORDER BY position)),
-			'environment',(SELECT json_group_array(DISTINCT name) FROM project_environment WHERE project_id=p.id),'buildArgs',json('[]'))) FROM projects p),
+			'environment',(SELECT json_group_array(name) FROM (SELECT name FROM project_environment WHERE project_id=p.id
+				AND (host_id=0 OR host_id IN (SELECT host_id FROM project_targets WHERE project_id=p.id))
+				UNION SELECT value FROM json_each(keys.environment))), 'buildArgs',json(coalesce(keys.build_args,'[]'))))
+			FROM projects p LEFT JOIN project_restore_keys keys ON keys.project_id=p.id),
 		'keep',CAST(coalesce((SELECT value FROM settings WHERE key='release-retention'),'3') AS INTEGER),
 		'collectionSeconds',CAST(coalesce((SELECT value FROM settings WHERE key='host-collection-seconds'),'60') AS INTEGER),
 		'autoCleanup',json(CASE WHEN (SELECT json_extract(value,'$.Enabled') FROM settings WHERE key='automatic-cleanup') THEN 'true' ELSE 'false' END),
@@ -191,9 +194,12 @@ func (s *Store) RestoreBackup(ctx context.Context, backup BackupConfig) error {
 		})
 	}
 	for _, project := range backup.Projects {
+		environment, _ := json.Marshal(project.Environment)
+		arguments, _ := json.Marshal(project.BuildArgs)
 		statements = append(statements,
 			sqlite.Statement{SQL: "INSERT INTO projects(id,directory) VALUES (?,?)", Args: []any{project.ID, project.Directory}},
 			sqlite.Statement{SQL: "INSERT INTO project_restore_review(project_id) VALUES (?)", Args: []any{project.ID}},
+			sqlite.Statement{SQL: "INSERT INTO project_restore_keys(project_id,environment,build_args) VALUES (?,?,?)", Args: []any{project.ID, string(environment), string(arguments)}},
 		)
 		for index, hostID := range project.Targets {
 			statements = append(statements, sqlite.Statement{
@@ -231,6 +237,19 @@ func (s *Store) BackupArchivesToRemove(ctx context.Context) ([]string, error) {
 func (s *Store) FinishBackupArchiveRemoval(ctx context.Context, path string) error {
 	_, err := s.db.Execute(ctx, "DELETE FROM backup_archive_cleanup WHERE path=?", path)
 	return err
+}
+
+func (s *Store) ProjectReviewKeys(ctx context.Context, id int64) (BackupProject, error) {
+	var keys BackupProject
+	rows, err := s.db.Query(ctx, "SELECT environment,build_args FROM project_restore_keys WHERE project_id=?", id)
+	if err != nil || len(rows.Values) == 0 {
+		return keys, err
+	}
+	if err = json.Unmarshal([]byte(rows.Values[0][0].(string)), &keys.Environment); err != nil {
+		return keys, err
+	}
+	err = json.Unmarshal([]byte(rows.Values[0][1].(string)), &keys.BuildArgs)
+	return keys, err
 }
 
 func (s *Store) ProjectNeedsReview(ctx context.Context, id int64) (bool, error) {

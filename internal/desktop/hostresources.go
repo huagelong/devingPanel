@@ -104,6 +104,11 @@ func collectHostResources(ctx context.Context, store *localstate.Store, seconds 
 }
 
 func hostResourceSource(host localstate.Host) string {
+	host.Name, host.Group, host.Note = "", "", ""
+	return hostSourceDigest(host)
+}
+
+func hostSourceDigest(host localstate.Host) string {
 	data, _ := json.Marshal(host)
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
@@ -111,6 +116,7 @@ func hostResourceSource(host localstate.Host) string {
 func readHostResources(ctx, scanCtx context.Context, store *localstate.Store, host localstate.Host) (localstate.HostResourceSample, error) {
 	auth, err := hostAuth(host, "", hostKey{})
 	if err != nil {
+		saveObservation(scanCtx, store, host, hostcheck.InvalidCredential, time.Now())
 		return localstate.HostResourceSample{}, err
 	}
 	client, disconnect, status, err := connectSSHHost(ctx, store, host, host.Fingerprint, auth)
@@ -121,7 +127,7 @@ func readHostResources(ctx, scanCtx context.Context, store *localstate.Store, ho
 	defer disconnect()
 	sample, err := sampleSSHResources(client)
 	if err != nil {
-		saveObservation(scanCtx, store, host, hostcheck.Ready, time.Now())
+		saveObservation(scanCtx, store, host, "sample-failed", time.Now())
 	}
 	return sample, err
 }
@@ -231,7 +237,11 @@ func (a *App) refreshHostRow(host localstate.Host) {
 			}
 		}
 		observation.checkedAt = time.Now()
-		saveObservation(a.ctx, store, host, observation.result.Status, observation.checkedAt)
+		status := observation.result.Status
+		if observation.message == "sample-failed" && status == hostcheck.Ready {
+			status = "sample-failed"
+		}
+		saveObservation(a.ctx, store, host, status, observation.checkedAt)
 		mygo.RunOnMain(func() {
 			busy := maps.Clone(a.hosts.refreshing.Peek())
 			delete(busy, host.ID)
@@ -255,7 +265,7 @@ func saveObservation(ctx context.Context, store *localstate.Store, host localsta
 }
 
 func snapshotOnline(sample localstate.HostSnapshot) bool {
-	return sample.Status == "online" || hostSSHReady(hostcheck.Status(sample.Status))
+	return sample.Status == "online" || sample.Status == "" && !sample.CollectedAt.IsZero() || hostSSHReady(hostcheck.Status(sample.Status))
 }
 
 func (a *App) snapshotBadge(sample localstate.HostSnapshot) {

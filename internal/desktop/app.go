@@ -66,6 +66,8 @@ type App struct {
 	containerLog            *ui.Signal[*containerLogTarget]
 	confirmation            *ui.Signal[*confirmation]
 	containerBusy           *ui.Signal[bool]
+	maintenanceBusy         *ui.Signal[bool]
+	confirmingExit          bool
 	containerUpdate         *ui.Signal[int]
 	containerFeedback       *ui.Signal[string]
 	containerOperation      *ui.Signal[string]
@@ -94,6 +96,7 @@ func New(ctx context.Context) *App {
 		containerLog:            ui.NewSignal[*containerLogTarget](nil),
 		confirmation:            ui.NewSignal[*confirmation](nil),
 		containerBusy:           ui.NewSignal(false),
+		maintenanceBusy:         ui.NewSignal(false),
 		containerUpdate:         ui.NewSignal(0),
 		containerFeedback:       ui.NewSignal(""),
 		containerOperation:      ui.NewSignal(""),
@@ -109,6 +112,7 @@ func New(ctx context.Context) *App {
 
 func (a *App) Start(window *mygo.Window) {
 	a.window = window
+	window.OnClose(a.handleClose)
 	a.screenLock.checking.Set(true)
 	a.watchScreenLock(window)
 	resize := func() {
@@ -152,6 +156,11 @@ func (a *App) loadSettings() {
 	lock, lockErr := store.ScreenLock(ctx)
 	entries, projectErr := store.Projects(ctx)
 	hostEntries, hostErr := store.Hosts(ctx)
+	if hostErr == nil && len(hostEntries) > 0 {
+		if err := store.MigrateHostSources(ctx, hostEntries, hostSourceDigest, hostResourceSource); err != nil {
+			log.Print("host history migration failed")
+		}
+	}
 	hostGroups, groupErr := store.HostGroups(ctx)
 	tasks, taskErr := store.LoadReleaseTasks(ctx)
 	retention, retentionErr := store.RetentionCount(ctx)
@@ -301,7 +310,7 @@ func (a *App) workspaceView() {
 	a.confirmationDialog()
 	ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Align(s.Stretch), s.Justify(s.Start)).Children(func() {
 		ui.Show(func() bool { return !a.compact.Get() }, func() { a.navigation(false, openQuickJump) })
-		ui.Show(func() bool { return a.dockerReady() && !a.resources.temporary.Get() && !a.collapsed.Get() }, func() { a.resourcePane(false) })
+		ui.Show(func() bool { return !a.resources.temporary.Get() && !a.collapsed.Get() }, func() { a.resourcePane(false) })
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Stretch), s.Justify(s.Start)).Children(func() {
 			ui.ScrollView().Style(s.Grow(1), s.MinHeight(0)).Children(func() {
 				// 缩放窗口只更新边距，重建页面会触发表单的凭据清理。
@@ -312,15 +321,13 @@ func (a *App) workspaceView() {
 					return s.Padding(24, 32)
 				})
 				ui.Column().Style(s.Width(s.Fill), s.AlignSelf(s.Center), s.Gap(20), padding).Children(func() {
-					ui.Show(a.dockerReady, func() {
-						ui.DynamicOn(a.page.Get, func(current page) {
-							ui.Column().Style(pageMotion, s.Width(s.Fill), s.Gap(20)).Children(func() { a.renderPage(current) })
-						})
-					}, a.dockerSetup)
+					ui.DynamicOn(a.page.Get, func(current page) {
+						ui.Column().Style(pageMotion, s.Width(s.Fill), s.Gap(20)).Children(func() { a.renderPage(current) })
+					})
 				})
 			})
 			ui.Dynamic(func() {
-				if a.page.Get() != projects || !a.dockerReady() {
+				if a.page.Get() != projects {
 					return
 				}
 				editor := a.projects.editor.Get()
@@ -376,7 +383,7 @@ func (a *App) renderPage(current page) {
 		}
 		ui.Text(func() string { return a.t(name[0], name[1]) }).Style(heading, s.Grow(1))
 		if current == overview {
-			a.primaryIcon("rocket", "去发布", "Go to Releases").OnClick(func() { a.navigate(deploy) })
+			a.primaryIcon("rocket", "去发布", "Go to Releases").OnClick(func() { a.release.history.Set(false); a.navigate(deploy) })
 		}
 	})
 	switch current {
@@ -479,8 +486,6 @@ func (a *App) localEnvironmentSettings() {
 
 func (a *App) dockerReady() bool { return a.docker.Get().version != "" }
 
-func (a *App) dockerNavigationDisabled() bool { return !a.dockerReady() }
-
 func (a *App) dockerSetup() {
 	guide := ui.NewSignal(false)
 	ui.Column().Style(panel, s.Gap(12)).Children(func() {
@@ -496,7 +501,7 @@ func (a *App) dockerSetup() {
 			}, func() {
 				ui.Text(func() string { return a.t("找不到本机 Docker 命令", "Docker command not found") }).Style(title)
 				ui.Text(func() string {
-					return a.t("安装并启动 Docker，检测可用后即可使用主机、项目和发布功能。", "Install and start Docker, then check again to use hosts, projects, and releases.")
+					return a.t("本机构建需要 Docker。安装并启动后，请重新检测。", "Local builds require Docker. Install and start it, then check again.")
 				}).Style(muted)
 				ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
 					a.primaryIcon("info", "查看安装指引", "View installation guide").

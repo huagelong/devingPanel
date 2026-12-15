@@ -15,9 +15,25 @@ import (
 )
 
 type dashboardProject struct {
-	entry   projectSummary
-	targets int
-	valid   bool
+	entry       projectSummary
+	targets     int
+	valid       bool
+	needsReview bool
+}
+
+func (a *App) projectIssue(row dashboardProject) string {
+	editor := a.projects.editor.Get()
+	switch {
+	case row.needsReview:
+		return a.t("恢复后待复核", "Review restored project")
+	case editor != nil && editor.record.ID == row.entry.ID && editor.dirty():
+		return a.t("请先保存项目修改", "Save project changes first")
+	case !row.valid:
+		return a.t("请检查项目配置文件", "Check project configuration files")
+	case row.targets == 0:
+		return a.t("请绑定目标主机", "Bind a target host")
+	}
+	return ""
 }
 
 type projectListStatus struct {
@@ -40,7 +56,7 @@ func (a *App) watchProjectListStatus() *ui.Signal[*projectListStatus] {
 		ctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
 		ui.OnCleanup(cancel)
 		go func() {
-			counts, err := store.ProjectTargetCounts(ctx)
+			statuses, err := store.ProjectStatuses(ctx)
 			rows := make([]dashboardProject, 0, len(entries))
 			for _, entry := range entries {
 				if err != nil || ctx.Err() != nil {
@@ -50,7 +66,8 @@ func (a *App) watchProjectListStatus() *ui.Signal[*projectListStatus] {
 				if loadErr == nil {
 					entry.name = manifest.Name
 				}
-				rows = append(rows, dashboardProject{entry, counts[entry.ID], loadErr == nil})
+				current := statuses[entry.ID]
+				rows = append(rows, dashboardProject{entry, current.Targets, loadErr == nil, current.NeedsReview})
 			}
 			if err == nil {
 				err = ctx.Err()
@@ -77,7 +94,7 @@ func (a *App) dashboardProjectStatus(status *ui.Signal[*projectListStatus]) {
 					}
 					ready := 0
 					for _, row := range loaded.projects {
-						if row.valid && row.targets > 0 && !a.releaseProjectDirty(row.entry.ID) {
+						if a.projectIssue(row) == "" {
 							ready++
 						}
 					}
@@ -124,16 +141,10 @@ func (a *App) dashboardProjectRow(row dashboardProject) {
 		name = filepath.Base(entry.Directory)
 	}
 	label := func() string {
-		switch {
-		case a.releaseProjectDirty(entry.ID):
-			return a.t("请先保存项目修改", "Save project changes first")
-		case !row.valid:
-			return a.t("请检查项目配置文件", "Check project configuration files")
-		case row.targets == 0:
-			return a.t("请绑定目标主机", "Bind a target host")
-		default:
-			return a.t("就绪", "Ready")
+		if reason := a.projectIssue(row); reason != "" {
+			return reason
 		}
+		return a.t("就绪", "Ready")
 	}
 	ui.Row().Style(s.Align(s.Center), s.Gap(12)).Children(func() {
 		ui.ButtonBase().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Gap(12), s.Justify(s.Start), s.Hover(s.TextColor(a.linkColor()))).
@@ -144,7 +155,7 @@ func (a *App) dashboardProjectRow(row dashboardProject) {
 					ui.Text(name).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.SingleLine(true), s.MinWidth(0)).TooltipTruncated()
 					ui.Dynamic(func() {
 						tone := "warning"
-						if row.valid && row.targets > 0 && !a.releaseProjectDirty(entry.ID) {
+						if a.projectIssue(row) == "" {
 							tone = "success"
 						}
 						a.historyResultBadge(label(), tone)
@@ -159,11 +170,10 @@ func (a *App) dashboardProjectRow(row dashboardProject) {
 		a.secondaryIcon("rocket", "发布", "Release").Style(s.NoShrink(true)).
 			Label(func() string { return a.t("发布", "Release") + " · " + name }).
 			Disabled(func() bool {
-				return !row.valid || row.targets == 0 || a.releaseProjectDirty(entry.ID) || a.releaseWorkInProgress() ||
-					a.release.batchWaiting.Get() != "" || a.release.batchVerifying.Get() != ""
+				return a.projectIssue(row) != "" || a.projects.busy.Get() || a.releaseSelectionLocked()
 			}).OnClick(func() {
 			a.release.history.Set(false)
-			a.release.step.Set(1)
+			a.release.step.Set(releaseProjectStep)
 			a.navigate(deploy)
 			a.selectReleaseProject(entry)
 		})

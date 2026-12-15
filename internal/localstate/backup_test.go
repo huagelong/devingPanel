@@ -75,6 +75,7 @@ func TestBackupRoundTripAndRestoreGuard(t *testing.T) {
 	task.Result = "failed"
 	check(store.UpdateReleaseTask(ctx, &task))
 	newSettings := decoded
+	newSettings.Projects[0].BuildArgs = []string{"VERSION"}
 	newSettings.Keep = 9
 	newSettings.CollectionSeconds = 30
 	newSettings.Theme = "light"
@@ -101,6 +102,13 @@ func TestBackupRoundTripAndRestoreGuard(t *testing.T) {
 	}
 	snapshot, err := store.BackupSnapshot(ctx)
 	check(err)
+	keys, err := store.ProjectReviewKeys(ctx, project.ID)
+	check(err)
+	statuses, err := store.ProjectStatuses(ctx)
+	check(err)
+	if !statuses[project.ID].NeedsReview || statuses[project.ID].Targets != 1 || !reflect.DeepEqual(keys.Environment, []string{"TOKEN"}) || !reflect.DeepEqual(keys.BuildArgs, []string{"VERSION"}) || !reflect.DeepEqual(snapshot.Projects, newSettings.Projects) {
+		t.Fatal("lost restored keys or review state")
+	}
 	language, err := store.Language(ctx)
 	check(err)
 	if snapshot.Keep != 9 || snapshot.CollectionSeconds != 30 || snapshot.Theme != "light" || language != "en" {
@@ -113,6 +121,11 @@ func TestBackupRoundTripAndRestoreGuard(t *testing.T) {
 	verified.Fingerprint = "verified-test-host"
 	check(store.UpdateHost(ctx, after[0], verified))
 	check(store.ConfirmRestoredProject(ctx, project.ID))
+	keys, err = store.ProjectReviewKeys(ctx, project.ID)
+	check(err)
+	if len(keys.Environment)+len(keys.BuildArgs) != 0 {
+		t.Fatal("review keys retained after confirmation")
+	}
 	review, err = store.ProjectNeedsReview(ctx, project.ID)
 	check(err)
 	if review {

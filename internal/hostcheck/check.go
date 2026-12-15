@@ -112,6 +112,8 @@ func connectSSH(ctx context.Context, connection net.Conn, endpoint Endpoint, tru
 	return ssh.NewClient(conn, channels, requests), disconnect, Ready, nil
 }
 
+const dockerLookup = "command -v docker || exit 1"
+
 func InspectDocker(client *ssh.Client) Result {
 	result := Result{Status: Ready}
 	var err error
@@ -119,7 +121,7 @@ func InspectDocker(client *ssh.Client) Result {
 	if system, err := output(client, "uname -sr"); err == nil {
 		result.System = system
 	}
-	if _, err := output(client, "command -v docker"); err != nil {
+	if _, err := output(client, dockerLookup); err != nil {
 		var exit *ssh.ExitError
 		if errors.As(err, &exit) && exit.ExitStatus() == 1 {
 			result.Status = DockerMissing

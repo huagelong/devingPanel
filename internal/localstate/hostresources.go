@@ -109,7 +109,25 @@ func (s *Store) HostResourceSample(ctx context.Context, hostID int64, source str
 type HostSnapshot struct {
 	HostResourceSample
 	Status      string
+	CheckedAt   time.Time
 	ConnectedAt time.Time
+}
+
+func (s *Store) MigrateHostSources(ctx context.Context, hosts []Host, previous, current func(Host) string) error {
+	rows, err := s.db.Query(ctx, "SELECT 1 FROM settings WHERE key='host-source-v2'")
+	if err != nil || len(rows.Values) > 0 {
+		return err
+	}
+	var changes []sqlite.Statement
+	for _, host := range hosts {
+		args := []any{current(host), host.ID, previous(host)}
+		for _, table := range []string{"host_checks", "host_resource_samples", "host_resource_history"} {
+			changes = append(changes, sqlite.Statement{SQL: "UPDATE " + table + " SET source=? WHERE host_id=? AND source=?", Args: args})
+		}
+	}
+	changes = append(changes, sqlite.Statement{SQL: "INSERT INTO settings(key,value) VALUES ('host-source-v2','1')"})
+	_, err = s.db.Transaction(ctx, changes)
+	return err
 }
 
 func (s *Store) SaveHostCheck(ctx context.Context, id int64, source, status string, at time.Time, connected bool) error {
@@ -143,10 +161,17 @@ func (s *Store) HostSnapshot(ctx context.Context, id int64, source string) (Host
 		}
 		snapshot.ConnectedAt = snapshot.CollectedAt
 		snapshot.Status = "online"
+		snapshot.CheckedAt = snapshot.CollectedAt
 	}
 	if status, ok := row[1].(string); ok {
 		if row[2].(int64) >= snapshot.CollectedAt.UnixMilli() {
 			snapshot.Status = status
+			snapshot.CheckedAt = time.UnixMilli(row[2].(int64))
+		} else {
+			switch status {
+			case "docker-missing", "docker-denied", "docker-unavailable", "compose-unavailable":
+				snapshot.Status = status
+			}
 		}
 		if ms := row[3].(int64); ms > 0 && ms > snapshot.ConnectedAt.UnixMilli() {
 			snapshot.ConnectedAt = time.UnixMilli(ms)

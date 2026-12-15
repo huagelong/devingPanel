@@ -30,6 +30,7 @@ func releaseHistoryRecords(tasks []localstate.ReleaseTask) [][]localstate.Releas
 }
 
 func (a *App) openReleaseDetails(id int64) {
+	a.release.rollbackMessage.Set("")
 	a.release.historyProject.Set(0)
 	a.release.historyDetails.Set(id)
 	a.release.history.Set(true)

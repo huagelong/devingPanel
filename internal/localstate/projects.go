@@ -48,15 +48,21 @@ func (s *Store) ProjectTargets(ctx context.Context, projectID int64) ([]int64, e
 	return ids, nil
 }
 
-func (s *Store) ProjectTargetCounts(ctx context.Context) (map[int64]int, error) {
-	rows, err := s.db.Query(ctx, `SELECT t.project_id, count(*) FROM project_targets t
-		INNER JOIN hosts h ON h.id=t.host_id GROUP BY t.project_id`)
+type ProjectStatus struct {
+	Targets     int
+	NeedsReview bool
+}
+
+func (s *Store) ProjectStatuses(ctx context.Context) (map[int64]ProjectStatus, error) {
+	rows, err := s.db.Query(ctx, `SELECT p.id, count(h.id), r.project_id IS NOT NULL FROM projects p
+		LEFT JOIN project_restore_review r ON r.project_id=p.id LEFT JOIN project_targets t ON t.project_id=p.id
+		LEFT JOIN hosts h ON h.id=t.host_id GROUP BY p.id`)
 	if err != nil {
 		return nil, err
 	}
-	counts := make(map[int64]int, len(rows.Values))
+	counts := make(map[int64]ProjectStatus, len(rows.Values))
 	for _, row := range rows.Values {
-		counts[row[0].(int64)] = int(row[1].(int64))
+		counts[row[0].(int64)] = ProjectStatus{int(row[1].(int64)), row[2].(int64) != 0}
 	}
 	return counts, nil
 }

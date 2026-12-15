@@ -6,10 +6,24 @@ import (
 	"crypto/rand"
 	"errors"
 	"net"
+	"os"
+	"os/exec"
 	"testing"
 
 	"golang.org/x/crypto/ssh"
 )
+
+func TestDebianMissingDockerReportsExpectedExit(t *testing.T) {
+	if os.Getenv("PANEL_DOCKER_TEST") != "1" {
+		t.Skip("requires a local Docker engine and debian:13-slim")
+	}
+	command := exec.CommandContext(t.Context(), "docker", "run", "--rm", "--network=none", "--read-only", "debian:13-slim", "sh", "-c", dockerLookup)
+	output, err := command.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		t.Fatalf("missing docker: %v, %s", err, output)
+	}
+}
 
 func TestUnverifiedFingerprintStopsBeforeAuthentication(t *testing.T) {
 	_, privateKey, err := ed25519.GenerateKey(rand.Reader)

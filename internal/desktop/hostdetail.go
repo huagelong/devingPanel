@@ -28,7 +28,7 @@ func (a *App) openHostTest(host localstate.Host) {
 }
 
 func (a *App) openHostContainers(host localstate.Host, images bool) {
-	a.containerHost.Set(host.ID)
+	a.selectContainerHost(host.ID)
 	a.containerImages.Set(images)
 	a.navigate(containers)
 }
@@ -107,7 +107,7 @@ func (a *App) hostBadge(host localstate.Host) {
 
 func hostSSHReady(status hostcheck.Status) bool {
 	switch status {
-	case hostcheck.Ready, hostcheck.DockerMissing, hostcheck.DockerDenied, hostcheck.DockerUnavailable, hostcheck.ComposeUnavailable:
+	case hostcheck.Ready, hostcheck.DockerMissing, hostcheck.DockerDenied, hostcheck.DockerUnavailable, hostcheck.ComposeUnavailable, "sample-failed":
 		return true
 	default:
 		return false
@@ -125,6 +125,10 @@ func (a *App) hostMonitor(host localstate.Host, tab *ui.Signal[int]) {
 				a.secondaryIcon("verify", "查看检测结果", "View check results").
 					Style(s.AlignSelf(s.Start)).OnClick(func() { tab.Set(1) })
 			})
+		case observation.message == "sample-failed" || status == "sample-failed":
+			ui.Text(a.t("SSH 已连接，资源采集失败。请刷新重试。", "SSH connected. Resource sampling failed. Refresh to retry.")).Style(s.TextColor(s.Palette.Warning))
+		case status == hostcheck.DockerDenied || status == hostcheck.DockerUnavailable || status == hostcheck.ComposeUnavailable:
+			ui.Text(a.hostStatusLabel(status)).Style(s.TextColor(s.Palette.Warning))
 		case observation.fingerprint || observation.message != "" || status != "" && !hostSSHReady(status):
 			ui.Column().Style(panel).Children(func() {
 				ui.Text(func() string { return a.t("连接已断开", "Connection lost") }).Style(s.TextColor(s.Palette.Danger))
@@ -153,6 +157,7 @@ func (a *App) hostBasicInfo(host localstate.Host) {
 		docker := result.DockerVersion
 		if result.Status == hostcheck.DockerMissing {
 			docker = a.t("未安装", "Not installed")
+			a.dockerInstallPanel(host)
 		}
 		type field struct{ zh, en, value string }
 		fields := []field{
@@ -191,8 +196,21 @@ func (a *App) hostBasicInfo(host localstate.Host) {
 
 func (a *App) currentHostObservation(host localstate.Host) hostObservation {
 	observation := a.hosts.checks.Get()[host.ID]
-	if observation.host != host {
-		return hostObservation{}
+	if observation.host != host && hostResourceSource(observation.host) != hostResourceSource(host) {
+		observation = hostObservation{}
+	}
+	if a.hostSnapshots != nil {
+		sample := (*a.hostSnapshots.Get())[host.ID]
+		if sample.Status != "" && sample.CheckedAt.UnixMilli() > observation.checkedAt.UnixMilli() {
+			observation.message, observation.fingerprint = "", false
+			observation.result.Status = hostcheck.Status(sample.Status)
+			if sample.Status == "online" {
+				observation.result.Status = hostcheck.Ready
+			}
+			if sample.Status == "sample-failed" {
+				observation.message = sample.Status
+			}
+		}
 	}
 	return observation
 }

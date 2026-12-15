@@ -139,7 +139,6 @@ func TestLeaveProjectWithDraft(t *testing.T) {
 	app.dataStatus.Set("ready")
 	app.docker.Set(dockerStatus{version: "test"})
 	editor := makeProjectEditor(localstate.Project{ID: 1, Directory: t.TempDir()}, projectconfig.Manifest{Name: "original"}, nil, nil)
-	editor.environment = newEnvironmentEditor("项目通用", nil)
 	editor.name.Set("edited")
 	app.projects.editor.Set(editor)
 	tester := ui.NewTester(app.View, 1200, 850)

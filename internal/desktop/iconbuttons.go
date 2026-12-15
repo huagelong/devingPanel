@@ -62,6 +62,13 @@ func (a *App) iconAction(button ui.Element, icon string, label func() string) ui
 	})
 }
 
+func (a *App) namedAction(button ui.Element, icon string, label func() string) ui.Element {
+	return button.Label(label).Style(pressMotion, s.MinHeight(36), s.Padding(6, 10), s.Gap(6), s.MaxWidth(s.Fill)).Children(func() {
+		ui.Icon(actionIcon(icon)).Style(s.Width(16), s.Height(16), s.NoShrink(true))
+		ui.Text(label).Style(s.MinWidth(0))
+	})
+}
+
 func (a *App) toggleIcon(button ui.Element, initial, alternate string, active func() bool, label func() string) ui.Element {
 	return a.iconFrame(button, label).Children(func() {
 		ui.Icon(func() *ui.SVG {

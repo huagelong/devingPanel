@@ -85,7 +85,8 @@ func (a *App) containerLogPanel(target containerLogTarget) {
 	})
 	ui.Effect(func() {
 		refresh.Get()
-		if !follow.Get() {
+		following := follow.Get()
+		if loaded.Peek() && !following {
 			return
 		}
 		ctx, cancel := context.WithCancel(a.ctx)
@@ -112,7 +113,7 @@ func (a *App) containerLogPanel(target containerLogTarget) {
 						atBottom.ScrollTo(0, math.MaxFloat32)
 					}
 				})
-				if !ok {
+				if !ok || !following {
 					return
 				}
 				select {
@@ -157,7 +158,7 @@ func (a *App) containerLogPanel(target containerLogTarget) {
 				if action == containerRestart {
 					icon = "refresh"
 				}
-				a.actionButton(ui.Button(""), icon, func() string { return a.containerActionLabel(action) }, func() string { return a.containerActionLabel(action) + "…" }, a.containerBusy, func() { a.requestContainerAction(target, action) }).Disabled(a.containerBusy)
+				a.actionButton(ui.Button(""), icon, func() string { return a.containerActionLabel(action) }, func() string { return a.containerActionLabel(action) + "…" }, a.containerBusy, func() { a.requestContainerAction(target, action) }).Disabled(a.releaseWorkInProgress)
 			}
 		})
 		a.containerOperationFeedback()

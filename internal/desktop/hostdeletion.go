@@ -17,7 +17,7 @@ func (a *App) requestHostDeletion(host localstate.Host) {
 	if a.store == nil || a.releaseWorkInProgress() || a.projects.busy.Get() || a.hosts.form.Get() != nil {
 		return
 	}
-	a.release.busy.Set(true)
+	a.maintenanceBusy.Set(true)
 	a.hosts.message.Set("")
 	store, window := a.store, a.window
 	title := a.t("删除主机？", "Delete host?")
@@ -38,7 +38,7 @@ func (a *App) requestHostDeletion(host localstate.Host) {
 					}
 				}
 				a.hosts.message.Set(message)
-				a.release.busy.Set(false)
+				a.maintenanceBusy.Set(false)
 			})
 		}()
 		previewCtx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
@@ -92,9 +92,9 @@ func (a *App) removeDeletedHost(deleted localstate.Host) {
 		form.records.Set(slices.DeleteFunc(slices.Clone(form.records.Get()), func(variable localstate.EnvironmentVariable) bool {
 			return variable.HostID == id
 		}))
-		if form.scope.Get() == environmentHostLabel(deleted) {
+		if form.scope.Get() == id {
 			form.resetDraft()
-			form.scope.Set(a.t("项目通用", "Project-wide"))
+			form.scope.Set(0)
 		}
 	}
 	previousTargets := a.release.targets.Get()

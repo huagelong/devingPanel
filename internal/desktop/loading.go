@@ -77,7 +77,21 @@ func (a *App) actionButton(button ui.Element, icon string, label, working func()
 			started.Set(false)
 		}
 	})
-	return a.loadingButton(button, icon, label, working, started.Get).OnClick(func() {
+	if icon == "save" || icon == "saveAll" {
+		visible := delayedBusy(started.Get)
+		button = button.Label(func() string {
+			if visible() {
+				return working()
+			}
+			return label()
+		}).Style(pressMotion, s.MinHeight(36), s.Padding(6, 10), s.Gap(6)).Children(func() {
+			ui.Show(visible, func() { loadingIndicator(working, a.theme.Get().Text) }, func() { ui.Icon(actionIcon(icon)).Style(s.Width(16), s.Height(16)) })
+			ui.Text(label)
+		})
+	} else {
+		button = a.loadingButton(button, icon, label, working, started.Get)
+	}
+	return button.OnClick(func() {
 		if !busy.Peek() {
 			action()
 			started.Set(busy.Peek())

@@ -85,7 +85,7 @@ func (a *App) dashboardHosts() {
 			count, covered := 0, 0
 			for _, h := range entries {
 				sample, ok := readings[h.ID]
-				if ok && sample.RunningContainers != nil {
+				if ok && snapshotOnline(sample) && sample.RunningContainers != nil {
 					count += *sample.RunningContainers
 					covered++
 				}
@@ -120,19 +120,19 @@ func (a *App) dashboardHostRow(host localstate.Host, sample localstate.HostSnaps
 		ui.Row().Style(s.Gap(8), s.MarginTop(-7), s.Align(s.Center)).Children(func() {
 			ui.Text(host.NetworkAddress()).Style(muted, s.FontSize(12), s.Grow(1), s.MinWidth(0), s.SingleLine(true)).TooltipTruncated()
 			count := "—"
-			if sample.RunningContainers != nil {
+			if snapshotOnline(sample) && sample.RunningContainers != nil {
 				count = fmt.Sprintf(a.t("%d 容器", "%d containers"), *sample.RunningContainers)
 			}
 			ui.Text(count).Style(muted, s.FontSize(12), s.NoShrink(true))
 		})
-		available := !sample.CollectedAt.IsZero()
+		available := snapshotOnline(sample) && sample.Status != "sample-failed" && !sample.CollectedAt.IsZero()
 		blue, violet, _, orange := a.hostMetricColors()
 		ui.Row().Style(s.Gap(16), s.Align(s.End)).Children(func() {
 			dashboardUsage("CPU", sample.CPUPercent, available, blue)
 			dashboardUsage(a.t("内存", "Memory"), sample.MemoryPercent, available, violet)
 			dashboardUsage(a.t("磁盘", "Disk"), sample.RootDiskPercent, available, orange)
 		})
-		if available && time.Since(sample.CollectedAt) > max(time.Minute, 2*time.Duration(a.resourceInterval.Get())*time.Second) {
+		if !sample.CollectedAt.IsZero() && (!available || time.Since(sample.CollectedAt) > max(time.Minute, 2*time.Duration(a.resourceInterval.Get())*time.Second)) {
 			ui.Text(a.t("采样于 ", "Sampled ")+sample.CollectedAt.Local().Format("01-02 15:04")).Style(muted, s.FontSize(12))
 		}
 	})

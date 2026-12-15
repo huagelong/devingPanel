@@ -36,7 +36,7 @@ func (a *App) replaceReleaseTask(task localstate.ReleaseTask) {
 }
 
 func (a *App) releaseHistory() {
-	ui.Show(func() bool { return a.release.rollbackMessage.Get() != "" }, func() {
+	ui.Show(func() bool { return a.release.historyDetails.Get() == 0 && a.release.rollbackMessage.Get() != "" }, func() {
 		ui.Text(func() string { return a.releaseError(a.release.rollbackMessage.Get()) }).Style(s.TextColor(s.Palette.Danger))
 	})
 	a.releaseHistoryList()
@@ -60,6 +60,9 @@ func (a *App) releaseHistorySheet(content func(int64)) {
 				Style(panel, sheetMotion, s.Width(s.Fill), s.Height(s.Fill), s.MaxWidth(672), s.Radius(0), s.Gap(12), s.Background(s.Palette.Background),
 					s.BorderWidth(0, 0, 0, 1)).Children(func() {
 				a.dialogHeader(func() string { return a.t("发布详情", "Release details") }, func() { open.Set(false) })
+				ui.Show(func() bool { return a.release.rollbackMessage.Get() != "" }, func() {
+					ui.Text(func() string { return a.releaseError(a.release.rollbackMessage.Get()) }).Style(s.TextColor(s.Palette.Danger))
+				})
 				ui.ScrollView().Style(s.MinHeight(0), s.Grow(1), s.Shrink(1)).Children(func() {
 					ui.Column().Style(s.Width(s.Fill), s.Gap(16)).Children(func() { content(selected) })
 				})
@@ -261,9 +264,11 @@ func (a *App) releaseHistoryHost(task localstate.ReleaseTask) {
 				info, err := os.Stat(task.Archive)
 				archiveAvailable = err == nil && info.Mode().IsRegular() && info.Size() > 0
 			}
-			a.secondaryIcon("undo", "回滚到此版本", "Roll back to this version").
+			a.namedAction(ui.Button(""), "undo", func() string { return a.t("回滚到此版本", "Roll back to this version") }).
 				Style(s.AlignSelf(s.Start)).
-				Disabled(func() bool { return hostRemoved() || !archiveAvailable || a.releaseWorkInProgress() }).
+				Disabled(func() bool {
+					return hostRemoved() || task.Cleanup != "" || !archiveAvailable || a.releaseWorkInProgress()
+				}).
 				OnClick(func() { a.requestRollback(task) })
 			if !task.HasMaterials {
 				ui.Text(func() string {

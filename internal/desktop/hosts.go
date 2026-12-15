@@ -444,7 +444,7 @@ func (f *hostForm) canKeepPassword() bool {
 }
 
 func (a *App) releaseWorkInProgress() bool {
-	return a.backupRestoring.Get() || a.release.busy.Get() || a.release.verifying.Get() != 0
+	return a.backupRestoring.Get() || a.release.busy.Get() || a.release.verifying.Get() != 0 || a.maintenanceBusy.Get() || a.containerBusy.Get()
 }
 
 func validHostAddress(address string) bool {

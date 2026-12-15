@@ -36,7 +36,6 @@ func (a *App) startProjectDraft(name string) {
 		Deploy: projectconfig.Deploy{Compose: projectconfig.Compose{Files: []string{"compose.yaml"}}},
 	}
 	editor := makeProjectEditor(localstate.Project{}, manifest, nil, nil)
-	editor.environment = newEnvironmentEditor(a.t("项目通用", "Project-wide"), nil)
 	a.projects.creationName.Set(nil)
 	a.finishProject(editor, projectNoMessage, "")
 }
@@ -50,6 +49,12 @@ func (a *App) selectUnconfiguredDirectory(draft *projectEditor, directory string
 }
 
 func (editor *projectEditor) adoptProjectDraft(draft *projectEditor) {
+	if draft.environment.expanded.Get() {
+		records := editor.environment.records
+		editor.environment = draft.environment
+		editor.environment.records = records
+		editor.tab.Set("environment")
+	}
 	if draft.name.Get() != draft.manifest.Name {
 		editor.name.Set(draft.name.Get())
 	}

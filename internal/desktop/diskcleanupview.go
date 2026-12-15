@@ -30,7 +30,7 @@ func (a *App) diskCleanupDialog(review *ui.Signal[*cleanupReview], execute func(
 				if item.confirming {
 					icon = "clean"
 				}
-				button := a.iconAction(ui.PrimaryButton(""), icon, func() string { return action })
+				button := a.namedAction(ui.PrimaryButton(""), icon, func() string { return action })
 				if item.confirming {
 					button.Style(destructiveAction)
 				}

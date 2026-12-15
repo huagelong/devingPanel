@@ -32,7 +32,7 @@ func (a *App) startAutomaticCleanup() {
 	if !schedule.Enabled || time.Now().Before(schedule.Next) {
 		return
 	}
-	a.release.busy.Set(true)
+	a.maintenanceBusy.Set(true)
 	a.retention.message.Set(a.t("正在自动检查保留版本", "Checking retained versions automatically"))
 	store, hosts := a.store, a.hosts.entries.Get()
 	report := a.t("自动清理已移除 %d 个版本的材料，%d 个版本待核对。", "Automatic cleanup removed materials for %d versions. %d versions need verification.")
@@ -60,7 +60,7 @@ func (a *App) startAutomaticCleanup() {
 				a.replaceReleaseTask(task)
 			}
 			a.retention.message.Set(message)
-			a.release.busy.Set(false)
+			a.maintenanceBusy.Set(false)
 		})
 	}()
 }

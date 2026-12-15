@@ -219,7 +219,7 @@ func deploymentResult(phase, observed string) (string, string) {
 }
 
 func (a *App) releaseVerificationAvailable(task localstate.ReleaseTask) bool {
-	if a.release.verifying.Get() != 0 {
+	if a.release.verifying.Get() != 0 || a.containerBusy.Get() || a.maintenanceBusy.Get() || a.backupRestoring.Get() {
 		return false
 	}
 	return !a.release.busy.Get() || (task.BatchID != "" && task.Cleanup != "unknown" &&

@@ -108,7 +108,7 @@ func (a *App) confirmationDialog() {
 					if choice <= len(item.icons) {
 						icon = item.icons[choice-1]
 					}
-					action := a.iconAction(ui.PrimaryButton(""), icon, func() string { return opts.Buttons[choice] })
+					action := a.namedAction(ui.PrimaryButton(""), icon, func() string { return opts.Buttons[choice] })
 					if slices.Contains(opts.DestructiveButtons, choice) {
 						action.Style(destructiveAction)
 					}

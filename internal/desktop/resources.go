@@ -59,10 +59,10 @@ func (a *App) navigation(drawer bool, quickJump func()) {
 			if dest == settings {
 				ui.Box().Style(s.Grow(1))
 				if drawer {
-					iconControl(func() *ui.SVG { return shellIcons["search"] }, func() string { return a.t("快速跳转", "Quick jump") }, quickJump).Style(muted).Disabled(a.dockerNavigationDisabled)
+					iconControl(func() *ui.SVG { return shellIcons["search"] }, func() string { return a.t("快速跳转", "Quick jump") }, quickJump).Style(muted)
 				}
 			}
-			ui.ButtonBase().Label(label).Tooltip(label).Disabled(a.dockerNavigationDisabled).Style(ghostStyle, s.Width(36), s.Height(36), s.Padding(0), a.resourceSelection(func() bool { return a.page.Get() == dest }, s.Palette.TextMuted)).OnClick(func() {
+			ui.ButtonBase().Label(label).Tooltip(label).Style(ghostStyle, s.Width(36), s.Height(36), s.Padding(0), a.resourceSelection(func() bool { return a.page.Get() == dest }, s.Palette.TextMuted)).OnClick(func() {
 				a.navigate(dest)
 				if !drawer && a.resources.temporary.Get() {
 					a.showResources()
@@ -332,10 +332,10 @@ func (a *App) projectResources(dest page, query *ui.Signal[string]) {
 				if loaded := status.Get(); loaded != nil && loaded.err == nil {
 					for _, item := range loaded.projects {
 						if item.entry.ID == entry.ID {
-							if item.valid && item.targets > 0 && !a.releaseProjectDirty(entry.ID) {
+							if a.projectIssue(item) == "" {
 								return fmt.Sprintf(a.t("就绪 · %d 台主机", "Ready · %d hosts"), item.targets)
 							}
-							return a.t("待完善", "Needs setup") + " · " + entry.Directory
+							return a.projectIssue(item)
 						}
 					}
 				}

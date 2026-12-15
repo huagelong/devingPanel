@@ -186,7 +186,23 @@ func (a *App) saveProjectSettings(editor *projectEditor, manifest *projectconfig
 	targetsChanged := bindTargets && !slices.Equal(editor.targets.Get(), ids)
 	var confirmation mygo.MessageOptions
 	if targetsChanged {
+		if scope := editor.environment.scope.Get(); scope != 0 && !slices.Contains(ids, scope) && editor.environment.dirty() {
+			editor.tab.Set("environment")
+			editor.environment.message.Set(a.t("解绑前，请先保存或放弃此主机的变量修改。", "Save or discard this host's variable changes before unbinding."))
+			a.projects.operation.Set("")
+			a.projects.busy.Set(false)
+			return
+		}
 		confirmation = a.projectTargetsConfirmation(editor.targets.Get(), ids)
+		for _, variable := range editor.environment.records.Get() {
+			if !slices.Contains(editor.targets.Get(), variable.HostID) && slices.Contains(ids, variable.HostID) {
+				for _, host := range a.hosts.entries.Get() {
+					if host.ID == variable.HostID {
+						confirmation.Detail += "\n" + a.t("重新生效：", "Reactivating: ") + environmentHostLabel(host) + " · " + variable.Name
+					}
+				}
+			}
+		}
 	}
 	store := a.store
 	go func() {
@@ -287,7 +303,7 @@ func (a *App) projectTargetsConfirmation(previous, next []int64) mygo.MessageOpt
 	detail := a.t("保存后的发布顺序", "Release order after saving") + "\n" + hostList(next)
 	if len(removed) > 0 {
 		detail += "\n\n" + a.t("将取消绑定", "Hosts to unbind") + "\n" + hostList(removed)
-		detail += "\n" + a.t("取消绑定后，这些主机的项目专属变量可能会被清除。", "Unbinding these hosts may remove their project-specific variables.")
+		detail += "\n" + a.t("解绑后保留主机专属变量，可在环境变量页删除。重新绑定后会再次生效。", "Host variables are retained until deleted in Environment. Rebinding activates them again.")
 	}
 	return mygo.MessageOptions{
 		Parent: a.window, Title: a.t("确认目标主机绑定", "Confirm target hosts"),

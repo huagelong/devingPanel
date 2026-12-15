@@ -91,10 +91,8 @@ func iconControl(icon func() *ui.SVG, label func() string, click func()) ui.Elem
 func (a *App) shellToolbar() func() {
 	pal := command.NewState()
 	open := func() {
-		if a.dockerReady() {
-			a.menuOpen.Set(false)
-			pal.Open.Set(true)
-		}
+		a.menuOpen.Set(false)
+		pal.Open.Set(true)
 	}
 	ui.Shortcut(ui.Cmd, ui.KeyK, open)
 	bar := ui.Current().TitleBar()
@@ -130,7 +128,7 @@ func (a *App) shellToolbar() func() {
 		ui.Show(func() bool { return a.compact.Get() && bar.Get().Right == 0 }, func() { ui.Text("devingPanel").Style(s.FontWeight(s.Bold)) })
 		ui.Box().Style(s.Grow(1))
 		ui.Show(func() bool { return !a.compact.Get() }, func() {
-			iconControl(func() *ui.SVG { return shellIcons["search"] }, func() string { return a.t("快速跳转", "Quick jump") }, open).Disabled(a.dockerNavigationDisabled).Tooltip(func() string {
+			iconControl(func() *ui.SVG { return shellIcons["search"] }, func() string { return a.t("快速跳转", "Quick jump") }, open).Tooltip(func() string {
 				return a.t("快速跳转", "Quick jump") + "  " + ui.ShortcutText(ui.Cmd, ui.KeyK)
 			})
 		})
@@ -176,7 +174,7 @@ func (a *App) shellToolbar() func() {
 		command.Palette(pal, func() []command.Item {
 			var items []command.Item
 			for i, n := range pageNames {
-				items = append(items, command.Item{ID: pageIcons[i], Title: a.t(n[0], n[1]), Keywords: n[0] + " " + n[1], Disabled: a.dockerNavigationDisabled()})
+				items = append(items, command.Item{ID: pageIcons[i], Title: a.t(n[0], n[1]), Keywords: n[0] + " " + n[1]})
 			}
 			for _, host := range a.hosts.entries.Get() {
 				items = append(items, command.Item{ID: "host/" + strconv.FormatInt(host.ID, 10), Title: host.Name, Detail: host.NetworkAddress(), Keywords: host.Group})

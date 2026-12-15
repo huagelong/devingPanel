@@ -54,7 +54,15 @@ func (a *App) hostResourceReadings(host localstate.Host) {
 			}
 		}()
 	})
-	ui.Show(func() bool { return readings.Get() != nil && readings.Get().available }, func() {
+	ui.Show(func() bool {
+		if a.hostSnapshots != nil {
+			current := (*a.hostSnapshots.Get())[host.ID]
+			if current.Status != "" && (!snapshotOnline(current) || current.Status == "sample-failed") {
+				return false
+			}
+		}
+		return readings.Get() != nil && readings.Get().available
+	}, func() {
 		a.hostMetricStrip(func() localstate.HostResourceSample { return readings.Get().sample })
 	})
 	ui.DynamicOn(readings.Get, func(current *snapshot) {

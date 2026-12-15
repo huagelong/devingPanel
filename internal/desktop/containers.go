@@ -450,7 +450,7 @@ func (a *App) containerInventoryRows(inventory *containerInventory, images bool,
 					a.iconAction(ui.ButtonBase().Style(ghostStyle), "logs", func() string { return a.t("日志", "Logs") + " · " + container.Names }).
 						OnClick(openLogs)
 					projectRowButton(shellIcons["more"], func() string { return a.t("更多操作", "More actions") + " · " + container.Names }).
-						Disabled(func() bool { return inventory.updating() || a.containerBusy.Get() }).PopoverMenuButton(func(menu *ui.Menu) {
+						Disabled(func() bool { return inventory.updating() || a.releaseWorkInProgress() }).PopoverMenuButton(func(menu *ui.Menu) {
 						for _, action := range []containerAction{containerStart, containerStop, containerRestart} {
 							menu.Item(a.containerActionLabel(action)).
 								Disabled(action == containerStart && container.State == "running" || action == containerStop && container.State != "running").
