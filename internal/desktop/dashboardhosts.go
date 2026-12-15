@@ -76,7 +76,7 @@ func (a *App) watchHostSamples() *ui.Signal[*map[int64]localstate.HostSnapshot] 
 }
 
 func (a *App) hasCurrentContainerCount(sample localstate.HostSnapshot) bool {
-	return sample.ContainerCountCurrent && sample.RunningContainers != nil && (sample.Status == "online" || sample.Status == "ready" || sample.Status == "compose-unavailable") && time.Since(sample.CollectedAt) <= max(time.Minute, 2*time.Duration(a.resourceInterval.Get())*time.Second)
+	return sample.ContainerCountCurrent && sample.RunningContainers != nil && (sample.Status == "online" || sample.Status == "ready" || sample.Status == "compose-unavailable" || sample.Status == "compose-incompatible") && time.Since(sample.CollectedAt) <= max(time.Minute, 2*time.Duration(a.resourceInterval.Get())*time.Second)
 }
 
 func dashboardPreview[Item any](items []Item, needsAttention func(Item) bool) []Item {

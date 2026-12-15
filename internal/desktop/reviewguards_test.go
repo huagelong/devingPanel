@@ -15,6 +15,52 @@ import (
 	"github.com/huagelong/devingPanel/internal/projectconfig"
 )
 
+func TestDashboardShowsReleaseFailureAndOpensDetails(t *testing.T) {
+	for _, width := range []float32{390, 1200} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			app := New(t.Context())
+			app.wide.Set(width >= 1100)
+			task := localstate.ReleaseTask{ID: 72, Project: "devinggo", Result: "failed", Phase: "deploying",
+				ComposeFailure: `{"Reason":"status-unavailable","CommandError":"Error response from daemon: client version 1.53 is too new. Maximum supported API version is 1.41"}`}
+			history := ui.NewSignal(&dashboardHistory{latest: []localstate.ReleaseTask{task}})
+			panel := ui.NewTester(func() { app.dashboardAttention(history) }, width, 400)
+			defer panel.Close()
+			text := strings.Join(panel.Texts(), "\n")
+			for _, want := range []string{"发布失败", "devinggo", "Docker 版本不兼容", "1.53", "1.41", "查看"} {
+				if !strings.Contains(text, want) {
+					t.Fatalf("missing %s in %s", want, text)
+				}
+			}
+			if strings.Contains(text, "待确认") || strings.Contains(text, "docker compose up") || strings.Contains(text, "Error response") {
+				t.Fatal(text)
+			}
+			view, ok := panel.Find("查看")
+			if !ok || view.X+view.W > width {
+				t.Fatalf("view action outside window: %v", view)
+			}
+			panel.ClickAt(ui.Point{X: view.X + view.W/2, Y: view.Y + view.H/2})
+			if app.page.Get() != deploy || !app.release.history.Get() || app.release.historyDetails.Get() != task.ID {
+				t.Fatal("View must open the failed release")
+			}
+		})
+	}
+}
+
+func TestDashboardFailureReasonUsesSavedEvidence(t *testing.T) {
+	app := New(t.Context())
+	for _, test := range []struct{ report, want string }{
+		{`{"Reason":"port","Port":8080}`, "端口 8080 已被占用"},
+		{`{"Reason":"status-unavailable","CommandError":"Error response from daemon: plugin unavailable"}`, "plugin unavailable"},
+		{`{"Containers":[{"Service":"api","Exit":42}]}`, "服务 api 已退出，退出码 42"},
+		{"", "容器未能正常启动"},
+	} {
+		task := localstate.ReleaseTask{Result: "failed", Phase: "deploying", ComposeFailure: test.report}
+		if got := app.dashboardFailureReason(task); !strings.Contains(got, test.want) {
+			t.Errorf("got %q, want %q", got, test.want)
+		}
+	}
+}
+
 func TestReviewPageInteractions(t *testing.T) {
 	for _, width := range []float32{390, 1200} {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {

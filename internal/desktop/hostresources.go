@@ -336,6 +336,8 @@ func (a *App) snapshotBadge(sample localstate.HostSnapshot) {
 		label, color = a.hostErrorLabel(sample.Status), s.Palette.Warning
 	case sample.Status == string(hostcheck.DockerMissing):
 		label, color = a.t("Docker 未安装", "Docker not installed"), s.Palette.Warning
+	case sample.Status == string(hostcheck.ComposeIncompatible):
+		label, color = a.t("API 不兼容", "API mismatch"), s.Palette.Warning
 	case snapshotOnline(sample):
 		label, color = a.t("在线", "Online"), s.Palette.Success
 	case sample.Status != "":

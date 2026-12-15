@@ -18,6 +18,7 @@ import (
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/huagelong/devingPanel/internal/hostcheck"
 	"github.com/huagelong/devingPanel/internal/localstate"
 	"github.com/huagelong/devingPanel/internal/projectconfig"
 )
@@ -104,8 +105,7 @@ func (a *App) deployArchive(ctx context.Context, store *localstate.Store, task l
 		complete(task, "uploading", uploadOutcome(ctx, err))
 		return
 	}
-	compose := []string{"env", "-i", "PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + home,
-		"docker", "compose", "--project-directory", dir, "--project-name", key, "--env-file", path.Join(dir, ".env")}
+	compose := remoteComposeCommand(home, dir, key, check.composeAPI)
 	for _, source := range sources {
 		compose = append(compose, "-f", path.Join(dir, source.Path))
 	}
@@ -327,6 +327,14 @@ func uploadFile(files *sftp.Client, name string, source io.Reader, progress *arc
 	}
 	_, copyErr := io.Copy(destination, source)
 	return errors.Join(copyErr, file.Close())
+}
+
+func remoteComposeCommand(home, directory, project string, api hostcheck.ComposeAPI) []string {
+	args := []string{"env", "-i", hostcheck.DockerPath, "HOME=" + home}
+	if api.Maximum != "" {
+		args = append(args, "DOCKER_API_VERSION="+api.Maximum)
+	}
+	return append(args, "docker", "compose", "--project-directory", directory, "--project-name", project, "--env-file", path.Join(directory, ".env"))
 }
 
 func remoteShellCommand(args []string) string {

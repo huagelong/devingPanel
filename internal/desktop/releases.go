@@ -12,6 +12,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/huagelong/devingPanel/internal/hostcheck"
 	"github.com/huagelong/devingPanel/internal/localstate"
 	"github.com/huagelong/devingPanel/internal/projectconfig"
 )
@@ -630,7 +631,7 @@ func (a *App) reviewReleaseVersion(fresh bool) {
 				return checkRelease(request, store, project.Project, manifest, target.Host, tag, stage == "platform")
 			}, func(index int, active bool) {
 				result := batch[index].Check
-				checks[index] = preflightCheck{phase: result.phase, status: result.status, active: active, tagsDone: stage == "tags" && !active, skippedTags: stage != "tags" && !active && result.phase != "ready"}
+				checks[index] = preflightCheck{phase: result.phase, status: result.status, composeAPI: result.composeAPI, active: active, tagsDone: stage == "tags" && !active, skippedTags: stage != "tags" && !active && result.phase != "ready"}
 				update := &preflightProgress{stage: stage, index: -1, checks: slices.Clone(checks)}
 				mygo.RunOnMain(func() { a.release.preflight.Set(update) })
 			})
@@ -843,6 +844,8 @@ func (a *App) releaseError(phase string) string {
 		return a.t("目标主机的同名标签指向不同或无法核对的镜像。请使用新的发布标识。", "The target tag points to a different or unverified image. Use a new release tag.")
 	case "remote-tag-check":
 		return a.t("无法检查目标主机的镜像标签。请检查连接和 Docker 状态，再运行预检。", "Could not check image tags on the target host. Check the connection and Docker status, then run preflight again.")
+	case string(hostcheck.ComposeIncompatible), string(hostcheck.ComposeUnavailable):
+		return a.hostStatusLabel(hostcheck.Status(phase))
 	case "docker-changed":
 		return a.t("无法确认目标主机的 Docker 实例和架构。请重新预检。", "Could not confirm the target Docker instance and architecture. Run preflight again.")
 	case "rollback-materials":

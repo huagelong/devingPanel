@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo"
 
+	"github.com/huagelong/devingPanel/internal/hostcheck"
 	"github.com/huagelong/devingPanel/internal/localstate"
 	"github.com/huagelong/devingPanel/internal/projectconfig"
 )
@@ -97,6 +98,9 @@ func prepareBatchResume(ctx context.Context, store *localstate.Store, key []byte
 		}
 		host := hosts[index]
 		check := checkRelease(ctx, store, project, manifest, host, task.Tag, mixed)
+		if check.status == hostcheck.ComposeIncompatible {
+			return project, manifest, nil, string(check.status)
+		}
 		if check.phase != "ready" {
 			return project, manifest, nil, check.phase
 		}

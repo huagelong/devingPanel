@@ -145,7 +145,7 @@ func (s *Store) SaveHostCheck(ctx context.Context, id int64, source, status stri
         connected_ms=CASE WHEN source!=excluded.source THEN excluded.connected_ms ELSE max(connected_ms,excluded.connected_ms) END,
         source=excluded.source`, Args: []any{source, status, at.UnixMilli(), last, id}}}
 	switch status {
-	case "ready", "docker-missing", "docker-denied", "docker-unavailable", "compose-unavailable":
+	case "ready", "docker-missing", "docker-denied", "docker-unavailable", "compose-unavailable", "compose-incompatible":
 		changes = append(changes, sqlite.Statement{SQL: `INSERT INTO host_docker_checks(host_id,source,status,checked_ms)
 			SELECT id,?,?,? FROM hosts WHERE id=? ON CONFLICT(host_id) DO UPDATE SET
 			source=excluded.source,status=excluded.status,checked_ms=excluded.checked_ms

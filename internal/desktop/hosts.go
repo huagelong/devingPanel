@@ -335,10 +335,13 @@ func (a *App) hostFeedback(form *hostForm) {
 		if result.Status == "" {
 			return
 		}
-		ui.Text(func() string { return a.hostStatusLabel(result.Status) })
-		for _, value := range []string{result.Architecture, result.DockerVersion, result.ComposeVersion} {
-			if value != "" {
-				ui.Text(value).Style(muted)
+		message := ui.Text(func() string { return a.dockerCheckLabel(result.Status, result.ComposeAPI) }).Style(s.Width(s.Fill))
+		if result.Status == hostcheck.ComposeIncompatible {
+			message.Style(s.TextColor(s.Palette.Danger))
+		}
+		for _, field := range [][2]string{{a.t("架构", "Architecture"), result.Architecture}, {"Docker", result.DockerVersion}, {"Compose", result.ComposeVersion}} {
+			if field[1] != "" {
+				ui.Text(field[0] + " · " + field[1]).Style(muted)
 			}
 		}
 	})
@@ -374,6 +377,18 @@ func (a *App) hostErrorLabel(message string) string {
 	}
 }
 
+func (a *App) dockerCheckLabel(status hostcheck.Status, api hostcheck.ComposeAPI) string {
+	if api.Maximum != "" {
+		switch status {
+		case hostcheck.Ready:
+			return fmt.Sprintf(a.t("连接成功，Compose 已通过 Docker API %s 兼容性检查。", "Connected. Compose verified with Docker API %s."), api.Maximum)
+		case hostcheck.ComposeIncompatible:
+			return fmt.Sprintf(a.t("Docker API 版本不兼容。客户端请求 %s，服务端最高支持 %s。请升级 Docker Engine 或安装兼容的 Compose。", "Docker API mismatch. The client requested %s, but the server supports up to %s. Upgrade Docker Engine or install a compatible Compose version."), api.Requested, api.Maximum)
+		}
+	}
+	return a.hostStatusLabel(status)
+}
+
 func (a *App) hostStatusLabel(status hostcheck.Status) string {
 	switch status {
 	case hostcheck.Ready:
@@ -400,6 +415,8 @@ func (a *App) hostStatusLabel(status hostcheck.Status) string {
 		return a.t("SSH 已连接，无法访问远端 Docker 服务。", "SSH connected. The Docker service is unavailable.")
 	case hostcheck.ComposeUnavailable:
 		return a.t("Docker 已连接，远端 Compose 不可用。", "Docker is reachable. Compose is unavailable.")
+	case hostcheck.ComposeIncompatible:
+		return a.t("Docker API 版本不兼容，请升级 Docker Engine 或安装兼容的 Compose。", "Docker API mismatch. Upgrade Docker Engine or install a compatible Compose version.")
 	default:
 		return a.t("SSH 检测失败，请检查服务和连接设置。", "SSH check failed. Check the server and connection settings.")
 	}

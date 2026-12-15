@@ -14,6 +14,7 @@ import (
 
 	"github.com/egoist/mygo"
 
+	"github.com/huagelong/devingPanel/internal/hostcheck"
 	"github.com/huagelong/devingPanel/internal/localstate"
 	"github.com/huagelong/devingPanel/internal/projectconfig"
 )
@@ -146,8 +147,14 @@ func refreshBuildInputs(parent context.Context, store *localstate.Store, project
 		return projectconfig.Manifest{}, "host-changed"
 	}
 	check := checkRelease(ctx, store, project, manifest, review.host, review.tag, review.mixed)
+	if check.status == hostcheck.ComposeIncompatible {
+		return projectconfig.Manifest{}, string(check.status)
+	}
 	if check.phase != "ready" {
 		return projectconfig.Manifest{}, check.phase
+	}
+	if check.composeAPI != review.check.composeAPI {
+		return projectconfig.Manifest{}, "docker-changed"
 	}
 	if !slices.EqualFunc(check.jumpHosts, review.check.jumpHosts, sameConnection) {
 		return projectconfig.Manifest{}, "host-changed"

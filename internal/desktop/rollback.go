@@ -16,6 +16,7 @@ import (
 	"github.com/egoist/mygo"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/huagelong/devingPanel/internal/hostcheck"
 	"github.com/huagelong/devingPanel/internal/localstate"
 	"github.com/huagelong/devingPanel/internal/projectconfig"
 )
@@ -86,6 +87,22 @@ func prepareRollback(ctx context.Context, store *localstate.Store, source locals
 }
 
 func connectRollback(ctx context.Context, store *localstate.Store, plan *rollbackPlan, source localstate.ReleaseTask) (*ssh.Client, func(), string) {
+	client, disconnect, issue := connectReleaseMaterials(ctx, store, plan, source)
+	if issue != "" {
+		return nil, nil, issue
+	}
+	api, status := hostcheck.ProbeCompose(client)
+	if status != hostcheck.Ready {
+		disconnect()
+		return nil, nil, string(status)
+	}
+	if api.Maximum != "" {
+		plan.compose = slices.Insert(plan.compose, slices.Index(plan.compose, "docker"), "DOCKER_API_VERSION="+api.Maximum)
+	}
+	return client, disconnect, ""
+}
+
+func connectReleaseMaterials(ctx context.Context, store *localstate.Store, plan *rollbackPlan, source localstate.ReleaseTask) (*ssh.Client, func(), string) {
 	auth, err := hostAuth(plan.host, "", hostKey{})
 	if err != nil {
 		return nil, nil, "credentials"
@@ -108,9 +125,7 @@ func validateRollbackRemote(client *ssh.Client, plan *rollbackPlan, source local
 		return errors.New("Docker instance changed")
 	}
 	home := path.Dir(path.Dir(path.Dir(path.Dir(evidence.Directory))))
-	compose := []string{"env", "-i", "PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + home,
-		"docker", "compose", "--project-directory", evidence.Directory, "--project-name", evidence.ProjectKey,
-		"--env-file", path.Join(evidence.Directory, ".env")}
+	compose := remoteComposeCommand(home, evidence.Directory, evidence.ProjectKey, hostcheck.ComposeAPI{})
 	for _, file := range plan.materials.Files {
 		name := path.Join(evidence.Directory, file.Name)
 		data, err := remoteCommand(client, "sha256sum", "--", name)

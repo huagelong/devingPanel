@@ -14,10 +14,12 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/huagelong/devingPanel/internal/hostcheck"
 	"github.com/huagelong/devingPanel/internal/localstate"
 )
 
 type composeDiagnostic struct {
+	API                       hostcheck.ComposeAPI `json:",omitzero"`
 	redactor                  *strings.Replacer
 	CommandError, StatusError string `json:",omitempty"`
 	Step, Reason              string
@@ -41,6 +43,7 @@ var composeContainerID = regexp.MustCompile(`^(?:[0-9a-f]{12}|[0-9a-f]{64})$`)
 var publishedPort = regexp.MustCompile(`(?:bind for |listen (?:tcp|udp) |host port for |bind host port for |exposing port (?:tcp|udp) )(?:\[[0-9a-f:]+\]|[0-9.]*):([0-9]{1,5})\b`)
 
 func (report *composeDiagnostic) classify(stderr string) {
+	report.API = hostcheck.ParseAPIMismatch(stderr)
 	report.CommandError = report.excerpt(stderr, 4)
 	message := strings.ToLower(stderr)
 	switch {
@@ -194,6 +197,9 @@ func (report *composeDiagnostic) captureStatus(ctx context.Context, client *ssh.
 	data, err := runRemoteCommand(client, &status, append(slices.Clone(compose), "ps", "--all", "--format", "json")...)
 	if err != nil {
 		report.StatusError = status.CommandError
+		if report.API.Maximum == "" {
+			report.API = status.API
+		}
 		if report.StatusError == "" {
 			report.StatusError = report.excerpt(err.Error(), 1)
 		}
@@ -211,6 +217,23 @@ func (report *composeDiagnostic) captureStatus(ctx context.Context, client *ssh.
 
 func (a *App) composeFailureText(raw string) string {
 	return a.composeDiagnosticText(raw, true)
+}
+
+func (report composeDiagnostic) apiMismatch() hostcheck.ComposeAPI {
+	if report.API.Maximum != "" {
+		return report.API
+	}
+	return hostcheck.ParseAPIMismatch(report.CommandError + "\n" + report.StatusError)
+}
+
+func (report composeDiagnostic) lastCommandError() string {
+	var message string
+	for line := range strings.SplitSeq(report.CommandError, "\n") {
+		if line != "" && line != "[redacted]" {
+			message = line
+		}
+	}
+	return message
 }
 
 func (a *App) composeDiagnosticText(raw string, full bool) string {
@@ -232,6 +255,17 @@ func (a *App) composeDiagnosticText(raw string, full bool) string {
 	if report.Exit > 0 {
 		step += fmt.Sprintf(a.t(" · 命令退出码 %d", " · command exit code %d"), report.Exit)
 	}
+	reason := a.composeReason(report)
+	if api := report.apiMismatch(); api.Maximum != "" {
+		reason = a.dockerCheckLabel(hostcheck.ComposeIncompatible, api)
+		if !full && hostcheck.ParseAPIMismatch(report.CommandError).Maximum != "" {
+			return step + "\n" + reason
+		}
+	}
+	return a.composeDiagnosticLines(report, step, reason, full)
+}
+
+func (a *App) composeReason(report composeDiagnostic) string {
 	var reason string
 	switch report.Reason {
 	case "port":
@@ -268,18 +302,18 @@ func (a *App) composeDiagnosticText(raw string, full bool) string {
 	case "direct-status":
 		reason = a.t("Compose 未返回可用状态，以下容器状态来自 Docker。", "Compose returned no usable status. Container states were read directly from Docker.")
 	}
+	return reason
+}
+
+func (a *App) composeDiagnosticLines(report composeDiagnostic, step, reason string, full bool) string {
 	lines := []string{step}
 	if reason != "" {
 		lines = append(lines, reason)
 	}
 	if report.CommandError != "" {
 		message := report.CommandError
-		if !full {
-			for line := range strings.SplitSeq(report.CommandError, "\n") {
-				if line != "[redacted]" {
-					message = line
-				}
-			}
+		if last := report.lastCommandError(); !full && last != "" {
+			message = last
 		}
 		lines = append(lines, a.t("Docker 报错 · ", "Docker error · ")+message)
 	}

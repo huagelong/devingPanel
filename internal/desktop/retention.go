@@ -310,7 +310,7 @@ func previewReleaseVersion(ctx context.Context, store *localstate.Store, version
 	if issue != "" {
 		return false
 	}
-	client, disconnect, issue := connectRollback(ctx, store, &plan, version.ReleaseTask)
+	client, disconnect, issue := connectReleaseMaterials(ctx, store, &plan, version.ReleaseTask)
 	if issue != "" {
 		return false
 	}
@@ -350,7 +350,7 @@ func cleanReleaseVersion(ctx context.Context, store *localstate.Store, version l
 	if sharedImages {
 		return cleanupSkipped
 	}
-	client, disconnect, issue := connectRollback(ctx, store, &plan, source)
+	client, disconnect, issue := connectReleaseMaterials(ctx, store, &plan, source)
 	if issue != "" {
 		if issue == "credentials" || issue == "fingerprint" || ctx.Err() != nil {
 			return cleanupRetry

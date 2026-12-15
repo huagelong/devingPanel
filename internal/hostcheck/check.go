@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,19 +33,20 @@ func (*FingerprintRequired) Error() string { return "SSH host key is unverified 
 type Status string
 
 const (
-	Ready              Status = "ready"
-	NetworkUnavailable Status = "network"
-	ProxyUnavailable   Status = "proxy"
-	ProxyCredential    Status = "proxy-credential"
-	JumpUnavailable    Status = "jump"
-	JumpFingerprint    Status = "jump-fingerprint"
-	JumpCredential     Status = "jump-credential"
-	SSHFailed          Status = "ssh"
-	InvalidCredential  Status = "credential"
-	DockerMissing      Status = "docker-missing"
-	DockerDenied       Status = "docker-denied"
-	DockerUnavailable  Status = "docker-unavailable"
-	ComposeUnavailable Status = "compose-unavailable"
+	Ready               Status = "ready"
+	NetworkUnavailable  Status = "network"
+	ProxyUnavailable    Status = "proxy"
+	ProxyCredential     Status = "proxy-credential"
+	JumpUnavailable     Status = "jump"
+	JumpFingerprint     Status = "jump-fingerprint"
+	JumpCredential      Status = "jump-credential"
+	SSHFailed           Status = "ssh"
+	InvalidCredential   Status = "credential"
+	DockerMissing       Status = "docker-missing"
+	DockerDenied        Status = "docker-denied"
+	DockerUnavailable   Status = "docker-unavailable"
+	ComposeUnavailable  Status = "compose-unavailable"
+	ComposeIncompatible Status = "compose-incompatible"
 )
 
 type Result struct {
@@ -53,6 +55,7 @@ type Result struct {
 	System         string
 	DockerVersion  string
 	ComposeVersion string
+	ComposeAPI     ComposeAPI
 	DockerID       string
 }
 
@@ -114,6 +117,48 @@ func connectSSH(ctx context.Context, connection net.Conn, endpoint Endpoint, tru
 
 const dockerLookup = "command -v docker || exit 1"
 
+const DockerPath = "PATH=/usr/local/bin:/usr/bin:/bin"
+
+type ComposeAPI struct {
+	Requested string
+	Maximum   string
+}
+
+var apiMismatch = regexp.MustCompile(`(?i)\bclient version ([0-9]{1,3}\.[0-9]{1,3}) is too new\.\s+Maximum supported API version is ([0-9]{1,3}\.[0-9]{1,3})(?:\s|$)`)
+
+func ParseAPIMismatch(message string) ComposeAPI {
+	match := apiMismatch.FindStringSubmatch(message)
+	if match == nil {
+		return ComposeAPI{}
+	}
+	return ComposeAPI{Requested: match[1], Maximum: match[2]}
+}
+
+func ProbeCompose(client *ssh.Client) (ComposeAPI, Status) {
+	return probeCompose(func(version string) (string, error) {
+		command := `env -i ` + DockerPath + ` HOME="$HOME"`
+		if version != "" {
+			command += " DOCKER_API_VERSION=" + version
+		}
+		return output(client, command+" docker compose ls --format json >/dev/null")
+	})
+}
+
+func probeCompose(query func(string) (string, error)) (ComposeAPI, Status) {
+	message, err := query("")
+	if err == nil {
+		return ComposeAPI{}, Ready
+	}
+	api := ParseAPIMismatch(message)
+	if api.Maximum == "" {
+		return ComposeAPI{}, ComposeUnavailable
+	}
+	if _, err := query(api.Maximum); err != nil {
+		return api, ComposeIncompatible
+	}
+	return api, Ready
+}
+
 func InspectDocker(client *ssh.Client) Result {
 	result := Result{Status: Ready}
 	var err error
@@ -133,7 +178,9 @@ func InspectDocker(client *ssh.Client) Result {
 	result.DockerVersion, err = output(client, `LC_ALL=C docker version --format '{{.Server.Version}}'`)
 	if err != nil || result.DockerVersion == "" {
 		result.Status = DockerUnavailable
-		if strings.Contains(strings.ToLower(result.DockerVersion), "permission denied") {
+		if result.ComposeAPI = ParseAPIMismatch(result.DockerVersion); result.ComposeAPI.Maximum != "" {
+			result.Status = ComposeIncompatible
+		} else if strings.Contains(strings.ToLower(result.DockerVersion), "permission denied") {
 			result.Status = DockerDenied
 		}
 		result.DockerVersion = ""
@@ -151,6 +198,7 @@ func InspectDocker(client *ssh.Client) Result {
 			result.Status = DockerUnavailable
 		} else {
 			result.DockerID, result.Architecture = fields[0], fields[1]
+			result.ComposeAPI, result.Status = ProbeCompose(client)
 		}
 	}
 	return result

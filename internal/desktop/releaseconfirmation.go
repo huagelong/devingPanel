@@ -19,6 +19,7 @@ type preflightCheck struct {
 	active, tagsDone bool
 	phase            string
 	status           hostcheck.Status
+	composeAPI       hostcheck.ComposeAPI
 	skippedTags      bool
 }
 
@@ -158,7 +159,7 @@ func (a *App) preflightPanel() {
 						ui.Text(text).Style(s.TextColor(tone), s.NoShrink(true))
 					})
 					if check.phase != "" && check.phase != "ready" {
-						ui.Text(a.releaseTargetReason(releaseCheck{phase: check.phase, status: check.status})).Style(s.TextColor(s.Palette.Danger))
+						ui.Text(a.releaseTargetReason(releaseCheck{phase: check.phase, status: check.status, composeAPI: check.composeAPI})).Style(s.TextColor(s.Palette.Danger))
 					}
 				})
 			}
@@ -240,7 +241,7 @@ func (a *App) releaseConfirmationSummary() {
 					}
 				})
 				if slices.ContainsFunc(targets, func(target batchTarget) bool { return target.Check.phase != "ready" }) {
-					a.toolIcon("refresh", "重新预检", "Run preflight again").Style(s.AlignSelf(s.Start)).
+					a.namedAction(ui.ButtonBase().Style(ghostStyle), "refresh", func() string { return a.t("重新预检", "Run preflight again") }).Style(s.AlignSelf(s.Start)).
 						Disabled(a.release.busy).OnClick(a.reviewRelease)
 				}
 			})
@@ -346,6 +347,9 @@ func (a *App) releaseTargetFacts(targets []batchTarget, review *releaseReview) {
 func (a *App) releaseTargetRow(position int, target batchTarget, narrow func() bool) {
 	name := fmt.Sprintf("%d. %s", position, target.Host.Name)
 	address, platform := accountAddress(target.Host), strings.TrimPrefix(target.Check.platform, "linux/")
+	if target.Check.phase == "ready" && target.Check.composeAPI.Maximum != "" {
+		address += " · API " + target.Check.composeAPI.Maximum
+	}
 	if platform == "" {
 		platform = "—"
 	}
@@ -404,7 +408,7 @@ func (a *App) releaseTargetReason(check releaseCheck) string {
 	case "ready":
 		return ""
 	case "remote":
-		return a.hostStatusLabel(check.status)
+		return a.dockerCheckLabel(check.status, check.composeAPI)
 	default:
 		return a.releaseError(check.phase)
 	}

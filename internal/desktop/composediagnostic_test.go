@@ -89,6 +89,20 @@ func TestComposeFailureKeepsBothCommandErrors(t *testing.T) {
 	}
 }
 
+func TestComposeFailureExplainsAPIMismatch(t *testing.T) {
+	message := "Error response from daemon: client version 1.53 is too new. Maximum supported API version is 1.41"
+	report := composeDiagnostic{Step: "up", redactor: strings.NewReplacer(), StatusError: message}
+	report.classify("unable to get image 'example:test': " + message)
+	data, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := New(t.Context()).composeDiagnosticText(string(data), false)
+	if !strings.Contains(text, "Docker API 版本不兼容") || !strings.Contains(text, "1.53") || !strings.Contains(text, "1.41") || !strings.Contains(text, "升级 Docker") {
+		t.Fatal(text)
+	}
+}
+
 func TestComposeStatusAcceptsTextExitCode(t *testing.T) {
 	var report composeDiagnostic
 	report.readStatus([]byte(`[{"Service":"api","State":"exited","ExitCode":"42"}]`))

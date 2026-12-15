@@ -96,6 +96,8 @@ func (a *App) hostBadge(host localstate.Host) {
 		switch {
 		case observation.result.Status == hostcheck.DockerMissing:
 			label, color = a.t("Docker 未安装", "Docker not installed"), s.Palette.Warning
+		case observation.result.Status == hostcheck.ComposeIncompatible:
+			label, color = a.t("API 不兼容", "API mismatch"), s.Palette.Warning
 		case hostSSHReady(observation.result.Status):
 			label, color = a.t("在线", "Online"), s.Palette.Success
 		case observation.result.Status != "" || observation.fingerprint || observation.message != "":
@@ -107,7 +109,7 @@ func (a *App) hostBadge(host localstate.Host) {
 
 func hostSSHReady(status hostcheck.Status) bool {
 	switch status {
-	case hostcheck.Ready, hostcheck.DockerMissing, hostcheck.DockerDenied, hostcheck.DockerUnavailable, hostcheck.ComposeUnavailable, "online", "sample-failed":
+	case hostcheck.Ready, hostcheck.DockerMissing, hostcheck.DockerDenied, hostcheck.DockerUnavailable, hostcheck.ComposeUnavailable, hostcheck.ComposeIncompatible, "online", "sample-failed":
 		return true
 	default:
 		return false
@@ -129,8 +131,8 @@ func (a *App) hostMonitor(host localstate.Host, tab *ui.Signal[int]) {
 			})
 		case observation.message == "sample-failed" || status == "sample-failed":
 			ui.Text(a.t("SSH 已连接，资源采集失败。请刷新重试。", "SSH connected. Resource sampling failed. Refresh to retry.")).Style(s.TextColor(s.Palette.Warning))
-		case status == hostcheck.DockerDenied || status == hostcheck.DockerUnavailable || status == hostcheck.ComposeUnavailable:
-			ui.Text(a.hostStatusLabel(status)).Style(s.TextColor(s.Palette.Warning))
+		case status == hostcheck.DockerDenied || status == hostcheck.DockerUnavailable || status == hostcheck.ComposeUnavailable || status == hostcheck.ComposeIncompatible:
+			ui.Text(a.dockerCheckLabel(status, observation.result.ComposeAPI)).Style(s.TextColor(s.Palette.Warning))
 		case observation.fingerprint || observation.message != "" || status != "" && !hostSSHReady(status):
 			ui.Column().Style(panel).Children(func() {
 				ui.Text(func() string { return a.t("连接已断开", "Connection lost") }).Style(s.TextColor(s.Palette.Danger))
@@ -226,7 +228,7 @@ func (a *App) hostObservationLabel(observation hostObservation) string {
 	case observation.result.Status == "online":
 		return a.t("SSH 已连接，尚未检测 Docker。", "SSH connected. Docker has not been checked.")
 	case observation.result.Status != "":
-		return a.hostStatusLabel(observation.result.Status)
+		return a.dockerCheckLabel(observation.result.Status, observation.result.ComposeAPI)
 	default:
 		return a.t("尚未测试连接。", "Connection has not been tested.")
 	}

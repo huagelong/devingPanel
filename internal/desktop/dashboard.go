@@ -2,8 +2,10 @@ package desktop
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -121,11 +123,43 @@ func attentionTask(record []localstate.ReleaseTask) (localstate.ReleaseTask, int
 	return worst, count
 }
 
+func (a *App) dashboardFailureReason(task localstate.ReleaseTask) string {
+	var report composeDiagnostic
+	if task.ComposeFailure != "" && json.Unmarshal([]byte(task.ComposeFailure), &report) == nil {
+		if api := report.apiMismatch(); api.Maximum != "" {
+			return fmt.Sprintf(a.t("Docker 版本不兼容，客户端请求 %s，主机最高支持 %s", "Docker API mismatch. Client requested %s, host supports up to %s."), api.Requested, api.Maximum)
+		}
+		if reason := a.composeReason(report); reason != "" && report.Reason != "status-unavailable" && report.Reason != "direct-status" && report.Reason != "no-containers" {
+			return reason
+		}
+		for _, container := range report.Containers {
+			if container.OOMKilled {
+				return fmt.Sprintf(a.t("内存不足，服务 %s 被系统终止", "Service %s ran out of memory and was stopped."), container.Service)
+			}
+			if container.Exit != nil {
+				return fmt.Sprintf(a.t("服务 %s 已退出，退出码 %d", "Service %s exited with code %d."), container.Service, *container.Exit)
+			}
+		}
+		if message := report.lastCommandError(); message != "" {
+			message = strings.TrimPrefix(message, "Error response from daemon: ")
+			if chars := []rune(message); len(chars) > 88 {
+				return string(chars[:88]) + "…"
+			}
+			return message
+		}
+	}
+	if task.Phase == "deploying" {
+		return a.t("容器未能正常启动", "Containers did not start successfully.")
+	}
+	return a.buildResultLabel(task)
+}
+
 func (a *App) dashboardAttention(result *ui.Signal[*dashboardHistory]) {
 	expanded := ui.NewSignal(false)
 	ui.Dynamic(func() {
 		type reminder struct {
 			priority int
+			failed   bool
 			name     string
 			reason   func() string
 			open     func()
@@ -135,7 +169,7 @@ func (a *App) dashboardAttention(result *ui.Signal[*dashboardHistory]) {
 			observation := a.currentHostObservation(host)
 			if observation.fingerprint || observation.message != "" ||
 				observation.result.Status != "" && observation.result.Status != "online" && observation.result.Status != hostcheck.Ready {
-				reminders = append(reminders, reminder{0, host.Name, func() string {
+				reminders = append(reminders, reminder{0, false, host.Name, func() string {
 					return a.hostObservationLabel(observation)
 				}, func() { a.openHostDetail(host.ID) }})
 			}
@@ -145,11 +179,22 @@ func (a *App) dashboardAttention(result *ui.Signal[*dashboardHistory]) {
 			for _, record := range releaseHistoryRecords(history.latest) {
 				if task, count := attentionTask(record); count > 0 {
 					priority := releaseAttentionPriority[task.Result]
-					reminders = append(reminders, reminder{priority, task.Project, func() string {
-						if len(record) > 1 {
-							return fmt.Sprintf(a.t("%s · %d 台待处理", "%s · %d to review"), a.buildResultLabel(task), count)
+					failed := task.Result == "failed"
+					name := task.Project
+					if failed {
+						name = a.t("发布失败 · ", "Release failed · ") + task.Project
+					}
+					reminders = append(reminders, reminder{priority, failed, name, func() string {
+						var reason string
+						if failed {
+							reason = a.dashboardFailureReason(task)
+						} else {
+							reason = a.buildResultLabel(task)
 						}
-						return a.buildResultLabel(task)
+						if len(record) > 1 {
+							return fmt.Sprintf(a.t("%d 台待处理 · %s", "%d to review · %s"), count, reason)
+						}
+						return reason
 					}, func() { a.openReleaseDetails(task.ID) }})
 				}
 			}
@@ -160,12 +205,11 @@ func (a *App) dashboardAttention(result *ui.Signal[*dashboardHistory]) {
 			return
 		}
 		ui.Column().Style(panel, s.BorderColor(func() s.Color { t := a.theme.Get(); return t.Background.Mix(t.Warning, 0.48) }), s.Background(func() s.Color { t := a.theme.Get(); return t.Background.Mix(t.Warning, 0.06) })).Children(func() {
-			ui.Row().Style(s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
-				ui.Text(func() string { return a.t("需要处理", "Needs attention") }).Style(section, s.Grow(1))
+			if len(reminders) > 1 || len(reminders) == 1 && (!reminders[0].failed || hasReadError) {
 				ui.Text(func() string {
-					return fmt.Sprintf(a.t("%d 项待确认", "%d to review"), len(reminders))
-				}).Style(muted)
-			})
+					return fmt.Sprintf(a.t("需要处理 · %d 项", "Needs attention · %d"), len(reminders))
+				}).Style(section)
+			}
 			columns := 1
 			if a.wide.Get() {
 				columns = 2
@@ -177,12 +221,21 @@ func (a *App) dashboardAttention(result *ui.Signal[*dashboardHistory]) {
 			for i := 0; i < len(visible); i += columns {
 				ui.Row().Style(s.Gap(16), s.Align(s.Start)).Children(func() {
 					for _, item := range visible[i:min(i+columns, len(visible))] {
-						ui.ButtonBase().Style(ghostStyle, s.Height(48), s.Grow(1), s.MinWidth(0), s.Justify(s.Start)).Label(func() string { return item.name + " · " + item.reason() }).OnClick(item.open).Children(func() {
-							ui.Icon(shellIcons["alert"]).Style(s.TextColor(s.Palette.Warning))
-							ui.Column().Style(s.Grow(1), s.Gap(3)).Children(func() {
-								ui.Text(item.name).Style(s.FontWeight(s.Semibold))
-								ui.Text(item.reason).Style(muted, s.FontSize(12))
+						tone := s.Palette.Warning
+						if item.failed {
+							tone = s.Palette.Danger
+						}
+						ui.ButtonBase().Style(ghostStyle, s.Height(s.Auto), s.MinHeight(48), s.Grow(1), s.Basis(0), s.MinWidth(0), s.Justify(s.Start), s.Align(s.Center)).Label(func() string { return a.t("查看", "View") + " · " + item.name + " · " + item.reason() }).OnClick(item.open).Children(func() {
+							ui.Icon(shellIcons["alert"]).Style(s.TextColor(tone), s.NoShrink(true))
+							ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Gap(4)).Children(func() {
+								title := ui.Text(item.name).Style(s.FontWeight(s.Semibold), s.SingleLine(true)).TooltipTruncated()
+								if item.failed {
+									title.Style(s.TextColor(tone))
+								}
+								ui.Text(item.reason).Style(s.FontSize(13), s.Width(s.Fill))
 							})
+							ui.Text(func() string { return a.t("查看", "View") }).Style(s.TextColor(a.linkColor), s.NoShrink(true))
+							ui.Icon(dashboardDetailsIcon).Style(s.TextColor(a.linkColor), s.Width(14), s.Height(14), s.NoShrink(true))
 						})
 					}
 				})

@@ -66,6 +66,31 @@ func TestReleaseEntryLayout(t *testing.T) {
 	}
 }
 
+func TestReleaseComposeCompatibility(t *testing.T) {
+	api := hostcheck.ComposeAPI{Requested: "1.53", Maximum: "1.41"}
+	args := remoteComposeCommand("/home/test", "/release", "shop", api)
+	if !slices.Equal(args[:7], []string{"env", "-i", "PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/home/test", "DOCKER_API_VERSION=1.41", "docker", "compose"}) {
+		t.Fatalf("missing verified API: %v", args)
+	}
+	if strings.Contains(remoteShellCommand(remoteComposeCommand("/home/test", "/release", "shop", hostcheck.ComposeAPI{})), "DOCKER_API_VERSION") {
+		t.Fatal("a normal host inherited a different host's Docker API")
+	}
+	for _, width := range []int{1200, 390} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			app := New(t.Context())
+			hosts := inventoryFixture()[:2]
+			app.prepareReleaseTargets(projectSummary{}, hosts)
+			app.release.preflight.Set(&preflightProgress{stage: "environment", index: -1, checks: []preflightCheck{{phase: "remote", status: hostcheck.ComposeIncompatible, composeAPI: api}, {active: true}}})
+			tester := ui.NewTester(app.preflightPanel, float32(width), 850)
+			defer tester.Close()
+			text := strings.Join(tester.Texts(), "\n")
+			if !strings.Contains(text, "客户端请求 1.53，服务端最高支持 1.41") || !strings.Contains(text, "升级 Docker Engine") || !hostSSHReady(hostcheck.ComposeIncompatible) {
+				t.Fatal(text)
+			}
+		})
+	}
+}
+
 func TestReleaseConfirmationTargets(t *testing.T) {
 	t.Setenv("DEVINGPANEL_BATCH_ACCEPTANCE", "")
 	for _, width := range []int{1200, 390} {

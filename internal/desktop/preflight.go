@@ -57,6 +57,7 @@ func runPreflightStage(ctx context.Context, batch []batchTarget, stage string, i
 type releaseCheck struct {
 	phase       string
 	status      hostcheck.Status
+	composeAPI  hostcheck.ComposeAPI
 	platform    string
 	images      []string
 	reused      map[string]string
@@ -151,7 +152,7 @@ func checkRelease(ctx context.Context, store *localstate.Store, project localsta
 		return releaseCheck{phase: "fingerprint"}
 	}
 	if remote.Status != hostcheck.Ready {
-		return releaseCheck{phase: "remote", status: remote.Status}
+		return releaseCheck{phase: "remote", status: remote.Status, composeAPI: remote.ComposeAPI}
 	}
 	platform := releasePlatform(remote.Architecture)
 	if platform == "" {
@@ -180,7 +181,7 @@ func checkRelease(ctx context.Context, store *localstate.Store, project localsta
 	if err != nil {
 		return releaseCheck{phase: "compose", platform: platform}
 	}
-	return releaseCheck{phase: "ready", platform: platform, images: images, services: services, sources: sources, dockerID: remote.DockerID, environment: environment, jumpHosts: chain}
+	return releaseCheck{phase: "ready", platform: platform, images: images, services: services, sources: sources, dockerID: remote.DockerID, composeAPI: remote.ComposeAPI, environment: environment, jumpHosts: chain}
 }
 
 func releasePlatform(architecture string) string {
