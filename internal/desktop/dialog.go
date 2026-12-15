@@ -7,6 +7,7 @@ import (
 
 type dialogLayout struct {
 	title, cancelLabel func() string
+	cancelIconOnly     bool
 	close              func()
 	busy               *ui.Signal[bool]
 	summary, content   func()
@@ -46,7 +47,11 @@ func (a *App) renderDialog(element ui.Element, layout dialogLayout) {
 			if label == nil {
 				label = func() string { return a.t("取消", "Cancel") }
 			}
-			cancel := a.namedAction(ui.Button(""), "close", label).OnClick(layout.close)
+			cancelAction := a.namedAction
+			if layout.cancelIconOnly {
+				cancelAction = a.iconAction
+			}
+			cancel := cancelAction(ui.Button(""), "close", label).OnClick(layout.close)
 			if layout.busy != nil {
 				cancel.Disabled(layout.busy)
 			}

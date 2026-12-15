@@ -95,6 +95,44 @@ func TestResourcePaneResizeAndSelection(t *testing.T) {
 	}
 }
 
+func TestHostPaneTracksEmptyGroups(t *testing.T) {
+	app := New(t.Context())
+	app.dataStatus.Set("ready")
+	app.hostSnapshots = ui.NewSignal(&map[int64]localstate.HostSnapshot{})
+	app.hosts.entries.Set([]localstate.Host{{ID: 1, Name: "vps1", Group: "测试"}})
+	app.hosts.groups.Set([]string{"测试"})
+	app.hosts.detailID.Set(1)
+	query := app.resources.queries[hosts]
+	tester := ui.NewTester(func() { app.hostResources(hosts, query) }, 260, 600)
+	defer tester.Close()
+	tester.Frame()
+	app.updateHostGroup("", "线上")
+	tester.Frame()
+	if !tester.HasText("线上") || !tester.HasText("0") || !tester.HasText("vps1") || tester.HasText("暂无主机") {
+		t.Fatalf("new empty group missing from the host pane: %v", tester.Texts())
+	}
+	query.Set(" 线上 ")
+	tester.Frame()
+	if !tester.HasText("线上") || tester.HasText("测试") || tester.HasText("没有匹配的主机") {
+		t.Fatalf("unexpected group search results: %v", tester.Texts())
+	}
+	app.updateHostGroup("线上", "生产")
+	tester.Frame()
+	if !tester.HasText("没有匹配的主机") || tester.HasText("线上") {
+		t.Fatalf("stale search results after rename: %v", tester.Texts())
+	}
+	query.Set("")
+	tester.Frame()
+	if !tester.HasText("生产") || !tester.HasText("0") {
+		t.Fatalf("renamed empty group missing: %v", tester.Texts())
+	}
+	app.updateHostGroup("生产", "")
+	tester.Frame()
+	if tester.HasText("生产") || !tester.HasText("vps1") || app.hosts.detailID.Get() != 1 {
+		t.Fatalf("deleting an empty group changed the host selection or left a stale row: %v", tester.Texts())
+	}
+}
+
 func TestTrendReadings(t *testing.T) {
 	until := time.Date(2026, 12, 14, 14, 30, 0, 0, time.Local)
 	var points []localstate.HostResourcePoint

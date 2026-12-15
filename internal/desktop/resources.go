@@ -216,6 +216,13 @@ func (a *App) hostResources(dest page, query *ui.Signal[string]) {
 			}
 			groups[name] = append(groups[name], host)
 		}
+		if dest == hosts {
+			for _, name := range a.hosts.groups.Get() {
+				if len(groups[name]) == 0 && strings.Contains(strings.ToLower(name), filter) {
+					names = append(names, name)
+				}
+			}
+		}
 		if len(names) == 0 {
 			if filter == "" {
 				ui.Text(a.t("暂无主机", "No hosts yet")).Style(muted)
@@ -225,12 +232,23 @@ func (a *App) hostResources(dest page, query *ui.Signal[string]) {
 			return
 		}
 		for _, name := range names {
+			label := func() string { return a.hostGroupLabel(name) }
+			groupSummary := func() {
+				ui.Text(label).Style(muted, s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+				ui.Text(strconv.Itoa(len(groups[name]))).Style(muted)
+			}
+			if len(groups[name]) == 0 {
+				ui.Row().Style(s.Height(32), s.Align(s.Center), s.Gap(8), s.Padding(0, 6)).Children(func() {
+					ui.Box().Style(s.Width(13), s.NoShrink(true))
+					groupSummary()
+				})
+				continue
+			}
 			closed := a.resources.closed[name]
 			if closed == nil {
 				closed = ui.NewSignal(false)
 				a.resources.closed[name] = closed
 			}
-			label := func() string { return a.hostGroupLabel(name) }
 			ui.ButtonBase().Label(label).Style(ghostStyle, s.Justify(s.Start), s.Padding(0, 6)).OnClick(func() { closed.Set(!closed.Peek()) }).Children(func() {
 				ui.Icon(projectDown).Style(s.Width(13), s.Height(13), s.Rotate(func() float32 {
 					if closed.Get() {
@@ -238,8 +256,7 @@ func (a *App) hostResources(dest page, query *ui.Signal[string]) {
 					}
 					return 0
 				}))
-				ui.Text(label).Style(muted, s.Grow(1), s.MinWidth(0), s.SingleLine(true))
-				ui.Text(strconv.Itoa(len(groups[name]))).Style(muted)
+				groupSummary()
 			})
 			ui.Show(func() bool { return !closed.Get() }, func() {
 				for _, host := range groups[name] {

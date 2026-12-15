@@ -61,6 +61,43 @@ func TestHostDialogScrollAndBusy(t *testing.T) {
 	}
 }
 
+func TestGroupDialogFooterCloseIcon(t *testing.T) {
+	for _, width := range []int{1200, 390} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			app := New(t.Context())
+			app.compact.Set(width < 768)
+			form := &hostGroupDialog{name: ui.NewSignal(""), editing: ui.NewSignal(""), rename: ui.NewSignal(""), issue: ui.NewSignal(""), busy: ui.NewSignal(false)}
+			app.hosts.groupDialog.Set(form)
+			tester := ui.NewTester(app.renderHostGroupDialog, float32(width), 600)
+			defer tester.Close()
+			tester.Advance(300 * time.Millisecond)
+			var buttons []ui.Rect
+			for _, item := range tester.AccessAll() {
+				if item.Role == ui.RoleButton && item.Name == "关闭" {
+					buttons = append(buttons, item.Bounds)
+				}
+			}
+			if len(buttons) != 2 || buttons[1].Y <= buttons[0].Y || buttons[1].W != buttons[1].H || buttons[1].W < 36 {
+				t.Fatalf("expected a square close button in the footer: %v", buttons)
+			}
+			footer := buttons[1]
+			point := ui.Point{X: footer.X + footer.W/2, Y: footer.Y + footer.H/2}
+			form.busy.Set(true)
+			tester.Frame()
+			tester.ClickAt(point)
+			if app.hosts.groupDialog.Get() != form {
+				t.Fatal("footer closed a busy group dialog")
+			}
+			form.busy.Set(false)
+			tester.Frame()
+			tester.ClickAt(point)
+			if app.hosts.groupDialog.Get() != nil {
+				t.Fatal("footer did not close the group dialog")
+			}
+		})
+	}
+}
+
 func TestDialogLongTargetAndThreeChoices(t *testing.T) {
 	app := New(t.Context())
 	app.english.Set(true)

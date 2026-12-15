@@ -76,9 +76,10 @@ func (a *App) hostGroupField(form *hostForm) {
 func (a *App) renderHostGroupDialog() {
 	ui.DialogFor(a.hosts.groupDialog, func(form *hostGroupDialog, dialog ui.Element) {
 		a.renderDialog(dialog, dialogLayout{
-			title:       func() string { return a.t("管理分组", "Manage groups") },
-			cancelLabel: func() string { return a.t("关闭", "Close") },
-			close:       func() { a.hosts.groupDialog.Set(nil) }, busy: form.busy,
+			title:          func() string { return a.t("管理分组", "Manage groups") },
+			cancelLabel:    func() string { return a.t("关闭", "Close") },
+			cancelIconOnly: true,
+			close:          func() { a.hosts.groupDialog.Set(nil) }, busy: form.busy,
 			content: func() {
 				ui.Column().Style(s.Gap(10)).Children(func() {
 					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
