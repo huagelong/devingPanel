@@ -310,7 +310,7 @@ func (a *App) s3BackupSettings(preview func([]byte, string) error) {
 				dialogWarning(a.t("删除后，无法再从此备份恢复配置。", "You won’t be able to restore from this backup after deletion."), "")
 			},
 			actions: func() {
-				a.primaryIcon("delete", "确认删除", "Confirm deletion").Style(destructiveAction).Disabled(locked).OnClick(func() {
+				a.namedAction(ui.PrimaryButton(""), "delete", func() string { return a.t("确认删除", "Confirm deletion") }).Style(destructiveAction).Disabled(locked).OnClick(func() {
 					remove.Set("")
 					listOrChange(func(request context.Context, remote s3Backup) error { return remote.delete(request, key) }, a.t("备份已删除。", "Backup deleted."))
 				})

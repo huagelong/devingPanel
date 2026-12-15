@@ -18,7 +18,7 @@ func (a *App) projectCreationDialog() {
 			close:   func() { a.projects.creationName.Set(nil) },
 			content: func() { a.buildField(name, "项目名", "Project name") },
 			actions: func() {
-				a.primaryIcon("plus", "创建项目", "Create project").
+				a.namedAction(ui.PrimaryButton(""), "plus", func() string { return a.t("创建项目", "Create project") }).
 					Disabled(func() bool { return a.projectChangesBlocked() || strings.TrimSpace(name.Get()) == "" }).
 					OnClick(func() { a.startProjectDraft(strings.TrimSpace(name.Get())) })
 			},

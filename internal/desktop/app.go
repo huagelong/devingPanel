@@ -72,7 +72,9 @@ type App struct {
 	containerFeedback       *ui.Signal[string]
 	containerOperation      *ui.Signal[string]
 	hostSnapshots           *ui.Signal[*map[int64]localstate.HostSnapshot]
+	projectStatuses         *ui.Signal[*projectListStatus]
 	resourceScanGeneration  *ui.Signal[int]
+	scanFailures            map[string]time.Time
 	resourceInterval        *ui.Signal[int]
 	resourceIntervalUpdates chan int
 }
@@ -203,8 +205,8 @@ func (a *App) loadSettings() {
 	}
 	removeQueuedHostCredentials(ctx, store, removeHostCredential)
 	removeBackupArchives(ctx, store, dir)
-	go collectHostResources(a.ctx, store, resourceSeconds, a.resourceIntervalUpdates, func() {
-		mygo.RunOnMain(func() { a.resourceScanGeneration.Set(a.resourceScanGeneration.Peek() + 1) })
+	go collectHostResources(a.ctx, store, resourceSeconds, a.resourceIntervalUpdates, func(failures map[string]time.Time) {
+		mygo.RunOnMain(func() { a.scanFailures = failures; a.resourceScanGeneration.Set(a.resourceScanGeneration.Peek() + 1) })
 	})
 	a.watchAutomaticCleanup()
 }
@@ -296,6 +298,7 @@ func (a *App) View() {
 
 func (a *App) workspaceView() {
 	a.hostSnapshots = a.watchHostSamples()
+	a.projectStatuses = a.watchProjectListStatus()
 	windowSize := ui.Current().Size()
 	ui.Effect(func() {
 		width := windowSize.Get().Width
@@ -404,7 +407,7 @@ func (a *App) notice(zh, en string) {
 
 func (a *App) dashboard() {
 	history := a.loadDashboardHistory()
-	status := a.watchProjectListStatus()
+	status := a.projectStatuses
 	a.dashboardAttention(history)
 	a.dashboardCurrentRelease()
 	a.dashboardPanels(history, status)

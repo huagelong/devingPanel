@@ -36,7 +36,7 @@ func TestHostCollectionReschedulesAfterIntervalChange(t *testing.T) {
 		defer store.Close()
 		updates := make(chan int, 1)
 		scans := 0
-		go collectHostResources(ctx, store, localstate.DefaultHostCollectionSeconds, updates, func() {
+		go collectHostResources(ctx, store, localstate.DefaultHostCollectionSeconds, updates, func(map[string]time.Time) {
 			scans++
 		})
 		synctest.Wait()

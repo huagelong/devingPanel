@@ -107,7 +107,7 @@ func (a *App) hostBadge(host localstate.Host) {
 
 func hostSSHReady(status hostcheck.Status) bool {
 	switch status {
-	case hostcheck.Ready, hostcheck.DockerMissing, hostcheck.DockerDenied, hostcheck.DockerUnavailable, hostcheck.ComposeUnavailable, "sample-failed":
+	case hostcheck.Ready, hostcheck.DockerMissing, hostcheck.DockerDenied, hostcheck.DockerUnavailable, hostcheck.ComposeUnavailable, "online", "sample-failed":
 		return true
 	default:
 		return false
@@ -119,6 +119,8 @@ func (a *App) hostMonitor(host localstate.Host, tab *ui.Signal[int]) {
 		observation := a.currentHostObservation(host)
 		status := observation.result.Status
 		switch {
+		case observation.message == "storage-failed":
+			ui.Text(a.hostErrorLabel(observation.message)).Style(s.TextColor(s.Palette.Warning))
 		case status == hostcheck.DockerMissing:
 			ui.Column().Style(panel).Children(func() {
 				ui.Text(func() string { return a.t("Docker 未安装", "Docker not installed") }).Style(s.TextColor(s.Palette.Warning))
@@ -192,6 +194,9 @@ func (a *App) hostBasicInfo(host localstate.Host) {
 			})
 		}
 	})
+	ui.Show(func() bool {
+		return host.User == "root" && host.Fingerprint != "" && a.currentHostObservation(host).result.Status == hostcheck.Ready
+	}, func() { a.mirrorPanel(host) })
 }
 
 func (a *App) currentHostObservation(host localstate.Host) hostObservation {
@@ -204,10 +209,7 @@ func (a *App) currentHostObservation(host localstate.Host) hostObservation {
 		if sample.Status != "" && sample.CheckedAt.UnixMilli() > observation.checkedAt.UnixMilli() {
 			observation.message, observation.fingerprint = "", false
 			observation.result.Status = hostcheck.Status(sample.Status)
-			if sample.Status == "online" {
-				observation.result.Status = hostcheck.Ready
-			}
-			if sample.Status == "sample-failed" {
+			if sample.Status == "sample-failed" || sample.Status == "storage-failed" {
 				observation.message = sample.Status
 			}
 		}
@@ -221,6 +223,8 @@ func (a *App) hostObservationLabel(observation hostObservation) string {
 		return a.t("请测试连接并核对主机指纹。", "Test the connection and verify the host fingerprint.")
 	case observation.message != "":
 		return a.hostErrorLabel(observation.message)
+	case observation.result.Status == "online":
+		return a.t("SSH 已连接，尚未检测 Docker。", "SSH connected. Docker has not been checked.")
 	case observation.result.Status != "":
 		return a.hostStatusLabel(observation.result.Status)
 	default:

@@ -37,6 +37,7 @@ func (a *App) projectIssue(row dashboardProject) string {
 }
 
 type projectListStatus struct {
+	byID     map[int64]dashboardProject
 	projects []dashboardProject
 	err      error
 }
@@ -44,6 +45,11 @@ type projectListStatus struct {
 func (a *App) watchProjectListStatus() *ui.Signal[*projectListStatus] {
 	status := ui.NewSignal[*projectListStatus](nil)
 	ui.Effect(func() {
+		switch a.page.Get() {
+		case overview, projects, deploy:
+		default:
+			return
+		}
 		if !a.dataReady() || a.projects.loadFailed.Get() || a.store == nil {
 			return
 		}
@@ -58,6 +64,7 @@ func (a *App) watchProjectListStatus() *ui.Signal[*projectListStatus] {
 		go func() {
 			statuses, err := store.ProjectStatuses(ctx)
 			rows := make([]dashboardProject, 0, len(entries))
+			byID := make(map[int64]dashboardProject, len(entries))
 			for _, entry := range entries {
 				if err != nil || ctx.Err() != nil {
 					break
@@ -67,14 +74,16 @@ func (a *App) watchProjectListStatus() *ui.Signal[*projectListStatus] {
 					entry.name = manifest.Name
 				}
 				current := statuses[entry.ID]
-				rows = append(rows, dashboardProject{entry, current.Targets, loadErr == nil, current.NeedsReview})
+				row := dashboardProject{entry, current.Targets, loadErr == nil, current.NeedsReview}
+				rows = append(rows, row)
+				byID[entry.ID] = row
 			}
 			if err == nil {
 				err = ctx.Err()
 			}
 			mygo.RunOnMain(func() {
 				if ctx.Err() != context.Canceled {
-					status.Set(&projectListStatus{rows, err})
+					status.Set(&projectListStatus{projects: rows, byID: byID, err: err})
 				}
 			})
 		}()
@@ -122,7 +131,8 @@ func (a *App) dashboardProjectStatus(status *ui.Signal[*projectListStatus]) {
 						return a.t("暂无项目，请前往项目页创建。", "No projects yet. Open Projects to create one.")
 					}).Style(muted)
 				default:
-					for index, row := range loaded.projects[:min(5, len(loaded.projects))] {
+					preview := dashboardPreview(loaded.projects, func(row dashboardProject) bool { return a.projectIssue(row) != "" })
+					for index, row := range preview {
 						if index > 0 {
 							ui.Box().Style(s.Height(1), s.Background(s.Palette.Border), s.Margin(12, 0))
 						}

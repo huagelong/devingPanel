@@ -57,7 +57,7 @@ awk '/^MemTotal:/ {total=$2} /^MemAvailable:/ {available=$2} END {
 LC_ALL=C df -Pk / | awk 'NR == 2 {sub(/%$/, "", $5); print $5}'
 `
 
-func collectHostResources(ctx context.Context, store *localstate.Store, seconds int, updates <-chan int, scanComplete func()) {
+func collectHostResources(ctx context.Context, store *localstate.Store, seconds int, updates <-chan int, scanComplete func(map[string]time.Time)) {
 	ticker := time.NewTicker(time.Duration(seconds) * time.Second)
 	defer ticker.Stop()
 	run := rand.Text()
@@ -65,6 +65,11 @@ func collectHostResources(ctx context.Context, store *localstate.Store, seconds 
 		readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		hosts, err := store.Hosts(readCtx)
 		cancel()
+		failures := make(map[string]time.Time)
+		var failureLock sync.Mutex
+		if err != nil {
+			failures[""] = time.Now()
+		}
 		if err == nil {
 			var workers sync.WaitGroup
 			slots := make(chan struct{}, 4)
@@ -77,16 +82,26 @@ func collectHostResources(ctx context.Context, store *localstate.Store, seconds 
 					defer func() { <-slots }()
 					request, cancel := context.WithTimeout(ctx, 10*time.Second)
 					defer cancel()
-					sample, err := readHostResources(request, ctx, store, host)
-					if err == nil {
-						_ = store.SaveHostResourceSample(request, host.ID, hostResourceSource(host), run, sequence, sample)
+					sample, status := readHostResources(request, store, host)
+					writeCtx, finish := context.WithTimeout(ctx, 5*time.Second)
+					defer finish()
+					var saveErr error
+					if status == "" {
+						saveErr = store.SaveHostResourceSample(writeCtx, host.ID, hostResourceSource(host), run, sequence, sample)
+					} else {
+						saveErr = saveObservation(writeCtx, store, host, status, time.Now())
+					}
+					if saveErr != nil {
+						failureLock.Lock()
+						failures[hostResourceSource(host)] = time.Now()
+						failureLock.Unlock()
 					}
 				})
 			}
 			workers.Wait()
 		}
 		if scanComplete != nil && ctx.Err() == nil {
-			scanComplete()
+			scanComplete(failures)
 		}
 	wait:
 		for {
@@ -113,23 +128,24 @@ func hostSourceDigest(host localstate.Host) string {
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
-func readHostResources(ctx, scanCtx context.Context, store *localstate.Store, host localstate.Host) (localstate.HostResourceSample, error) {
+func readHostResources(ctx context.Context, store *localstate.Store, host localstate.Host) (localstate.HostResourceSample, hostcheck.Status) {
 	auth, err := hostAuth(host, "", hostKey{})
 	if err != nil {
-		saveObservation(scanCtx, store, host, hostcheck.InvalidCredential, time.Now())
-		return localstate.HostResourceSample{}, err
+		return localstate.HostResourceSample{}, hostcheck.InvalidCredential
 	}
 	client, disconnect, status, err := connectSSHHost(ctx, store, host, host.Fingerprint, auth)
 	if err != nil || client == nil {
-		saveObservation(scanCtx, store, host, status, time.Now())
-		return localstate.HostResourceSample{}, errors.New("host resource connection unavailable")
+		if status == "" {
+			status = hostcheck.SSHFailed
+		}
+		return localstate.HostResourceSample{}, status
 	}
 	defer disconnect()
 	sample, err := sampleSSHResources(client)
 	if err != nil {
-		saveObservation(scanCtx, store, host, "sample-failed", time.Now())
+		return sample, "sample-failed"
 	}
-	return sample, err
+	return sample, ""
 }
 
 func sampleSSHResources(client *ssh.Client) (localstate.HostResourceSample, error) {
@@ -229,9 +245,10 @@ func (a *App) refreshHostRow(host localstate.Host) {
 				observation.result = hostcheck.InspectDocker(client)
 				sample, err := sampleSSHResources(client)
 				if err == nil {
-					err = store.SaveHostResourceSample(ctx, host.ID, hostResourceSource(host), rand.Text(), 0, sample)
-				}
-				if err != nil {
+					if store.SaveHostResourceSample(ctx, host.ID, hostResourceSource(host), rand.Text(), 0, sample) != nil {
+						observation.message = "storage-failed"
+					}
+				} else {
 					observation.message = "sample-failed"
 				}
 			}
@@ -239,9 +256,14 @@ func (a *App) refreshHostRow(host localstate.Host) {
 		observation.checkedAt = time.Now()
 		status := observation.result.Status
 		if observation.message == "sample-failed" && status == hostcheck.Ready {
+			if saveObservation(a.ctx, store, host, status, observation.checkedAt) != nil {
+				observation.message = "storage-failed"
+			}
 			status = "sample-failed"
 		}
-		saveObservation(a.ctx, store, host, status, observation.checkedAt)
+		if saveObservation(a.ctx, store, host, status, observation.checkedAt) != nil {
+			observation.message = "storage-failed"
+		}
 		mygo.RunOnMain(func() {
 			busy := maps.Clone(a.hosts.refreshing.Peek())
 			delete(busy, host.ID)
@@ -257,11 +279,11 @@ func (a *App) refreshHostRow(host localstate.Host) {
 	}()
 }
 
-func saveObservation(ctx context.Context, store *localstate.Store, host localstate.Host, status hostcheck.Status, at time.Time) {
+func saveObservation(ctx context.Context, store *localstate.Store, host localstate.Host, status hostcheck.Status, at time.Time) error {
 	if status == "" {
 		status = hostcheck.SSHFailed
 	}
-	_ = store.SaveHostCheck(ctx, host.ID, hostResourceSource(host), string(status), at, hostSSHReady(status))
+	return store.SaveHostCheck(ctx, host.ID, hostResourceSource(host), string(status), at, hostSSHReady(status))
 }
 
 func snapshotOnline(sample localstate.HostSnapshot) bool {
@@ -271,6 +293,8 @@ func snapshotOnline(sample localstate.HostSnapshot) bool {
 func (a *App) snapshotBadge(sample localstate.HostSnapshot) {
 	label, color := a.t("尚未检测", "Not checked"), s.Palette.Text
 	switch {
+	case sample.Status == "storage-failed" || sample.Status == "sample-failed":
+		label, color = a.hostErrorLabel(sample.Status), s.Palette.Warning
 	case sample.Status == string(hostcheck.DockerMissing):
 		label, color = a.t("Docker 未安装", "Docker not installed"), s.Palette.Warning
 	case snapshotOnline(sample):

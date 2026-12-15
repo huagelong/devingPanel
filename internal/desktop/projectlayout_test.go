@@ -72,7 +72,7 @@ func TestProjectEditorLayout(t *testing.T) {
 					if _, ok := tt.Find("变量名"); ok {
 						t.Fatal("variable editor visible on entry")
 					}
-					if _, ok := tt.Find("校验变量名"); !ok {
+					if _, ok := tt.Find("校验变量"); !ok {
 						t.Fatal("missing validation action")
 					}
 					if err := tt.Click("添加变量"); err != nil || !e.environment.expanded.Get() {

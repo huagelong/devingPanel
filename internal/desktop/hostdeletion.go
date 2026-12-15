@@ -14,6 +14,10 @@ import (
 )
 
 func (a *App) requestHostDeletion(host localstate.Host) {
+	if editor := a.projects.editor.Get(); editor != nil && editor.environment.scope.Get() == host.ID && editor.environment.dirty() {
+		a.hosts.message.Set(a.t("请先到项目的环境变量页保存或放弃这台主机的草稿。", "Save or discard this host’s variable draft in Projects first."))
+		return
+	}
 	if a.store == nil || a.releaseWorkInProgress() || a.projects.busy.Get() || a.hosts.form.Get() != nil {
 		return
 	}
@@ -70,6 +74,9 @@ func (a *App) requestHostDeletion(host localstate.Host) {
 
 func (a *App) removeDeletedHost(deleted localstate.Host) {
 	id := deleted.ID
+	if target := a.containerLog.Get(); target != nil && target.host.ID == id {
+		a.containerLog.Set(nil)
+	}
 	matches := func(host localstate.Host) bool { return host.ID == id }
 	entries := a.hosts.entries.Get()
 	position := slices.IndexFunc(entries, matches)

@@ -111,8 +111,8 @@ func TestDashboardLayout(t *testing.T) {
 			}
 			a.hosts.entries.Set([]localstate.Host{{ID: 1, Name: "web-1", Address: "203.0.113.10", Port: 22}})
 			count := 0
-			a.hostSnapshots.Set(&map[int64]localstate.HostSnapshot{1: {HostResourceSample: localstate.HostResourceSample{
-				CollectedAt: time.Now(), RunningContainers: &count, CPUPercent: 23, MemoryPercent: 37, RootDiskPercent: 41,
+			a.hostSnapshots.Set(&map[int64]localstate.HostSnapshot{1: {Status: "online", HostResourceSample: localstate.HostResourceSample{
+				CollectedAt: time.Now(), RunningContainers: &count, ContainerCountCurrent: true, CPUPercent: 23, MemoryPercent: 37, RootDiskPercent: 41,
 			}}})
 			tt.Frame()
 			for _, value := range []string{"0 容器", "CPU 23%", "内存 37%", "磁盘 41%"} {

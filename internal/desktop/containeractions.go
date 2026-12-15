@@ -20,6 +20,18 @@ const (
 	containerDelete  containerAction = "rm"
 )
 
+func containerActionAllowed(state string, action containerAction) bool {
+	switch action {
+	case containerStart:
+		return state == "exited" || state == "created"
+	case containerStop, containerRestart:
+		return state == "running"
+	case containerDelete:
+		return canDeleteContainer(state)
+	}
+	return false
+}
+
 func canDeleteContainer(state string) bool {
 	return state == "exited" || state == "created" || state == "dead"
 }
@@ -57,6 +69,9 @@ func (a *App) containerOperationFeedback() {
 }
 
 func (a *App) requestContainerAction(target containerLogTarget, action containerAction) {
+	if !containerActionAllowed(target.container.State, action) {
+		return
+	}
 	id := target.container.ID
 	if _, err := hex.DecodeString(id); err != nil || len(id) != 64 || target.host.Fingerprint == "" {
 		return
@@ -93,11 +108,23 @@ func (a *App) requestContainerAction(target containerLogTarget, action container
 				}
 				a.containerBusy.Set(false)
 				a.containerOperation.Set("")
+				if selectedHostRecord(a.hosts.entries.Get(), a.containerHost.Get()).ID != target.host.ID && (a.containerLog.Get() == nil || a.containerLog.Get().host.ID != target.host.ID) {
+					return
+				}
 				switch result {
 				case "success":
-					if active := a.containerLog.Get(); action == containerDelete && active != nil &&
+					if active := a.containerLog.Get(); active != nil &&
 						active.host.ID == target.host.ID && active.container.ID == id {
-						a.containerLog.Set(nil)
+						if action == containerDelete {
+							a.containerLog.Set(nil)
+						} else {
+							updated := *active
+							updated.container.State = "running"
+							if action == containerStop {
+								updated.container.State = "exited"
+							}
+							a.containerLog.Set(&updated)
+						}
 					}
 					a.containerFeedback.Set(verb + " · " + target.container.Names + " · " + a.t("操作完成。", "Completed."))
 				case "active":

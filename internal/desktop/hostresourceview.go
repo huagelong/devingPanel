@@ -83,7 +83,7 @@ func (a *App) hostResourceReadings(host localstate.Host) {
 		a.hostTrends(current.points, current.until)
 	})
 	refresh := ui.NewSignal(0)
-	inventory := a.watchContainerInventory(func() localstate.Host { refresh.Get(); return host })
+	inventory := a.watchContainerInventory(func() localstate.Host { refresh.Get(); return host }, nil)
 	ui.Row().Style(s.Align(s.Center)).Children(func() {
 		ui.Text(func() string { return a.t("运行的容器", "Running containers") }).Style(section, s.Grow(1))
 		a.refreshControl(func() string { return a.t("刷新容器", "Refresh containers") }, func() { refresh.Set(refresh.Get() + 1) }, func() bool { return inventory.Get() == nil || inventory.Get().updating() })

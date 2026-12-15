@@ -34,6 +34,10 @@ func Open(ctx context.Context, directory string) (*Store, error) {
 			project_id INTEGER PRIMARY KEY REFERENCES project_restore_review(project_id) ON DELETE CASCADE,
 			environment TEXT NOT NULL, build_args TEXT NOT NULL
 		)`},
+		{SQL: `CREATE TABLE IF NOT EXISTS project_restore_scopes (
+			project_id INTEGER PRIMARY KEY REFERENCES project_restore_review(project_id) ON DELETE CASCADE,
+			scopes TEXT NOT NULL
+		)`},
 		{SQL: `CREATE TABLE IF NOT EXISTS hosts (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			name TEXT NOT NULL,
@@ -52,6 +56,12 @@ func Open(ctx context.Context, directory string) (*Store, error) {
             host_id INTEGER PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE,
             source TEXT NOT NULL, status TEXT NOT NULL, checked_ms INTEGER NOT NULL, connected_ms INTEGER NOT NULL
         )`},
+		{SQL: `CREATE TABLE IF NOT EXISTS host_docker_checks (
+			host_id INTEGER PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE,
+			source TEXT NOT NULL, status TEXT NOT NULL, checked_ms INTEGER NOT NULL
+		)`},
+		{SQL: `INSERT OR IGNORE INTO host_docker_checks SELECT host_id,source,status,checked_ms FROM host_checks
+			WHERE status IN ('ready','docker-missing','docker-denied','docker-unavailable','compose-unavailable')`},
 		{SQL: `CREATE TABLE IF NOT EXISTS host_resource_samples (
 			host_id INTEGER PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE,
 			source TEXT NOT NULL,

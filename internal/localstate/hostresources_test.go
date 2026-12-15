@@ -83,6 +83,46 @@ func TestHostCPUHistoryPreservesSamplingGaps(t *testing.T) {
 		t.Fatalf("unexpected history: %+v", points)
 	}
 }
+func TestDockerWarningSurvivesConnectionRecovery(t *testing.T) {
+	ctx := t.Context()
+	store, err := Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	host, err := store.AddHost(ctx, Host{Name: "recovery"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	for index, status := range []string{"docker-missing", "network"} {
+		if err := store.SaveHostCheck(ctx, host.ID, "endpoint", status, start.Add(time.Duration(index)*time.Second), index == 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count := 3
+	sample := HostResourceSample{CollectedAt: start.Add(2 * time.Second), RunningContainers: &count}
+	if err := store.SaveHostResourceSample(ctx, host.ID, "endpoint", "scan", 1, sample); err != nil {
+		t.Fatal(err)
+	}
+	sample.CollectedAt = sample.CollectedAt.Add(time.Second)
+	sample.RunningContainers = nil
+	if err := store.SaveHostResourceSample(ctx, host.ID, "endpoint", "scan", 2, sample); err != nil {
+		t.Fatal(err)
+	}
+	latest, err := store.HostSnapshot(ctx, host.ID, "endpoint")
+	if err != nil || latest.Status != "docker-missing" || latest.ContainerCountCurrent || latest.RunningContainers == nil || *latest.RunningContainers != 3 {
+		t.Fatalf("lost warning or reused stale sample: %+v, %v", latest, err)
+	}
+	if err := store.SaveHostCheck(ctx, host.ID, "endpoint", "ready", start.Add(5*time.Second), true); err != nil {
+		t.Fatal(err)
+	}
+	latest, err = store.HostSnapshot(ctx, host.ID, "endpoint")
+	if err != nil || latest.Status != "ready" {
+		t.Fatalf("fresh check did not replace warning: %+v %v", latest, err)
+	}
+}
+
 func TestHostSnapshotAfterRestart(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()

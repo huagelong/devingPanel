@@ -37,7 +37,7 @@ func TestReleaseEntryLayout(t *testing.T) {
 			a.projects.entries.Set([]projectSummary{{Project: localstate.Project{ID: 1, Directory: directory}, name: manifest.Name}})
 			tester := ui.NewTester(a.View, float32(width), 850)
 			defer tester.Close()
-			for _, label := range []string{"执行", "历史", "选择项目", "确认发布", "执行结果", "项目与版本", "发布标识", manifest.Tag, "下一步"} {
+			for _, label := range []string{"执行", "历史", "选择项目", "确认发布", "执行结果", "项目与版本", "预计发布标识，以确认页为准", manifest.Tag, "下一步"} {
 				bounds, ok := tester.Find(label)
 				if !ok || bounds.X < 0 || bounds.X+bounds.W > float32(width)+1 {
 					t.Fatalf("%s outside viewport: %v", label, bounds)
@@ -45,7 +45,7 @@ func TestReleaseEntryLayout(t *testing.T) {
 			}
 			if width < 768 {
 				project, _ := tester.Find("项目")
-				tag, _ := tester.Find("发布标识")
+				tag, _ := tester.Find("预计发布标识，以确认页为准")
 				next, _ := tester.Find("下一步")
 				if project.Y+project.H > tag.Y || tag.Y+tag.H >= next.Y {
 					t.Fatal("project select, tag preview and next action must stack without overlap")
@@ -140,6 +140,10 @@ func TestReleaseConfirmationTargets(t *testing.T) {
 				if !ok || bounds.X < 0 || bounds.X+bounds.W > float32(width)+1 {
 					t.Fatalf("%s outside viewport: %v", label, bounds)
 				}
+			}
+			if bounds, _ := tester.Find("调整目标"); bounds.Y+bounds.H > 1080 {
+				tester.Scroll(ui.Point{X: 190, Y: 800}, 0, 1500)
+				tester.Frame()
 			}
 			if err := tester.Click("调整目标"); err != nil {
 				t.Fatal(err)

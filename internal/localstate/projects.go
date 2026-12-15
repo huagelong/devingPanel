@@ -26,6 +26,19 @@ func (s *Store) Projects(ctx context.Context) ([]Project, error) {
 	return projects, nil
 }
 
+func (store *Store) RelocateProject(ctx context.Context, previous Project, directory string) (Project, error) {
+	rows, err := store.db.Query(ctx, `UPDATE projects SET directory=? WHERE id=? AND directory=?
+		AND NOT EXISTS (SELECT 1 FROM projects WHERE directory=? COLLATE NOCASE AND id<>?) RETURNING id`,
+		directory, previous.ID, previous.Directory, directory, previous.ID)
+	if err != nil {
+		return Project{}, err
+	}
+	if len(rows.Values) != 1 {
+		return Project{}, errors.New("project changed or folder already linked")
+	}
+	return Project{ID: previous.ID, Directory: directory}, nil
+}
+
 func (s *Store) ImportProject(ctx context.Context, directory string) (Project, error) {
 	rows, err := s.db.Query(ctx, `INSERT INTO projects (directory) VALUES (?)
 		ON CONFLICT(directory) DO UPDATE SET directory = excluded.directory

@@ -21,7 +21,7 @@ import (
 func (a *App) startLocalBuild() {
 	review := a.release.review.Get()
 	project := a.release.project.Get()
-	if a.releaseWorkInProgress() || !a.dockerReady() || !reviewReady(review) {
+	if a.releaseWorkInProgress() || !a.dockerReady() || !releaseApproved(review) {
 		return
 	}
 	if a.releaseProjectDirty(project.ID) {

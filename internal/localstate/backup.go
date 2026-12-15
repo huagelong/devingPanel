@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -30,12 +31,19 @@ type BackupHost struct {
 	JumpIDs      string `json:"jumpIDs"`
 }
 
+type BackupKeyScope struct {
+	Name    string `json:"name"`
+	HostID  int64  `json:"hostID,omitempty"`
+	Service string `json:"service,omitempty"`
+}
+
 type BackupProject struct {
-	ID          int64    `json:"id"`
-	Directory   string   `json:"directory"`
-	Targets     []int64  `json:"targets"`
-	Environment []string `json:"environment"`
-	BuildArgs   []string `json:"buildArgs"`
+	Scopes      []BackupKeyScope `json:"scopes,omitempty"`
+	ID          int64            `json:"id"`
+	Directory   string           `json:"directory"`
+	Targets     []int64          `json:"targets"`
+	Environment []string         `json:"environment"`
+	BuildArgs   []string         `json:"buildArgs"`
 }
 
 type BackupConfig struct {
@@ -57,11 +65,16 @@ func (s *Store) BackupSnapshot(ctx context.Context) (BackupConfig, error) {
 			'group',host_group,'auth',auth,'proxyKind',proxy_kind,'proxyAddress',proxy_address,'proxyPort',proxy_port,'proxyUser',proxy_user,'jumpIDs',jump_ids)) FROM hosts),
 		'groups',(SELECT json_group_array(name) FROM host_groups),
 		'projects',(SELECT json_group_array(json_object('id',p.id,'directory',p.directory,
+			'scopes',(SELECT json_group_array(json(value)) FROM (
+				SELECT CASE WHEN host_id=0 THEN json_object('name',name) ELSE json_object('name',name,'hostID',host_id) END AS value FROM project_environment WHERE project_id=p.id
+				AND (host_id=0 OR host_id IN (SELECT host_id FROM project_targets WHERE project_id=p.id))
+				UNION SELECT value FROM json_each(scopes.scopes) WHERE value IS NOT NULL AND coalesce(json_extract(value,'$.hostID'),0)=0
+				OR json_extract(value,'$.hostID') IN (SELECT host_id FROM project_targets WHERE project_id=p.id))),
 			'targets',(SELECT json_group_array(host_id) FROM (SELECT host_id FROM project_targets WHERE project_id=p.id ORDER BY position)),
 			'environment',(SELECT json_group_array(name) FROM (SELECT name FROM project_environment WHERE project_id=p.id
 				AND (host_id=0 OR host_id IN (SELECT host_id FROM project_targets WHERE project_id=p.id))
 				UNION SELECT value FROM json_each(keys.environment))), 'buildArgs',json(coalesce(keys.build_args,'[]'))))
-			FROM projects p LEFT JOIN project_restore_keys keys ON keys.project_id=p.id),
+			FROM projects p LEFT JOIN project_restore_keys keys ON keys.project_id=p.id LEFT JOIN project_restore_scopes scopes ON scopes.project_id=p.id),
 		'keep',CAST(coalesce((SELECT value FROM settings WHERE key='release-retention'),'3') AS INTEGER),
 		'collectionSeconds',CAST(coalesce((SELECT value FROM settings WHERE key='host-collection-seconds'),'60') AS INTEGER),
 		'autoCleanup',json(CASE WHEN (SELECT json_extract(value,'$.Enabled') FROM settings WHERE key='automatic-cleanup') THEN 'true' ELSE 'false' END),
@@ -146,6 +159,15 @@ func (b BackupConfig) Validate() error {
 				}
 			}
 		}
+		for _, scope := range project.Scopes {
+			if scope.Service != "" {
+				if scope.HostID != 0 || !validBackupText(scope.Service) || strings.Contains(scope.Service, "=") || !slices.Contains(project.BuildArgs, scope.Name) {
+					return ErrBackupInvalid
+				}
+			} else if scope.HostID != 0 && !seen[scope.HostID] || !slices.Contains(project.Environment, scope.Name) {
+				return ErrBackupInvalid
+			}
+		}
 	}
 	return nil
 }
@@ -196,10 +218,12 @@ func (s *Store) RestoreBackup(ctx context.Context, backup BackupConfig) error {
 	for _, project := range backup.Projects {
 		environment, _ := json.Marshal(project.Environment)
 		arguments, _ := json.Marshal(project.BuildArgs)
+		scopes, _ := json.Marshal(append([]BackupKeyScope{}, project.Scopes...))
 		statements = append(statements,
 			sqlite.Statement{SQL: "INSERT INTO projects(id,directory) VALUES (?,?)", Args: []any{project.ID, project.Directory}},
 			sqlite.Statement{SQL: "INSERT INTO project_restore_review(project_id) VALUES (?)", Args: []any{project.ID}},
 			sqlite.Statement{SQL: "INSERT INTO project_restore_keys(project_id,environment,build_args) VALUES (?,?,?)", Args: []any{project.ID, string(environment), string(arguments)}},
+			sqlite.Statement{SQL: "INSERT INTO project_restore_scopes(project_id,scopes) VALUES (?,?)", Args: []any{project.ID, string(scopes)}},
 		)
 		for index, hostID := range project.Targets {
 			statements = append(statements, sqlite.Statement{
@@ -241,14 +265,17 @@ func (s *Store) FinishBackupArchiveRemoval(ctx context.Context, path string) err
 
 func (s *Store) ProjectReviewKeys(ctx context.Context, id int64) (BackupProject, error) {
 	var keys BackupProject
-	rows, err := s.db.Query(ctx, "SELECT environment,build_args FROM project_restore_keys WHERE project_id=?", id)
+	rows, err := s.db.Query(ctx, "SELECT environment,build_args,coalesce(scopes,'[]') FROM project_restore_keys LEFT JOIN project_restore_scopes USING(project_id) WHERE project_id=?", id)
 	if err != nil || len(rows.Values) == 0 {
 		return keys, err
 	}
 	if err = json.Unmarshal([]byte(rows.Values[0][0].(string)), &keys.Environment); err != nil {
 		return keys, err
 	}
-	err = json.Unmarshal([]byte(rows.Values[0][1].(string)), &keys.BuildArgs)
+	if err = json.Unmarshal([]byte(rows.Values[0][1].(string)), &keys.BuildArgs); err != nil {
+		return keys, err
+	}
+	err = json.Unmarshal([]byte(rows.Values[0][2].(string)), &keys.Scopes)
 	return keys, err
 }
 

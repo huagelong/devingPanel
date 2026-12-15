@@ -81,7 +81,7 @@ func (a *App) confirmLeaveProject(next func(), closing bool) {
 		detail = a.t("退出后，未保存的项目修改将丢失。", "Quitting discards unsaved project changes.")
 		save = a.t("保存并退出", "Save and quit")
 	}
-	if editor.environment.name.Get() != "" || editor.environment.value.Get() != "" {
+	if editor.environment.dirty() {
 		detail = a.t("如需保留环境变量，请取消并先在环境变量页保存。", "To keep environment changes, cancel and save them in Environment first.")
 	} else if editor.record.Directory != "" && !a.projectChangesBlocked() {
 		buttons = append(buttons, save)

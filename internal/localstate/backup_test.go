@@ -10,6 +10,61 @@ import (
 	"github.com/huagelong/devingPanel/internal/hostcheck"
 )
 
+func TestScopedBackupAndRelocation(t *testing.T) {
+	ctx := t.Context()
+	store, err := Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	host, err := store.AddHost(ctx, Host{Name: "fixture", Endpoint: hostcheck.Endpoint{Address: "192.0.2.3", Port: 22, User: "root"}, Auth: "password"})
+	check(err)
+	project, err := store.ImportProject(ctx, t.TempDir())
+	check(err)
+	check(store.SaveProjectTargets(ctx, project.ID, []int64{host.ID}))
+	check(store.SaveEnvironmentVariable(ctx, project.ID, EnvironmentVariable{HostID: host.ID, Name: "PORT", Value: "8080"}))
+	other, err := store.ImportProject(ctx, t.TempDir())
+	check(err)
+	if _, err := store.RelocateProject(ctx, project, other.Directory); err == nil {
+		t.Fatal("duplicate path accepted")
+	}
+	relinked, err := store.RelocateProject(ctx, project, t.TempDir())
+	check(err)
+	if relinked.ID != project.ID {
+		t.Fatal("relink replaced project identity")
+	}
+	if _, err := store.RelocateProject(ctx, project, t.TempDir()); err == nil {
+		t.Fatal("stale relink accepted")
+	}
+	backup, err := store.BackupSnapshot(ctx)
+	check(err)
+	entry := &backup.Projects[0]
+	if entry.Directory != relinked.Directory || !reflect.DeepEqual(entry.Scopes, []BackupKeyScope{{HostID: host.ID, Name: "PORT"}}) {
+		t.Fatalf("wrong scope or folder: %+v", entry)
+	}
+	entry.BuildArgs = []string{"PORT"}
+	entry.Scopes = append(entry.Scopes, BackupKeyScope{Service: "web", Name: "PORT"})
+	backup.Projects[1].Scopes = nil
+	backup.Projects[1].Environment = []string{"LEGACY"}
+	check(store.RestoreBackup(ctx, backup))
+	keys, err := store.ProjectReviewKeys(ctx, project.ID)
+	check(err)
+	if !reflect.DeepEqual(keys.Scopes, entry.Scopes) {
+		t.Fatalf("review lost scopes: %+v", keys)
+	}
+	second, err := store.BackupSnapshot(ctx)
+	check(err)
+	if len(second.Projects[0].Scopes) != 2 || len(second.Projects[1].Scopes) != 0 || !reflect.DeepEqual(second.Projects[1].Environment, []string{"LEGACY"}) {
+		t.Fatalf("wrong rebackup: %+v", second.Projects)
+	}
+}
+
 func TestBackupRoundTripAndRestoreGuard(t *testing.T) {
 	ctx := t.Context()
 	store, err := Open(ctx, t.TempDir())

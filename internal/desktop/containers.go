@@ -46,7 +46,7 @@ func (inventory *containerInventory) updating() bool {
 	return inventory != nil && inventory.refreshing != nil && inventory.refreshing.Get()
 }
 
-func readContainerInventory(ctx context.Context, store *localstate.Store, host localstate.Host) containerInventory {
+func readContainerInventory(ctx context.Context, store *localstate.Store, host localstate.Host, imagesTab bool) containerInventory {
 	if host.Fingerprint == "" {
 		return containerInventory{err: "fingerprint"}
 	}
@@ -66,19 +66,22 @@ func readContainerInventory(ctx context.Context, store *localstate.Store, host l
 	if err != nil {
 		return containerInventory{err: "inventory"}
 	}
-	images, err := remoteCommand(client, "docker", "image", "ls", "--no-trunc", "--format", "{{json .}}")
-	if err != nil {
-		return containerInventory{err: "inventory"}
-	}
 	var inventory containerInventory
-	if !decodeDockerRows(containers, &inventory.containers) || !decodeDockerRows(images, &inventory.images) {
+	if !decodeDockerRows(containers, &inventory.containers) {
 		return containerInventory{err: "inventory"}
 	}
-	inventory.imageProtection, _ = store.ProtectedImageReferences(ctx)
-	inventory.usedImages = readUsedImages(client, inventory.containers)
-	inventory.cleanupUnavailable = !inventory.addDanglingImages(func(args ...string) ([]byte, error) { return remoteCommand(client, args...) })
-	if len(inventory.images) > 0 {
-		inventory.instance, _ = dockerCleanupInstance(client)
+	if imagesTab {
+		images, err := remoteCommand(client, "docker", "image", "ls", "--no-trunc", "--format", "{{json .}}")
+		if err != nil || !decodeDockerRows(images, &inventory.images) {
+			return containerInventory{err: "images"}
+		}
+		inventory.imageProtection, _ = store.ProtectedImageReferences(ctx)
+		inventory.usedImages = readUsedImages(client, inventory.containers)
+		inventory.cleanupUnavailable = !inventory.addDanglingImages(func(args ...string) ([]byte, error) { return remoteCommand(client, args...) })
+		if len(inventory.images) > 0 {
+			inventory.instance, _ = dockerCleanupInstance(client)
+		}
+		return inventory
 	}
 	if len(inventory.containers) > 0 {
 		data, err := remoteCommand(client, "docker", "stats", "--no-stream", "--no-trunc", "--format", "{{json .}}")
@@ -144,7 +147,7 @@ func (a *App) containerInventoryPanel(hosts []localstate.Host) {
 	result := a.watchContainerInventory(func() localstate.Host {
 		refresh.Get()
 		return selectedHost()
-	})
+	}, a.containerImages.Get)
 	page, cancel := context.WithCancel(a.ctx)
 	ui.OnCleanup(cancel)
 	review := ui.NewSignal[*cleanupReview](nil)
@@ -157,15 +160,24 @@ func (a *App) containerInventoryPanel(hosts []localstate.Host) {
 
 func (a *App) containerHostSelect(hosts []localstate.Host) {
 	labels := hostChoiceLabels(hosts)
+	if len(hosts) > hostPickerThreshold {
+		for index, host := range hosts {
+			labels[index] = fmt.Sprintf("%s · %s · #%d", environmentHostLabel(host), a.hostGroupLabel(host.Group), host.ID)
+		}
+	}
 	selected := ui.NewSignal(labels[0])
-	ui.Effect(func() {
-		id := a.containerHost.Get()
+	ui.Watch(a.containerHost.Get, func(id, _ int64) {
 		index := slices.IndexFunc(hosts, func(host localstate.Host) bool { return host.ID == id })
 		selected.Set(labels[max(0, index)])
 	})
 	label := func() string { return a.t("切换主机", "Switch host") }
-	ui.Select(selected, labels).Label(label).Tooltip(label).Disabled(a.containerBusy).
-		Style(a.projectFieldStyle(), s.MinWidth(100), s.MaxWidth(180)).OnChange(func() {
+	field := hostDropdown(selected, labels, len(hosts)).Label(label).Disabled(a.containerBusy).Style(a.projectFieldStyle())
+	if len(hosts) > hostPickerThreshold {
+		field.Style(s.Width(s.Fill), s.MaxWidth(406), s.MinWidth(0)).Tooltip(selected.Get)
+	} else {
+		field.Style(s.MinWidth(100), s.MaxWidth(180)).Tooltip(label)
+	}
+	field.OnChange(func() {
 		if index := slices.Index(labels, selected.Peek()); index >= 0 {
 			a.selectContainerHost(hosts[index].ID)
 		}
@@ -173,6 +185,9 @@ func (a *App) containerHostSelect(hosts []localstate.Host) {
 }
 
 func (a *App) selectContainerHost(id int64) {
+	if target := a.containerLog.Get(); target != nil && target.host.ID != id {
+		a.containerLog.Set(nil)
+	}
 	a.containerFeedback.Set("")
 	a.containerHost.Set(id)
 	a.menuOpen.Set(false)
@@ -181,8 +196,7 @@ func (a *App) selectContainerHost(id int64) {
 func (a *App) containerInventoryView(selectedHost func() localstate.Host, result *ui.Signal[*containerInventory], refresh, hostControl func()) {
 	query := ui.NewSignal("")
 	selected := ui.NewMemo(selectedHost)
-	ui.Effect(func() {
-		selected.Get()
+	ui.Watch(selected.Get, func(_, _ localstate.Host) {
 		query.Set("")
 	})
 	ui.Row().Style(s.Gap(16), s.Wrap(true), s.Align(s.Center), s.Padding(0, 0, 8),
@@ -285,14 +299,21 @@ func beginInventoryRead(result *ui.Signal[*containerInventory], previous, select
 	inventory.refreshing.Set(true)
 }
 
-func (a *App) watchContainerInventory(selected func() localstate.Host) *ui.Signal[*containerInventory] {
+func (a *App) watchContainerInventory(selected func() localstate.Host, showImages func() bool) *ui.Signal[*containerInventory] {
 	result := ui.NewSignal[*containerInventory](nil)
-	var previous localstate.Host
-	ui.Effect(func() {
-		host, store := selected(), a.store
+	type selection struct {
+		host   localstate.Host
+		images bool
+	}
+	ui.WatchFunc(func() selection {
 		a.containerUpdate.Get()
-		beginInventoryRead(result, previous, host)
-		previous = host
+		return selection{selected(), showImages != nil && showImages()}
+	}, func(current, previous selection) {
+		host, store := current.host, a.store
+		if previous.images != current.images {
+			result.Set(nil)
+		}
+		beginInventoryRead(result, previous.host, host)
 		if host.ID == 0 || store == nil {
 			return
 		}
@@ -303,7 +324,7 @@ func (a *App) watchContainerInventory(selected func() localstate.Host) *ui.Signa
 			cancel()
 		})
 		go func() {
-			inventory := readContainerInventory(ctx, store, host)
+			inventory := readContainerInventory(ctx, store, host, current.images)
 			mygo.RunOnMain(func() {
 				if !active || ctx.Err() == context.Canceled {
 					return
@@ -312,10 +333,18 @@ func (a *App) watchContainerInventory(selected func() localstate.Host) *ui.Signa
 					inventory = containerInventory{err: "timeout"}
 				}
 				inventory.refreshing = ui.NewSignal(false)
+				if activeLog := a.containerLog.Peek(); activeLog != nil && activeLog.host == host && inventory.err == "" && inventory.status == "" {
+					index := slices.IndexFunc(inventory.containers, func(row dockerContainer) bool { return row.ID == activeLog.container.ID })
+					if index < 0 {
+						a.containerLog.Set(nil)
+					} else if row := inventory.containers[index]; row.State != activeLog.container.State {
+						a.containerLog.Set(&containerLogTarget{host, row})
+					}
+				}
 				result.Set(&inventory)
 			})
 		}()
-	})
+	}, nil)
 	return result
 }
 
@@ -325,6 +354,8 @@ func (a *App) renderContainerInventory(inventory *containerInventory, content fu
 		a.loadingRows("正在读取容器和镜像", "Loading containers and images", 5)
 	case inventory.status != "":
 		ui.Text(func() string { return a.hostStatusLabel(inventory.status) }).Style(s.TextColor(s.Palette.Danger))
+	case inventory.err == "images":
+		ui.Text(a.t("无法读取镜像列表，请检查 Docker 权限后重试。", "Could not list images. Check Docker permissions and retry.")).Style(s.TextColor(s.Palette.Danger))
 	case inventory.err == "inventory":
 		ui.Text(func() string {
 			return a.t("无法读取 Docker 列表。请检查所选主机的 Docker 服务和权限后刷新。", "Could not read Docker inventory. Check Docker and its permissions on the selected host, then refresh.")
@@ -453,7 +484,7 @@ func (a *App) containerInventoryRows(inventory *containerInventory, images bool,
 						Disabled(func() bool { return inventory.updating() || a.releaseWorkInProgress() }).PopoverMenuButton(func(menu *ui.Menu) {
 						for _, action := range []containerAction{containerStart, containerStop, containerRestart} {
 							menu.Item(a.containerActionLabel(action)).
-								Disabled(action == containerStart && container.State == "running" || action == containerStop && container.State != "running").
+								Disabled(!containerActionAllowed(container.State, action)).
 								OnClick(func() { a.requestContainerAction(target, action) })
 						}
 						deleteLabel := a.containerActionLabel(containerDelete)

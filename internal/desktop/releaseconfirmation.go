@@ -16,9 +16,10 @@ var reviewSection = s.Of(s.MinWidth(0), s.Gap(12), s.Padding(12, 0, 0, 0),
 	s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border))
 
 type preflightCheck struct {
-	phase       string
-	status      hostcheck.Status
-	skippedTags bool
+	active, tagsDone bool
+	phase            string
+	status           hostcheck.Status
+	skippedTags      bool
 }
 
 type preflightProgress struct {
@@ -30,6 +31,24 @@ type preflightProgress struct {
 func (progress *preflightProgress) counts() (int, int) {
 	hosts := len(progress.checks)
 	total := 1 + 2*hosts
+	if progress.index < 0 {
+		done := 1
+		for _, check := range progress.checks {
+			if check.phase != "" {
+				done++
+			}
+			if check.skippedTags {
+				total--
+			}
+			if check.tagsDone {
+				done++
+			}
+		}
+		if progress.stage == "registry" {
+			total++
+		}
+		return done, total
+	}
 	checkedTags := progress.index
 	for index, check := range progress.checks {
 		if check.skippedTags {
@@ -59,6 +78,8 @@ func (a *App) preflightPanel() {
 		}
 		stage := a.t("正在检查项目配置", "Checking project configuration")
 		switch progress.stage {
+		case "registry":
+			stage = a.t("正在检查仓库登录和标签", "Checking registry login and tags")
 		case "environment":
 			stage = a.t("正在检查主机环境", "Checking host environments")
 		case "platform":
@@ -83,16 +104,16 @@ func (a *App) preflightPanel() {
 				switch {
 				case check.phase != "" && check.phase != "ready":
 					text, tone = a.t("未通过", "Failed"), s.Palette.Danger
-				case progress.stage != "project" && index == progress.index:
+				case check.active || progress.stage != "project" && index == progress.index:
 					text, tone = a.t("检查中", "Checking"), a.linkColor()
-				case progress.stage == "tags" && index < progress.index:
+				case check.tagsDone || progress.stage == "tags" && index < progress.index:
 					text, tone = a.t("已通过", "Passed"), s.Palette.Success
 				case check.phase == "ready":
 					text = a.t("环境就绪", "Environment ready")
 				}
 				ui.Column().Style(reviewSection, s.Gap(6)).Children(func() {
 					ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-						if progress.stage == "tags" && index < progress.index && check.phase == "ready" {
+						if (check.tagsDone || progress.stage == "tags" && index < progress.index) && check.phase == "ready" {
 							ui.Icon(shellIcons["check"]).Style(s.TextColor(s.Palette.Success), s.Width(16), s.Height(16))
 						} else {
 							ui.Icon(shellIcons["server"]).Style(muted, s.Width(16), s.Height(16))
@@ -135,10 +156,10 @@ func (a *App) releaseConfirmationSummary() {
 		}
 		var reasons, services, images []string
 		hostsByReason := make(map[string][]string)
-		reused := make(map[string]bool)
+		reused := make(map[string]string)
 		for _, target := range targets {
-			for image := range target.Check.reused {
-				reused[image] = true
+			for image, id := range target.Check.reused {
+				reused[image] = id
 			}
 			if reason := a.releaseTargetReason(target.Check); reason != "" {
 				if len(hostsByReason[reason]) == 0 {
@@ -199,7 +220,15 @@ func (a *App) releaseConfirmationSummary() {
 	})
 }
 
-func (a *App) releaseVersionFacts(review *releaseReview, services, images []string, reused map[string]bool) {
+func releaseApproved(review *releaseReview) bool {
+	if !reviewReady(review) {
+		return false
+	}
+	needsConsent := len(review.check.reused) != 0 || slices.ContainsFunc(review.batch, func(target batchTarget) bool { return len(target.Check.reused) != 0 })
+	return !needsConsent || review.reuseConfirmed != nil && review.reuseConfirmed.Get()
+}
+
+func (a *App) releaseVersionFacts(review *releaseReview, services, images []string, reused map[string]string) {
 	ui.Column().Style(reviewSection).Children(func() {
 		ui.Text(func() string { return a.t("项目与版本", "Project and version") }).Style(s.FontWeight(s.Semibold))
 		ui.Box().Style(s.Columns(s.Repeat(2, s.Fr(1).Min(0))), s.Gap(16)).Children(func() {
@@ -207,9 +236,12 @@ func (a *App) releaseVersionFacts(review *releaseReview, services, images []stri
 			a.releaseReviewFact("部署服务", "Deployment services", strings.Join(services, " / "))
 		})
 		ui.Column().Style(s.Gap(4)).Children(func() {
-			ui.Text(func() string { return a.t("发布标识", "Release tag") }).Style(muted, s.FontSize(12))
+			ui.Text(func() string { return a.t("本次发布标识", "Final release tag") }).Style(muted, s.FontSize(12))
 			ui.Text(review.tag).Style(s.Font("monospace"), s.FontSize(19), s.FontWeight(s.Semibold))
 			ui.Text(func() string {
+				if review.freshTag {
+					return a.t("本次使用新标签，项目模板保持不变。", "New tag for this release only. The project template stays unchanged.")
+				}
 				if review.commit != "" {
 					return a.t("由当前 Git 提交生成", "Generated from the current Git commit")
 				}
@@ -223,9 +255,14 @@ func (a *App) releaseVersionFacts(review *releaseReview, services, images []stri
 			}
 			for _, image := range images {
 				ui.Text(image).Style(s.Font("monospace"), s.FontSize(13))
-				if reused[image] {
+				if id := reused[image]; id != "" {
 					ui.Text(func() string { return a.t("复用本机镜像，跳过构建", "Reuse local image and skip build") }).Style(muted, s.FontSize(12))
+					ui.Text(id).Style(s.Font("monospace"), s.FontSize(12), s.BreakAll(true))
 				}
+			}
+			if len(reused) > 0 && review.reuseConfirmed != nil {
+				ui.Text(a.t("已有镜像可能不包含最新代码。需要重新构建时，请换新标签。", "Existing images may omit recent changes. Use a new tag to rebuild.")).Style(s.TextColor(s.Palette.Warning))
+				ui.Checkbox(review.reuseConfirmed, a.t("确认复用上述镜像", "Reuse these images")).Disabled(a.release.busy)
 			}
 		})
 	})
@@ -236,13 +273,20 @@ func (a *App) releaseTargetFacts(targets []batchTarget, parallelism int) {
 		ui.Text(func() string {
 			return fmt.Sprintf(a.t("本次发布到 %d 台主机", "Release to %d hosts"), len(targets))
 		}).Style(s.FontWeight(s.Semibold))
-		list := ui.Column().Style(s.Width(s.Fill), s.Gap(0), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border))
-		width := list.Size()
-		list.Children(func() {
-			for i, target := range targets {
-				a.releaseTargetRow(i+1, target, func() bool { return width.Get().Width < 340 })
-			}
-		})
+		rows := func() {
+			list := ui.Column().Style(s.Width(s.Fill), s.Gap(0), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border))
+			width := list.Size()
+			list.Children(func() {
+				for index, target := range targets {
+					a.releaseTargetRow(index+1, target, func() bool { return width.Get().Width < 340 })
+				}
+			})
+		}
+		if len(targets) > hostPickerThreshold {
+			ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(322)).Children(rows)
+		} else {
+			rows()
+		}
 		ui.Box().Style(s.Columns(s.Tracks(s.Fr(2).Min(0), s.Fr(1).Min(0))), s.Gap(16)).Children(func() {
 			a.releaseReviewFact("传输方式", "Transfer method", "SSH save / SFTP / load")
 			a.releaseReviewFact("并行度", "Parallelism", strconv.Itoa(max(1, parallelism)))

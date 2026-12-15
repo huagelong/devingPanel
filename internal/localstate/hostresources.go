@@ -34,6 +34,7 @@ func (s *Store) SetHostCollectionSeconds(ctx context.Context, seconds int) error
 }
 
 type HostResourceSample struct {
+	ContainerCountCurrent                         bool `json:",omitempty"`
 	RunningContainers                             *int `json:",omitempty"`
 	CollectedAt                                   time.Time
 	CPUPercent, MemoryPercent, RootDiskPercent    float64
@@ -55,6 +56,7 @@ type HostResourcePoint struct {
 }
 
 func (s *Store) SaveHostResourceSample(ctx context.Context, hostID int64, source, run string, sequence int64, sample HostResourceSample) error {
+	sample.ContainerCountCurrent = sample.RunningContainers != nil
 	data, err := json.Marshal(sample)
 	if err != nil {
 		return err
@@ -121,7 +123,7 @@ func (s *Store) MigrateHostSources(ctx context.Context, hosts []Host, previous, 
 	var changes []sqlite.Statement
 	for _, host := range hosts {
 		args := []any{current(host), host.ID, previous(host)}
-		for _, table := range []string{"host_checks", "host_resource_samples", "host_resource_history"} {
+		for _, table := range []string{"host_checks", "host_docker_checks", "host_resource_samples", "host_resource_history"} {
 			changes = append(changes, sqlite.Statement{SQL: "UPDATE " + table + " SET source=? WHERE host_id=? AND source=?", Args: args})
 		}
 	}
@@ -135,22 +137,31 @@ func (s *Store) SaveHostCheck(ctx context.Context, id int64, source, status stri
 	if connected {
 		last = at.UnixMilli()
 	}
-	_, err := s.db.Execute(ctx, `INSERT INTO host_checks(host_id,source,status,checked_ms,connected_ms)
+	changes := []sqlite.Statement{{SQL: `INSERT INTO host_checks(host_id,source,status,checked_ms,connected_ms)
         SELECT id,?,?,?,? FROM hosts WHERE id=?
         ON CONFLICT(host_id) DO UPDATE SET
         status=CASE WHEN source!=excluded.source OR excluded.checked_ms>=checked_ms THEN excluded.status ELSE status END,
         checked_ms=CASE WHEN source!=excluded.source THEN excluded.checked_ms ELSE max(checked_ms,excluded.checked_ms) END,
         connected_ms=CASE WHEN source!=excluded.source THEN excluded.connected_ms ELSE max(connected_ms,excluded.connected_ms) END,
-        source=excluded.source`, source, status, at.UnixMilli(), last, id)
+        source=excluded.source`, Args: []any{source, status, at.UnixMilli(), last, id}}}
+	switch status {
+	case "ready", "docker-missing", "docker-denied", "docker-unavailable", "compose-unavailable":
+		changes = append(changes, sqlite.Statement{SQL: `INSERT INTO host_docker_checks(host_id,source,status,checked_ms)
+			SELECT id,?,?,? FROM hosts WHERE id=? ON CONFLICT(host_id) DO UPDATE SET
+			source=excluded.source,status=excluded.status,checked_ms=excluded.checked_ms
+			WHERE source!=excluded.source OR checked_ms<=excluded.checked_ms`, Args: []any{source, status, at.UnixMilli(), id}})
+	}
+	_, err := s.db.Transaction(ctx, changes)
 	return err
 }
 
 func (s *Store) HostSnapshot(ctx context.Context, id int64, source string) (HostSnapshot, error) {
 	var snapshot HostSnapshot
-	rows, err := s.db.Query(ctx, `SELECT r.sample,c.status,c.checked_ms,c.connected_ms FROM hosts h
+	rows, err := s.db.Query(ctx, `SELECT r.sample,c.status,c.checked_ms,c.connected_ms,d.status FROM hosts h
         LEFT JOIN host_resource_samples r ON r.host_id=h.id AND r.source=?
         LEFT JOIN host_checks c ON c.host_id=h.id AND c.source=?
-        WHERE h.id=?`, source, source, id)
+        LEFT JOIN host_docker_checks d ON d.host_id=h.id AND d.source=?
+        WHERE h.id=?`, source, source, source, id)
 	if err != nil || len(rows.Values) == 0 {
 		return snapshot, err
 	}
@@ -167,15 +178,13 @@ func (s *Store) HostSnapshot(ctx context.Context, id int64, source string) (Host
 		if row[2].(int64) >= snapshot.CollectedAt.UnixMilli() {
 			snapshot.Status = status
 			snapshot.CheckedAt = time.UnixMilli(row[2].(int64))
-		} else {
-			switch status {
-			case "docker-missing", "docker-denied", "docker-unavailable", "compose-unavailable":
-				snapshot.Status = status
-			}
 		}
 		if ms := row[3].(int64); ms > 0 && ms > snapshot.ConnectedAt.UnixMilli() {
 			snapshot.ConnectedAt = time.UnixMilli(ms)
 		}
+	}
+	if docker, ok := row[4].(string); ok && snapshot.Status == "online" {
+		snapshot.Status = docker
 	}
 	return snapshot, nil
 }

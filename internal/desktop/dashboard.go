@@ -105,7 +105,23 @@ func (a *App) dashboardRecentReleases(result *ui.Signal[*dashboardHistory]) {
 	})
 }
 
+func attentionTask(record []localstate.ReleaseTask) (localstate.ReleaseTask, int) {
+	severity := map[string]int{"unknown": 3, "failed": 2, "started": 1}
+	var worst localstate.ReleaseTask
+	count := 0
+	for _, task := range record {
+		if severity[task.Result] > 0 {
+			count++
+		}
+		if severity[task.Result] > severity[worst.Result] {
+			worst = task
+		}
+	}
+	return worst, count
+}
+
 func (a *App) dashboardAttention(result *ui.Signal[*dashboardHistory]) {
+	expanded := ui.NewSignal(false)
 	ui.Dynamic(func() {
 		type reminder struct {
 			name   string
@@ -116,7 +132,7 @@ func (a *App) dashboardAttention(result *ui.Signal[*dashboardHistory]) {
 		for _, host := range a.hosts.entries.Get() {
 			observation := a.currentHostObservation(host)
 			if observation.fingerprint || observation.message != "" ||
-				observation.result.Status != "" && observation.result.Status != hostcheck.Ready {
+				observation.result.Status != "" && observation.result.Status != "online" && observation.result.Status != hostcheck.Ready {
 				reminders = append(reminders, reminder{host.Name, func() string {
 					return a.hostObservationLabel(observation)
 				}, func() { a.openHostDetail(host.ID) }})
@@ -125,16 +141,13 @@ func (a *App) dashboardAttention(result *ui.Signal[*dashboardHistory]) {
 		history := result.Get()
 		if history != nil {
 			for _, record := range releaseHistoryRecords(history.latest) {
-				for _, task := range record {
-					switch task.Result {
-					case "failed", "unknown", "started":
-						reminders = append(reminders, reminder{task.Project, func() string {
-							return a.buildResultLabel(task)
-						}, func() { a.openReleaseDetails(task.ID) }})
-					default:
-						continue
-					}
-					break
+				if task, count := attentionTask(record); count > 0 {
+					reminders = append(reminders, reminder{task.Project, func() string {
+						if len(record) > 1 {
+							return fmt.Sprintf(a.t("%s · %d 台待处理", "%s · %d to review"), a.buildResultLabel(task), count)
+						}
+						return a.buildResultLabel(task)
+					}, func() { a.openReleaseDetails(task.ID) }})
 				}
 			}
 		}
@@ -154,6 +167,9 @@ func (a *App) dashboardAttention(result *ui.Signal[*dashboardHistory]) {
 				columns = 2
 			}
 			visible := reminders[:min(4, len(reminders))]
+			if expanded.Get() {
+				visible = reminders
+			}
 			for i := 0; i < len(visible); i += columns {
 				ui.Row().Style(s.Gap(16), s.Align(s.Start)).Children(func() {
 					for _, item := range visible[i:min(i+columns, len(visible))] {
@@ -173,8 +189,13 @@ func (a *App) dashboardAttention(result *ui.Signal[*dashboardHistory]) {
 				}).Style(muted)
 			}
 			if len(reminders) > 4 {
-				ui.Text(func() string { return fmt.Sprintf(a.t("还有 %d 项", "%d more"), len(reminders)-4) }).Style(muted)
 				ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
+					ui.Button(func() string {
+						if expanded.Get() {
+							return a.t("收起", "Collapse")
+						}
+						return fmt.Sprintf(a.t("展开其余 %d 项", "Show %d more"), len(reminders)-4)
+					}).OnClick(func() { expanded.Set(!expanded.Peek()) })
 					a.secondaryIcon("server", "主机", "Hosts").OnClick(func() { a.navigate(hosts) })
 					a.secondaryIcon("history", "发布历史", "Release history").OnClick(a.openReleaseHistory)
 				})

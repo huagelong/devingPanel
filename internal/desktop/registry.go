@@ -120,15 +120,50 @@ func pushRegistryImages(ctx context.Context, config localstate.RegistrySettings,
 	})
 }
 
-func checkAndPushRegistryImages(config localstate.RegistrySettings, images []string, run func(...string) ([]byte, error)) error {
+func preflightRegistry(ctx context.Context, config localstate.RegistrySettings, images []string) string {
+	if !registryMatchesImages(config, images) {
+		return "registry-image"
+	}
+	token, err := mygo.Secrets.Get(config.CredentialRef)
+	if err != nil {
+		return "registry-settings"
+	}
+	defer clear(token)
+	if testRegistry(ctx, config, token) != nil {
+		return "registry-login"
+	}
+	err = withRegistryDockerConfig(config, token, func(dir string) error {
+		return checkRegistryTags(config, images, func(args ...string) ([]byte, error) {
+			return registryDockerCommand(ctx, dir, nil, args...)
+		})
+	})
+	if err != nil {
+		return "registry-tag"
+	}
+	return ""
+}
+
+func checkRegistryTags(config localstate.RegistrySettings, images []string, run func(...string) ([]byte, error)) error {
 	if !registryMatchesImages(config, images) {
 		return errRegistryConfig
 	}
+	checked := make(map[string]bool)
 	for _, image := range images {
+		if checked[image] {
+			continue
+		}
 		output, err := run("manifest", "inspect", image)
 		if err == nil || !registryManifestMissing(output) {
 			return errRegistryTag
 		}
+		checked[image] = true
+	}
+	return nil
+}
+
+func checkAndPushRegistryImages(config localstate.RegistrySettings, images []string, run func(...string) ([]byte, error)) error {
+	if err := checkRegistryTags(config, images, run); err != nil {
+		return err
 	}
 	pushed := make(map[string]bool, len(images))
 	for _, image := range images {

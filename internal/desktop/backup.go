@@ -246,6 +246,9 @@ func (a *App) backupSettings() {
 					Disabled(func() bool { return disabled() || a.backupRestoreLocked() }).OnClick(choose)
 			})
 		})
+		ui.Show(a.unsavedProject, func() {
+			ui.Text(a.t("恢复前，请回到项目页保存或放弃未保存的更改。", "Save or discard your project changes before restoring a backup.")).Style(s.TextColor(s.Palette.Warning))
+		})
 		ui.Text(func() string {
 			return a.t("请保管加密密码。备份排除凭据、变量值、发布历史和 VPS 数据。", "Keep your password safe. Backups exclude credentials, variable values, release history, and server data.")
 		}).Style(muted, s.Background(s.Palette.Surface), s.Padding(12, 16), s.Radius(6))
@@ -312,7 +315,36 @@ func (a *App) backupCounts(hosts, projects int) string {
 }
 
 func (editor *projectEditor) missingReviewKeys() (environment, arguments []string) {
+	scopedEnv, scopedArgs := map[string]bool{}, map[string]bool{}
+	for _, scope := range editor.reviewKeys.Scopes {
+		if scope.Service != "" {
+			scopedArgs[scope.Name] = true
+			if !slices.ContainsFunc(editor.manifest.Builds, func(build projectconfig.Build) bool {
+				_, found := build.Args[scope.Name]
+				return build.Service == scope.Service && found
+			}) {
+				arguments = append(arguments, scope.Service+" / "+scope.Name)
+			}
+			continue
+		}
+		scopedEnv[scope.Name] = true
+		if scope.HostID != 0 && !slices.Contains(editor.targets.Get(), scope.HostID) {
+			continue
+		}
+		if !slices.ContainsFunc(editor.environment.records.Get(), func(variable localstate.EnvironmentVariable) bool {
+			return variable.Name == scope.Name && variable.HostID == scope.HostID
+		}) {
+			label := "*"
+			if scope.HostID != 0 {
+				label = fmt.Sprintf("#%d", scope.HostID)
+			}
+			environment = append(environment, label+" / "+scope.Name)
+		}
+	}
 	for _, key := range editor.reviewKeys.Environment {
+		if scopedEnv[key] {
+			continue
+		}
 		if !slices.ContainsFunc(editor.environment.records.Get(), func(variable localstate.EnvironmentVariable) bool {
 			return variable.Name == key && (variable.HostID == 0 || slices.Contains(editor.targets.Get(), variable.HostID))
 		}) {
@@ -320,6 +352,9 @@ func (editor *projectEditor) missingReviewKeys() (environment, arguments []strin
 		}
 	}
 	for _, key := range editor.reviewKeys.BuildArgs {
+		if scopedArgs[key] {
+			continue
+		}
 		if !slices.ContainsFunc(editor.manifest.Builds, func(build projectconfig.Build) bool { _, found := build.Args[key]; return found }) {
 			arguments = append(arguments, key)
 		}
@@ -347,7 +382,7 @@ func (a *App) restoredProjectReview(editor *projectEditor) {
 					ui.Button(a.t("去补充", "Edit") + " · " + group.label).Style(s.AlignSelf(s.Start)).OnClick(func() { editor.tab.Set(group.tab) })
 				}
 			}
-			ui.Text(a.t("备份只记录键名，请逐台核对变量范围，并逐项检查构建参数值。", "Backups record names only. Check each host’s variables and each build’s values.")).Style(muted)
+			ui.Text(a.t("* 表示项目通用，# 表示主机编号。请核对变量和构建参数的值。旧备份缺少范围，请逐台主机、逐个服务核对。", "* means project-wide, # identifies a host. Verify values. For older backups without scopes, check every host and service.")).Style(muted)
 		})
 		a.namedAction(ui.Button(""), "check", func() string { return a.t("确认已复核项目", "Confirm project review") }).Style(s.AlignSelf(s.Start)).
 			Disabled(func() bool {
@@ -430,12 +465,21 @@ func (a *App) backupMessage(code string) string {
 	}
 }
 
+func (a *App) unsavedProject() bool {
+	editor := a.projects.editor.Get()
+	return editor != nil && (editor.record.ID == 0 || editor.dirty())
+}
+
 func (a *App) backupRestoreLocked() bool {
-	return a.releaseWorkInProgress() || a.projects.busy.Get() ||
+	return a.unsavedProject() || a.releaseWorkInProgress() || a.projects.busy.Get() ||
 		a.hosts.form.Get() != nil || a.hosts.groupDialog.Get() != nil
 }
 
 func (a *App) restoreBackup(store *localstate.Store, backup localstate.BackupConfig) {
+	if a.backupRestoreLocked() {
+		a.backupNotice.Set("blocked")
+		return
+	}
 	a.backupRestoring.Set(true)
 	go func() {
 		ctx, cancel := context.WithTimeout(a.ctx, 20*time.Second)
@@ -546,6 +590,10 @@ func encryptCurrentBackup(ctx context.Context, store *localstate.Store, value st
 			for _, build := range manifest.Builds {
 				for key := range build.Args {
 					project.BuildArgs = append(project.BuildArgs, key)
+					scope := localstate.BackupKeyScope{Service: build.Service, Name: key}
+					if !slices.Contains(project.Scopes, scope) {
+						project.Scopes = append(project.Scopes, scope)
+					}
 				}
 			}
 			sort.Strings(project.BuildArgs)

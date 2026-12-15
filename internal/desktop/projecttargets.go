@@ -16,56 +16,148 @@ import (
 )
 
 func (a *App) projectTargetForm(editor *projectEditor) {
+	adding := ui.NewSignal(false)
+	query := ui.NewSignal("")
+	editing := ui.NewSignal(int64(0))
+	selected := ui.NewSignalFunc([]int64(nil), slices.Equal)
+	ui.Dialog(adding, func(body ui.Element) {
+		a.renderDialog(body, dialogLayout{
+			title: func() string { return a.t("添加目标主机", "Add target hosts") }, close: func() { adding.Set(false) },
+			content: func() {
+				ui.Dynamic(func() {
+					available := unboundHosts(a.hosts.entries.Get(), editor.targetDraft.Get())
+					a.hostPicker(available, selected.Get, selected.Set, a.projectChangesBlocked)
+				})
+			},
+			actions: func() {
+				a.namedAction(ui.PrimaryButton(""), "plus", func() string {
+					return a.t("添加到列表", "Add to list") + " (" + strconv.Itoa(len(selected.Get())) + ")"
+				}).Disabled(func() bool { return a.projectChangesBlocked() || len(selected.Get()) == 0 }).OnClick(func() {
+					ids := slices.Clone(editor.targetDraft.Get())
+					ids = append(ids, selected.Get()...)
+					adding.Set(false)
+					query.Set("")
+					editor.targetDraft.Set(ids)
+				})
+			},
+		})
+	})
 	ui.Column().Style(s.Gap(16), s.MinWidth(0)).Children(func() {
 		ui.Text(func() string { return a.t("目标主机", "Target hosts") }).Style(section)
 		ui.Text(func() string {
+			if len(editor.targetDraft.Get()) > hostPickerThreshold {
+				return a.t("按列表顺序发布。清除筛选后可调整顺序。", "Release in list order. Clear the filter to reorder hosts.")
+			}
 			return a.t("按列表顺序发布。切换分组后默认选中首台可用主机。", "Release in list order. Changing groups selects the first available host.")
 		}).Style(muted)
+		ui.Show(func() bool { return len(editor.targetDraft.Get()) > hostPickerThreshold }, func() {
+			a.inventorySearch(query, func() string { return a.t("筛选列表中的主机", "Filter listed hosts") })
+		})
 		ui.Dynamic(func() {
 			draft := editor.targetDraft.Get()
 			hosts := a.hosts.entries.Get()
-			for position, id := range draft {
-				index := slices.IndexFunc(hosts, func(h localstate.Host) bool { return h.ID == id })
-				if index < 0 {
-					continue
-				}
-				host := hosts[index]
-				ui.Row().Style(s.Gap(8), s.Align(s.End), s.Wrap(true), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border), s.Padding(0, 0, 12, 0)).Children(func() {
-					ui.Text(strconv.Itoa(position+1) + ".").Style(s.Padding(8, 0))
-					fields := ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(12))
-					if a.compact.Get() {
-						fields.Style(s.Direction(s.Vertical), s.Align(s.Stretch), s.Basis(s.Percent(82)))
-					}
-					fields.Children(func() {
-						a.targetHostSelectors(host, hosts, draft, func(id int64) {
-							next := slices.Clone(draft)
-							next[position] = id
-							editor.targetDraft.Set(next)
-						})
-					})
-					controls := ui.Row().Style(s.Gap(4), s.Justify(s.End))
-					if a.compact.Get() {
-						controls.Style(s.Width(s.Fill))
-					}
-					controls.Children(func() {
-						projectRowButton(projectUp, func() string { return a.t("上移", "Move up") }).
-							Disabled(func() bool { return position == 0 || a.projectChangesBlocked() }).
-							OnClick(func() {
-								next := slices.Clone(draft)
-								next[position-1], next[position] = next[position], next[position-1]
-								editor.targetDraft.Set(next)
-							})
-						projectRowButton(projectDown, func() string { return a.t("下移", "Move down") }).Disabled(func() bool { return position == len(draft)-1 || a.projectChangesBlocked() }).OnClick(func() {
-							next := slices.Clone(draft)
-							next[position], next[position+1] = next[position+1], next[position]
-							editor.targetDraft.Set(next)
-						})
-						projectRowButton(projectRemove, func() string { return a.t("移除", "Remove") }).Disabled(a.projectChangesBlocked).
-							OnClick(func() { editor.targetDraft.Set(slices.Delete(slices.Clone(draft), position, position+1)) })
-					})
+			available := unboundHosts(hosts, draft)
+			byID := make(map[int64]localstate.Host, len(hosts))
+			for _, host := range hosts {
+				byID[host.ID] = host
+			}
+			large := len(draft) > hostPickerThreshold
+			var terms []string
+			if large {
+				terms = strings.Fields(strings.ToLower(query.Get()))
+			}
+			if len(hosts) > hostPickerThreshold {
+				ui.Row().Style(s.Gap(12), s.Wrap(true), s.Align(s.Center)).Children(func() {
+					ui.Text(func() string {
+						return a.t("目标主机", "Target hosts") + " · " + strconv.Itoa(len(draft)) + " / " + strconv.Itoa(len(hosts))
+					}).Style(muted, s.Grow(1))
+					a.namedAction(ui.Button(""), "plus", func() string { return a.t("添加目标", "Add target") }).Disabled(func() bool { return a.projectChangesBlocked() || len(available) == 0 }).OnClick(func() { selected.Set(nil); adding.Set(true) })
 				})
 			}
-			available := slices.DeleteFunc(slices.Clone(hosts), func(host localstate.Host) bool { return slices.Contains(draft, host.ID) })
+			list := func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+					found := false
+					for position, id := range draft {
+						host, exists := byID[id]
+						if !exists || !a.matchesHost(host, terms) {
+							continue
+						}
+						found = true
+						ui.Row().Style(s.Gap(8), s.Align(s.End), s.Wrap(true), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border), s.Padding(0, 0, 12, 0)).Children(func() {
+							ui.Text(strconv.Itoa(position+1) + ".").Style(s.Padding(8, 0))
+							fields := ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(12))
+							if a.compact.Get() {
+								fields.Style(s.Direction(s.Vertical), s.Align(s.Stretch), s.Basis(s.Percent(82)))
+							}
+							fields.Children(func() {
+								selectors := func() {
+									a.targetHostSelectors(host, hosts, draft, func(id int64) {
+										next := slices.Clone(draft)
+										next[position] = id
+										editing.Set(id)
+										editor.targetDraft.Set(next)
+									})
+								}
+								if !large {
+									selectors()
+									return
+								}
+								ui.Show(func() bool { return editing.Get() == id }, selectors, func() {
+									ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+										ui.Text(host.Name + " · " + a.hostGroupLabel(host.Group)).Style(s.SingleLine(true)).TooltipTruncated()
+										ui.Text(host.User+"@"+host.NetworkAddress()).Style(muted, s.SingleLine(true)).TooltipTruncated()
+									})
+								})
+							})
+							controls := ui.Row().Style(s.Gap(4), s.Justify(s.End))
+							if a.compact.Get() {
+								controls.Style(s.Width(s.Fill))
+							}
+							controls.Children(func() {
+								if large {
+									a.toggleIcon(ui.ButtonBase().Style(ghostStyle), "edit", "check", func() bool { return editing.Get() == id }, func() string {
+										if editing.Get() == id {
+											return a.t("完成编辑", "Done editing")
+										}
+										return a.t("更换主机", "Replace host")
+									}).Disabled(a.projectChangesBlocked).OnClick(func() {
+										if editing.Get() == id {
+											editing.Set(0)
+										} else {
+											editing.Set(id)
+										}
+									})
+								}
+								projectRowButton(projectUp, func() string { return a.t("上移", "Move up") }).
+									Disabled(func() bool { return len(terms) > 0 || position == 0 || a.projectChangesBlocked() }).
+									OnClick(func() {
+										next := slices.Clone(draft)
+										next[position-1], next[position] = next[position], next[position-1]
+										editor.targetDraft.Set(next)
+									})
+								projectRowButton(projectDown, func() string { return a.t("下移", "Move down") }).Disabled(func() bool { return len(terms) > 0 || position == len(draft)-1 || a.projectChangesBlocked() }).OnClick(func() {
+									next := slices.Clone(draft)
+									next[position], next[position+1] = next[position+1], next[position]
+									editor.targetDraft.Set(next)
+								})
+								projectRowButton(projectRemove, func() string { return a.t("移除", "Remove") }).Disabled(a.projectChangesBlocked).
+									OnClick(func() { editor.targetDraft.Set(slices.Delete(slices.Clone(draft), position, position+1)) })
+							})
+						})
+					}
+					if !found {
+						ui.Text(a.t("没有匹配的主机", "No matching hosts")).Style(muted)
+					}
+				})
+			}
+			if large {
+				ui.ScrollView().Style(s.MaxHeight(400), s.Width(s.Fill)).Children(list)
+			} else if len(draft) > 0 {
+				list()
+			}
+			if len(hosts) > hostPickerThreshold {
+				return
+			}
 			a.secondaryIcon("plus", "添加目标", "Add target").Style(s.AlignSelf(s.Start)).Disabled(func() bool { return a.projectChangesBlocked() || len(available) == 0 }).PopoverMenuButton(func(menu *ui.Menu) {
 				for _, host := range available {
 					menu.Item(a.hostGroupLabel(host.Group) + " · " + host.Name + " · " + host.NetworkAddress()).OnClick(func() { editor.targetDraft.Set(append(slices.Clone(draft), host.ID)) })
@@ -79,6 +171,14 @@ func (a *App) projectTargetForm(editor *projectEditor) {
 			return a.t("目标绑定只保存在本机，项目配置文件不含主机信息。", "Target bindings are stored locally, outside the project file.")
 		}).Style(muted, s.Background(s.Palette.Surface), s.Padding(12, 16), s.Radius(6))
 	})
+}
+
+func unboundHosts(hosts []localstate.Host, bound []int64) []localstate.Host {
+	used := make(map[int64]bool, len(bound))
+	for _, id := range bound {
+		used[id] = true
+	}
+	return slices.DeleteFunc(slices.Clone(hosts), func(host localstate.Host) bool { return used[host.ID] })
 }
 
 // 每台主机只能绑定一次，切换分组时排除其他行已选的主机。

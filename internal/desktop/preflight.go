@@ -11,11 +11,45 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/huagelong/devingPanel/internal/hostcheck"
 	"github.com/huagelong/devingPanel/internal/localstate"
 	"github.com/huagelong/devingPanel/internal/projectconfig"
 )
+
+func runPreflightStage(ctx context.Context, batch []batchTarget, stage string, inspect func(context.Context, batchTarget) releaseCheck, report func(int, bool)) {
+	type outcome struct {
+		index int
+		check releaseCheck
+	}
+	results := make(chan outcome, 4)
+	active := 0
+	receive := func() {
+		result := <-results
+		batch[result.index].Check = result.check
+		active--
+		report(result.index, false)
+	}
+	for index, target := range batch {
+		if stage != "environment" && target.Check.phase != "ready" {
+			continue
+		}
+		if active == cap(results) {
+			receive()
+		}
+		active++
+		report(index, true)
+		go func() {
+			request, cancel := context.WithTimeout(ctx, 40*time.Second)
+			defer cancel()
+			results <- outcome{index, inspect(request, target)}
+		}()
+	}
+	for active > 0 {
+		receive()
+	}
+}
 
 type releaseCheck struct {
 	phase       string

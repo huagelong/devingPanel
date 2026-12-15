@@ -238,7 +238,7 @@ func (a *App) registrySettings() {
 				dialogWarning(a.t("移除后，发布将使用 SSH 直传。", "Releases will use SSH transfer after removal."), "")
 			},
 			actions: func() {
-				a.primaryIcon("delete", "确认移除", "Confirm removal").Style(destructiveAction).Disabled(locked).OnClick(func() { remove.Set(false); save("remove") })
+				a.namedAction(ui.PrimaryButton(""), "delete", func() string { return a.t("确认移除", "Confirm removal") }).Style(destructiveAction).Disabled(locked).OnClick(func() { remove.Set(false); save("remove") })
 			},
 		})
 	})
@@ -264,7 +264,7 @@ func (a *App) registryReviewAction(task localstate.ReleaseTask) {
 				}).Style(muted)
 			},
 			actions: func() {
-				a.primaryIcon("check", "确认结束", "Confirm finish").Disabled(a.releaseWorkInProgress).OnClick(func() {
+				a.namedAction(ui.PrimaryButton(""), "check", func() string { return a.t("确认结束", "Confirm finish") }).Disabled(a.releaseWorkInProgress).OnClick(func() {
 					if a.store == nil || a.releaseWorkInProgress() {
 						return
 					}

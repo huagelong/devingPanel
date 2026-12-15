@@ -46,6 +46,7 @@ func (a *App) hostCollectionSettings() {
 						message.Set(a.t("无法保存采集间隔，请重试。", "Could not save the collection interval. Try again."))
 						previous := slices.Index(presets, a.resourceInterval.Peek())
 						if selected.Peek() != options[len(presets)] {
+							custom.Set(strconv.Itoa(a.resourceInterval.Peek()))
 							if previous < 0 {
 								previous = len(presets)
 							}

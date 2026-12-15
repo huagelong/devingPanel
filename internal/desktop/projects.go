@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -24,6 +23,7 @@ type projectMessage uint8
 const (
 	projectNoMessage projectMessage = iota
 	projectDatabaseError
+	projectRelinkError
 	projectPickerError
 	projectConfigError
 	projectChanged
@@ -307,7 +307,7 @@ func (a *App) projectSaveAllControls(editor *projectEditor, blockLeaving func() 
 			}
 			ui.Text(func() string {
 				if editor.tab.Get() == "environment" {
-					return a.t("Ctrl+S 校验变量名。环境变量请单独保存。", "Ctrl+S validates variable names. Save variables separately.")
+					return a.t("Ctrl+S 校验当前变量。环境变量请单独保存。", "Ctrl+S validates the current variable. Save it separately.")
 				}
 				if editor.record.ID == 0 {
 					return a.t("首次保存会创建项目配置。全部保存也会保存本机目标绑定。", "The first save creates the project configuration. Save all also saves local target bindings.")
@@ -320,18 +320,18 @@ func (a *App) projectSaveAllControls(editor *projectEditor, blockLeaving func() 
 			case "environment":
 				validate := func() {
 					form := &editor.environment
-					if form.expanded.Get() && !validEnvironmentName(strings.TrimSpace(form.name.Get())) {
-						form.message.Set(a.t("请检查变量名。名称可能为空、格式错误或为发布保留。", "Check the name. It may be empty, invalid or reserved."))
-						return
+					if !form.expanded.Get() {
+						form.message.Set(a.t("请先添加或编辑一个变量。", "Add or edit a variable first."))
+					} else if a.validVariableDraft(form, form.scope.Get()) {
+						form.message.Set(a.t("变量校验通过。请单独保存变量。", "Variable validated. Save it separately."))
 					}
-					form.message.Set(a.t("变量名校验通过。", "Variable names validated."))
 				}
 				ui.Shortcut(ui.Cmd, ui.KeyS, func() {
 					if !a.projectChangesBlocked() {
 						validate()
 					}
 				})
-				a.primaryIcon("verify", "校验变量名", "Validate variable names").Disabled(a.projectChangesBlocked).OnClick(validate)
+				a.primaryIcon("verify", "校验变量", "Validate variable").Disabled(a.projectChangesBlocked).OnClick(validate)
 			case "build":
 				a.projectBuildActionsBar(editor)
 			case "compose":
@@ -355,7 +355,7 @@ func (a *App) projectSaveAllControls(editor *projectEditor, blockLeaving func() 
 
 func (e *projectEditor) dirty() bool {
 	return e.yamlDirty() || !slices.Equal(e.targets.Get(), e.targetDraft.Get()) ||
-		e.environment.name.Get() != "" || e.environment.value.Get() != ""
+		e.environment.dirty()
 }
 
 func (e *projectEditor) yamlDirty() bool {
@@ -453,8 +453,10 @@ func (a *App) projectFeedback() {
 				return a.t("无法打开目标主机确认框，请重试。", "Could not open the target host confirmation. Try again.")
 			case projectIndexAfterYAML:
 				return a.t("项目 YAML 已保存。本机项目索引保存失败，请重试。", "Project YAML was saved. Could not save the local project index. Try again.")
+			case projectRelinkError:
+				return a.t("关联失败。请检查新目录是否已关联其他项目，或重新打开项目。", "Could not relink. Check whether another project uses this folder or reopen the project.")
 			case projectMissing:
-				return a.t("找不到 devingpanel.yaml 或项目目录，请检查路径。", "Could not find devingpanel.yaml or the project directory. Check the path.")
+				return a.t("找不到 devingpanel.yaml 或项目目录。项目已移动时，请右键项目选择「重新关联目录」。", "Could not find devingpanel.yaml or the project folder. If it moved, right-click the project and choose Relink folder.")
 			case projectConfigError:
 				return a.t(a.projects.detail.Get(), "Could not read or save the project. Check the YAML, Dockerfile, and Compose paths and configuration.")
 			default:
@@ -469,7 +471,11 @@ func (a *App) importProject() {
 }
 
 func (a *App) pickProjectDirectory(draft *projectEditor) {
-	if a.projectChangesBlocked() || a.store == nil {
+	a.selectProjectDirectory(draft, nil)
+}
+
+func (a *App) selectProjectDirectory(draft *projectEditor, previous *localstate.Project) {
+	if a.projectChangesBlocked() || a.store == nil || previous != nil && a.unsavedProject() {
 		return
 	}
 	a.projects.operation.Set(a.t("正在选择项目目录", "Selecting project folder"))
@@ -482,6 +488,9 @@ func (a *App) pickProjectDirectory(draft *projectEditor) {
 	if draft != nil {
 		options.DefaultPath = draft.record.Directory
 	}
+	confirmation := mygo.MessageOptions{Parent: a.window, Title: a.t("重新关联项目目录？", "Relink project folder?"),
+		Detail:  a.t("保留主机绑定、环境变量和发布历史。请确认新目录中的项目可信。", "Keeps host bindings, variables and release history. Verify that you trust the new project."),
+		Buttons: []string{a.t("取消", "Cancel"), a.t("确认关联", "Relink")}}
 	store := a.store
 	go func() {
 		paths, err := mygo.Dialog.Open(options)
@@ -509,9 +518,37 @@ func (a *App) pickProjectDirectory(draft *projectEditor) {
 			a.finishProjectError(err)
 			return
 		}
+		if previous != nil {
+			confirmation.Message = manifest.Name + "\n" + previous.Directory + "\n→ " + directory
+			reply, confirmErr := a.confirmAction(confirmation, "folder")
+			if confirmErr != nil || reply.Button != 1 {
+				a.finishProject(nil, projectNoMessage, "")
+				return
+			}
+			if _, current, loadErr := projectconfig.Load(directory); loadErr != nil || !slices.Equal(current, baseline) {
+				a.finishProject(nil, projectChanged, "")
+				return
+			}
+		}
 		ctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
 		defer cancel()
-		record, err := store.ImportProject(ctx, directory)
+		var record localstate.Project
+		if previous != nil {
+			record, err = store.RelocateProject(ctx, *previous, directory)
+			if err != nil {
+				a.finishProject(nil, projectRelinkError, "")
+				return
+			}
+			mygo.RunOnMain(func() {
+				if a.release.project.Peek().ID == record.ID {
+					a.release.project.Set(projectSummary{Project: record, name: manifest.Name})
+					a.release.review.Set(nil)
+					a.release.step.Set(releaseProjectStep)
+				}
+			})
+		} else {
+			record, err = store.ImportProject(ctx, directory)
+		}
 		if err != nil {
 			a.finishProject(nil, projectDatabaseError, "")
 			return

@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"slices"
 	"strconv"
@@ -55,18 +56,20 @@ type releasePageState struct {
 }
 
 type releaseReview struct {
-	projectName  string
-	tag          string
-	commit       string
-	host         localstate.Host
-	check        releaseCheck
-	source       []byte
-	batch        []batchTarget
-	parallelism  int
-	mixed        bool
-	boundIDs     []int64
-	omittedHosts []string
-	registry     localstate.RegistrySettings
+	reuseConfirmed *ui.Signal[bool]
+	freshTag       bool
+	projectName    string
+	tag            string
+	commit         string
+	host           localstate.Host
+	check          releaseCheck
+	source         []byte
+	batch          []batchTarget
+	parallelism    int
+	mixed          bool
+	boundIDs       []int64
+	omittedHosts   []string
+	registry       localstate.RegistrySettings
 }
 
 func newReleasePageState() releasePageState {
@@ -280,7 +283,9 @@ func (a *App) releaseProjects() {
 				})
 				ui.Column().Style(columnWidth, s.MinWidth(0)).Children(func() {
 					ui.Column().Style(s.Gap(4), s.Padding(8, 12), s.Radius(6), s.Background(s.Palette.Surface)).Children(func() {
-						ui.Text(func() string { return a.t("发布标识", "Release tag") })
+						ui.Text(func() string {
+							return a.t("预计发布标识，以确认页为准", "Estimated tag, finalized at review")
+						})
 						ui.DynamicOn(project, func(entry projectSummary) {
 							manifest, _, err := projectconfig.Load(entry.Directory)
 							if err != nil {
@@ -358,37 +363,41 @@ func (a *App) prepareReleaseTargets(project projectSummary, targets []localstate
 func (a *App) releaseTargets() {
 	ui.Dynamic(func() {
 		targets := a.release.targets.Get()
-		for _, target := range targets {
-			checked := ui.NewSignal(false)
-			ui.Effect(func() { checked.Set(slices.Contains(a.release.batchHosts.Get(), target)) })
-			ui.Checkbox(checked, target.Name+" · "+target.NetworkAddress()).
-				Disabled(a.release.busy).OnChange(func() {
-				selection := a.release.batchHosts.Get()
-				ordered := make([]localstate.Host, 0, len(selection)+1)
-				for _, host := range targets {
-					if host.ID == target.ID {
-						if checked.Get() {
-							ordered = append(ordered, host)
-						}
-					} else if slices.Contains(selection, host) {
-						ordered = append(ordered, host)
-					}
-				}
-				a.setReleaseBatchTargets(ordered)
-			})
-		}
 		if len(targets) == 0 {
 			a.notice("请在项目的「目标主机」中保存绑定。", "Save a host under the project's Target hosts tab.")
+			return
 		}
-		ui.Text(func() string {
-			count := strconv.Itoa(len(a.release.batchHosts.Get()))
-			return a.t("已选 "+count+" 台", count+" selected")
-		}).Style(muted)
-		if len(targets) > 1 {
+		byID := make(map[int64]localstate.Host, len(targets))
+		for _, host := range targets {
+			byID[host.ID] = host
+		}
+		a.hostPicker(targets, func() []int64 {
+			batch := a.release.batchHosts.Get()
+			ids := make([]int64, len(batch))
+			for index, host := range batch {
+				ids[index] = host.ID
+			}
+			return ids
+		}, func(ids []int64) {
+			ordered := make([]localstate.Host, 0, len(ids))
+			for _, id := range ids {
+				ordered = append(ordered, byID[id])
+			}
+			a.setReleaseBatchTargets(ordered)
+		}, a.release.busy.Get)
+		if len(targets) <= hostPickerThreshold {
+			ui.Text(func() string {
+				count := strconv.Itoa(len(a.release.batchHosts.Get()))
+				return a.t("已选 "+count+" 台", count+" selected")
+			}).Style(muted)
+		}
+		if len(targets) > 1 && len(targets) <= hostPickerThreshold {
 			a.secondaryIcon("all", "按绑定顺序选择全部主机", "Select all hosts in binding order").
 				Disabled(a.release.busy).Style(s.AlignSelf(s.Start)).OnClick(func() {
 				a.setReleaseBatchTargets(slices.Clone(targets))
 			})
+		}
+		if len(targets) > 1 {
 			ui.Dynamic(func() {
 				selection := a.release.batchHosts.Get()
 				if len(selection) < 2 {
@@ -435,6 +444,10 @@ func (a *App) releaseProjectDirty(projectID int64) bool {
 }
 
 func (a *App) reviewRelease() {
+	a.reviewReleaseVersion(false)
+}
+
+func (a *App) reviewReleaseVersion(fresh bool) {
 	if a.releaseWorkInProgress() || !a.dockerReady() {
 		return
 	}
@@ -499,71 +512,74 @@ func (a *App) reviewRelease() {
 			return
 		}
 		checks := make([]preflightCheck, len(selectedBatch))
-		report := func(stage string, index int) {
-			update := &preflightProgress{stage: stage, index: index, checks: slices.Clone(checks)}
-			mygo.RunOnMain(func() { a.release.preflight.Set(update) })
+		if fresh {
+			tag = tag[:min(104, len(tag))] + "-new-" + rand.Text()[:10]
 		}
-		inspect := func(index int, target localstate.Host, mixed bool) releaseCheck {
-			stage := "environment"
-			if mixed {
-				stage = "platform"
-			}
-			report(stage, index)
-			result := checkRelease(ctx, store, project.Project, manifest, target, tag, mixed)
-			checks[index] = preflightCheck{phase: result.phase, status: result.status, skippedTags: result.phase != "ready"}
-			return result
-		}
-		verifyTags := func(index int, target localstate.Host, result *releaseCheck) {
-			if checks[index].skippedTags {
-				return
-			}
-			report("tags", index)
-			result.phase = checkReleaseTags(ctx, store, target, result)
-			checks[index] = preflightCheck{phase: result.phase, status: result.status}
-		}
-		check := inspect(0, host, false)
 		registry, err := store.RegistrySettings(ctx)
 		if err != nil {
 			a.finishReleaseReview(nil, "registry-settings")
 			return
 		}
-		if registry.Enabled && !registryMatchesImages(registry, check.images) {
-			a.finishReleaseReview(nil, "registry-image")
-			return
-		}
 		if !registry.Enabled {
 			registry = localstate.RegistrySettings{}
 		}
-		review := &releaseReview{projectName: manifest.Name, tag: tag, commit: commit, host: host, check: check, source: source, parallelism: parallelism, registry: registry}
+		review := &releaseReview{projectName: manifest.Name, tag: tag, commit: commit, host: host, source: source, parallelism: parallelism, registry: registry, freshTag: fresh}
 		review.boundIDs = targets
 		review.omittedHosts = omittedReleaseHosts(targets, hosts, host, selectedBatch)
-		if len(selectedBatch) > 1 {
-			review.batch = append(review.batch, batchTarget{Host: host, Check: check})
-			for offset, target := range selectedBatch[1:] {
-				if !slices.Contains(targets, target.ID) || !slices.Contains(hosts, target) {
-					a.finishReleaseReview(nil, "target")
-					return
-				}
-				targetCheck := inspect(offset+1, target, false)
-				review.batch = append(review.batch, batchTarget{Host: target, Check: targetCheck})
+		batch := make([]batchTarget, len(selectedBatch))
+		for index, target := range selectedBatch {
+			if !slices.Contains(targets, target.ID) || !slices.Contains(hosts, target) || index == 0 && target != host {
+				a.finishReleaseReview(nil, "target")
+				return
 			}
-			review.mixed = slices.ContainsFunc(review.batch, func(target batchTarget) bool {
-				return target.Check.phase == "ready" && target.Check.platform != check.platform
+			batch[index].Host = target
+		}
+		runStage := func(stage string) {
+			runPreflightStage(a.ctx, batch, stage, func(request context.Context, target batchTarget) releaseCheck {
+				if stage == "tags" {
+					target.Check.phase = checkReleaseTags(request, store, target.Host, &target.Check)
+					return target.Check
+				}
+				return checkRelease(request, store, project.Project, manifest, target.Host, tag, stage == "platform")
+			}, func(index int, active bool) {
+				result := batch[index].Check
+				checks[index] = preflightCheck{phase: result.phase, status: result.status, active: active, tagsDone: stage == "tags" && !active, skippedTags: stage != "tags" && !active && result.phase != "ready"}
+				update := &preflightProgress{stage: stage, index: -1, checks: slices.Clone(checks)}
+				mygo.RunOnMain(func() { a.release.preflight.Set(update) })
 			})
-			if review.mixed {
-				for index, target := range review.batch {
-					if target.Check.phase == "ready" {
-						review.batch[index].Check = inspect(index, target.Host, true)
-					}
+		}
+		runStage("environment")
+		platform := ""
+		for _, target := range batch {
+			if target.Check.phase == "ready" {
+				if platform != "" && platform != target.Check.platform {
+					review.mixed = true
 				}
+				platform = target.Check.platform
 			}
-			for index := range review.batch {
-				target := &review.batch[index]
-				verifyTags(index, target.Host, &target.Check)
+		}
+		if review.mixed {
+			runStage("platform")
+		}
+		runStage("tags")
+		review.check = batch[0].Check
+		if len(batch) > 1 {
+			review.batch = batch
+		}
+		if registry.Enabled && reviewReady(review) {
+			var images []string
+			for _, target := range batch {
+				images = append(images, target.Check.images...)
 			}
-			review.check = review.batch[0].Check
-		} else {
-			verifyTags(0, review.host, &review.check)
+			update := &preflightProgress{stage: "registry", index: -1, checks: slices.Clone(checks)}
+			mygo.RunOnMain(func() { a.release.preflight.Set(update) })
+			request, done := context.WithTimeout(a.ctx, 40*time.Second)
+			phase := preflightRegistry(request, registry, images)
+			done()
+			if phase != "" {
+				a.finishReleaseReview(nil, phase)
+				return
+			}
 		}
 		a.finishReleaseReview(review, "")
 	}()
@@ -571,6 +587,9 @@ func (a *App) reviewRelease() {
 
 func (a *App) finishReleaseReview(review *releaseReview, message string) {
 	mygo.RunOnMain(func() {
+		if review != nil {
+			review.reuseConfirmed = ui.NewSignal(false)
+		}
 		a.release.review.Set(review)
 		a.release.message.Set(message)
 		a.release.preflight.Set(nil)
@@ -590,6 +609,11 @@ func (a *App) releaseConfirmation() {
 		})
 	})
 	ui.Row().Style(releaseActionBar).Children(func() {
+		ui.Show(func() bool {
+			return !a.release.adjustingTargets.Get() && !a.release.busy.Get() && (a.release.review.Get() != nil || a.release.message.Get() == "registry-tag")
+		}, func() {
+			a.namedAction(ui.Button(""), "refresh", func() string { return a.t("换新标签", "New tag") }).OnClick(func() { a.reviewReleaseVersion(true) })
+		})
 		a.toolIcon("back", "上一步", "Back").Disabled(a.release.busy).OnClick(func() {
 			a.release.message.Set("")
 			a.release.step.Set(releaseProjectStep)
@@ -622,7 +646,7 @@ func (a *App) releaseConfirmation() {
 				return a.t("开始发布", "Start release")
 			}).
 				Disabled(func() bool {
-					return a.releaseWorkInProgress() || !a.dockerReady() || !reviewReady(a.release.review.Get())
+					return a.releaseWorkInProgress() || !a.dockerReady() || !releaseApproved(a.release.review.Get())
 				}).OnClick(a.startLocalBuild)
 		})
 	})
@@ -649,8 +673,17 @@ func (a *App) releaseScopeNotice(selected int, omitted []string) {
 	ui.Column().Style(panel, s.Gap(4)).Children(func() {
 		count := strconv.Itoa(selected) + "/" + strconv.Itoa(selected+len(omitted))
 		ui.Text(func() string { return a.t("本次发布范围 "+count+" 台", "Release scope "+count+" hosts") }).Style(section)
-		for _, host := range omitted {
-			ui.Text(func() string { return host + " · " + a.t("本次未选 · 未发布", "Not selected · not deployed") })
+		list := func() {
+			ui.Column().Style(s.Gap(4)).Children(func() {
+				for _, host := range omitted {
+					ui.Text(func() string { return host + " · " + a.t("本次未选 · 未发布", "Not selected · not deployed") })
+				}
+			})
+		}
+		if len(omitted) > 5 {
+			ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(132)).Children(list)
+		} else {
+			list()
 		}
 	})
 }
@@ -673,6 +706,8 @@ func (a *App) releaseError(phase string) string {
 		return a.t("请先保存或放弃该项目的草稿。", "Save or discard the project's draft first.")
 	case "backup-review":
 		return a.t("请先在项目页确认已复核恢复的项目。", "Confirm the restored project review before releasing.")
+	case "registry-login":
+		return a.t("仓库登录失败，请检查地址和凭据。", "Registry login failed. Check the address and credentials.")
 	case "registry-settings":
 		return a.t("镜像仓库配置已变更或不可用，请重新确认发布。", "Registry settings changed or are unavailable. Review the release again.")
 	case "registry-image":

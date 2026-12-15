@@ -61,7 +61,7 @@ func (a *App) diskCleanupEstimates(rows []dockerDiskUsage) {
 	}
 	resources := [][2]string{
 		{a.t("资源", "Resource"), a.t("预估可回收", "Est. reclaimable")},
-		{a.t("悬空镜像", "Dangling images"), amounts["Images"]},
+		{a.t("未使用镜像（估算）", "Unused images (estimate)"), amounts["Images"]},
 		{a.t("停止容器", "Stopped containers"), amounts["Containers"]},
 		{a.t("未使用网络", "Unused networks"), "—"},
 		{a.t("构建缓存", "Build cache"), amounts["Build Cache"]},

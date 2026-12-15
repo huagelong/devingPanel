@@ -153,8 +153,14 @@ func (a *App) containerLogPanel(target containerLogTarget) {
 				}
 			})
 
-			for _, action := range []containerAction{containerStop, containerRestart} {
+			for _, action := range []containerAction{containerStart, containerStop, containerRestart} {
+				if !containerActionAllowed(target.container.State, action) {
+					continue
+				}
 				icon := "stop"
+				if action == containerStart {
+					icon = "start"
+				}
 				if action == containerRestart {
 					icon = "refresh"
 				}

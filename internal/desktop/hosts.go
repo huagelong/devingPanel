@@ -349,6 +349,8 @@ func (a *App) hostErrorLabel(message string) string {
 		return a.hostGroupIssue(message)
 	}
 	switch message {
+	case "storage-failed":
+		return a.t("本机监控数据读写失败", "Local monitoring storage failed")
 	case "sample-failed":
 		return a.t("资源采样失败", "Resource sampling failed")
 	case "invalid":
@@ -501,7 +503,9 @@ func (a *App) runHostCheck(form *hostForm, host localstate.Host) {
 		}
 		at := time.Now()
 		if form.testOnly && a.store != nil {
-			saveObservation(a.ctx, a.store, host, result.Status, at)
+			if saveObservation(a.ctx, a.store, host, result.Status, at) != nil {
+				message = "storage-failed"
+			}
 		}
 		mygo.RunOnMain(func() {
 			if form.testOnly {
@@ -699,6 +703,9 @@ func (a *App) saveHost(form *hostForm) {
 }
 
 func (a *App) updateHostEntry(host localstate.Host) {
+	if target := a.containerLog.Get(); target != nil && target.host.ID == host.ID && target.host != host {
+		a.containerLog.Set(nil)
+	}
 	entries := slices.Clone(a.hosts.entries.Get())
 	index := slices.IndexFunc(entries, func(existing localstate.Host) bool { return existing.ID == host.ID })
 	if index < 0 {

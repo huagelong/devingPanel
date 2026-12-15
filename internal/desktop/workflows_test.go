@@ -28,7 +28,7 @@ printf '#!/bin/sh\necho "fpr:::::::::invalid:"\n' > /tmp/tools/gpg
 `
 	command := exec.CommandContext(t.Context(), "docker", "run", "--rm", "--network=none", "--read-only", "--tmpfs=/tmp:exec", "--tmpfs=/run", "debian:13-slim", "sh", "-c", setup+installDocker, "install", "https://example.invalid", "example.invalid")
 	output, err := command.CombinedOutput()
-	if err == nil || command.ProcessState == nil || command.ProcessState.ExitCode() != 1 || strings.TrimSpace(string(output)) != "curl" {
+	if err == nil || command.ProcessState == nil || command.ProcessState.ExitCode() != 46 || strings.TrimSpace(string(output)) != "curl" {
 		t.Fatalf("expected rejection after key retrieval and before apt: %v, %s", err, output)
 	}
 }

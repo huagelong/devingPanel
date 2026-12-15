@@ -89,7 +89,14 @@ func (a *App) lockScreen() {
 	a.hosts.form.Set(nil)
 	a.hosts.groupDialog.Set(nil)
 	if editor := a.projects.editor.Peek(); editor != nil && editor.environment.value != nil {
-		editor.environment.resetDraft()
+		form := &editor.environment
+		form.showValue.Set(false)
+		if original, _ := form.original(); form.sensitive.Get() || original.CredentialRef != "" {
+			if form.value.Get() != "" {
+				form.value.Set("")
+				form.message.Set(a.t("锁屏已清除敏感草稿值，请重新输入。", "Screen lock cleared the sensitive draft value. Enter it again."))
+			}
+		}
 	}
 	a.projects.creationName.Set(nil)
 	a.hosts.terminal.Set(nil)
@@ -351,7 +358,7 @@ func (a *App) securitySettings() {
 						if action == "disable" {
 							a.namedAction(ui.PrimaryButton(""), "unlock", func() string { return a.t("确认关闭锁屏", "Disable screen lock") }).Style(destructiveAction).Disabled(disabled).OnClick(save)
 						} else {
-							a.primaryIcon("save", "确认保存", "Confirm save").Disabled(disabled).OnClick(save)
+							a.namedAction(ui.PrimaryButton(""), "save", func() string { return a.t("确认保存", "Confirm save") }).Disabled(disabled).OnClick(save)
 						}
 					},
 				})

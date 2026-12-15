@@ -56,7 +56,21 @@ func environmentHostLabel(host localstate.Host) string {
 	return host.Name + " · " + host.User + "@" + host.NetworkAddress()
 }
 
+func (form *environmentEditor) original() (localstate.EnvironmentVariable, bool) {
+	if form.editing.Get() {
+		for _, record := range form.records.Get() {
+			if record.HostID == form.scope.Get() && record.Name == form.name.Get() {
+				return record, true
+			}
+		}
+	}
+	return localstate.EnvironmentVariable{}, false
+}
+
 func (form *environmentEditor) dirty() bool {
+	if record, found := form.original(); found {
+		return form.sensitive.Get() != (record.CredentialRef != "") || form.value.Get() != record.Value
+	}
 	return form.name.Get() != "" || form.value.Get() != ""
 }
 
@@ -89,7 +103,7 @@ func (a *App) projectEnvironmentForm(editor *projectEditor) {
 			}).Style(muted)
 			ui.Text(func() string { return a.t("配置范围", "Scope") })
 			choice := ui.NewSignal(selected)
-			ui.Select(choice, options).Style(a.projectFieldStyle()).Label(func() string { return a.t("配置范围", "Scope") }).
+			hostDropdown(choice, options, len(options)-1).Style(a.projectFieldStyle()).Label(func() string { return a.t("配置范围", "Scope") }).
 				Disabled(func() bool { return a.projectChangesBlocked() || form.dirty() }).OnChange(func() { form.resetDraft(); form.scope.Set(scopes[choice.Peek()]) })
 			if !bound {
 				ui.Text(a.t("已解绑。保留的变量将在重新绑定后生效。", "Unbound. Retained variables apply again after rebinding.")).Style(muted)
@@ -190,6 +204,10 @@ func (a *App) projectEnvironmentForm(editor *projectEditor) {
 
 func (a *App) validVariableDraft(form *environmentEditor, hostID int64) bool {
 	name, value := strings.TrimSpace(form.name.Get()), form.value.Get()
+	if original, found := form.original(); found && original.CredentialRef != "" && !form.sensitive.Get() && value == "" {
+		form.message.Set(a.t("改为普通变量时，请重新输入要明文保存的值。", "Re-enter the value to store it as plain text."))
+		return false
+	}
 	if !validEnvironmentName(name) || strings.ContainsAny(value, "\x00\r\n") {
 		form.message.Set(a.t("请检查变量名和单行变量值。该变量名可能为发布保留。", "Check the variable name and single-line value. The name may be reserved."))
 		return false

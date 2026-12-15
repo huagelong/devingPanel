@@ -12,16 +12,18 @@ import (
 )
 
 type resourceState struct {
-	width     *ui.Signal[int]
-	temporary *ui.Signal[bool]
-	queries   [len(pageNames)]*ui.Signal[string]
-	scroll    [len(pageNames)]*ui.ScrollState
-	closed    map[string]*ui.Signal[bool]
-	projectID int64
+	quickProjects *ui.Signal[bool]
+	width         *ui.Signal[int]
+	temporary     *ui.Signal[bool]
+	queries       [len(pageNames)]*ui.Signal[string]
+	scroll        [len(pageNames)]*ui.ScrollState
+	closed        map[string]*ui.Signal[bool]
+	projectID     int64
 }
 
 func newResourceState() resourceState {
 	state := resourceState{width: ui.NewSignal(260), temporary: ui.NewSignal(false), closed: map[string]*ui.Signal[bool]{}}
+	state.quickProjects = ui.NewSignal(false)
 	for index := range state.queries {
 		state.queries[index] = ui.NewSignal("")
 		state.scroll[index] = ui.NewScrollState()
@@ -101,8 +103,31 @@ func (a *App) resourcePane(drawer bool) {
 					}
 				})
 				query := a.resources.queries[dest]
+				split := func() bool {
+					return dest == overview && len(a.hosts.entries.Get()) > 0 && len(a.projects.entries.Get()) > 0 && len(a.hosts.entries.Get())+len(a.projects.entries.Get()) > 10
+				}
+				projectTab := a.resources.quickProjects
+				ui.Show(split, func() {
+					ui.Row().Style(s.Gap(10), s.Wrap(true), s.Align(s.Center)).Children(func() {
+						underlineTab(func() string { return fmt.Sprintf(a.t("主机 %d", "Hosts %d"), len(a.hosts.entries.Get())) }, func() bool { return !projectTab.Get() }, func() { projectTab.Set(false); a.resources.scroll[dest].ScrollTo(0, 0) })
+						underlineTab(func() string { return fmt.Sprintf(a.t("项目 %d", "Projects %d"), len(a.projects.entries.Get())) }, projectTab.Get, func() { projectTab.Set(true); a.resources.scroll[dest].ScrollTo(0, 0) })
+					})
+				})
 				if dest != settings {
-					ui.TextInput(query).Placeholder(func() string { return a.t("搜索名称或地址", "Search name or address") }).Style(s.Height(34), s.Width(s.Fill))
+					a.inventorySearch(query, func() string {
+						if dest == projects || dest == deploy || split() && projectTab.Get() {
+							return a.t("搜索项目名或路径", "Project name or path")
+						}
+						if dest == overview && !split() {
+							return a.t("搜索主机或项目", "Hosts or projects")
+						}
+						return a.t("搜索主机、分组或地址", "Host, group or address")
+					})
+					ui.Watch(query.Get, func(current, previous string) {
+						if current != previous {
+							a.resources.scroll[dest].ScrollTo(0, 0)
+						}
+					})
 				}
 				ui.ScrollView().TrackScroll(a.resources.scroll[dest]).Style(s.Grow(1), s.MinHeight(0)).Children(func() {
 					ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
@@ -118,10 +143,15 @@ func (a *App) resourcePane(drawer bool) {
 								a.menuOpen.Set(false)
 							})
 						}
-						if dest == overview || dest == hosts || dest == containers {
+						if dest == overview {
+							ui.Show(func() bool { return !split() || !projectTab.Get() }, func() { a.hostResources(dest, query) })
+							ui.Show(func() bool { return !split() || projectTab.Get() }, func() { a.projectResources(dest, query) })
+							return
+						}
+						if dest == hosts || dest == containers {
 							a.hostResources(dest, query)
 						}
-						if dest == overview || dest == projects || dest == deploy {
+						if dest == projects || dest == deploy {
 							a.projectResources(dest, query)
 						}
 					})
@@ -192,7 +222,43 @@ func selectedHostRecord(entries []localstate.Host, id int64) localstate.Host {
 	return localstate.Host{}
 }
 
+func (a *App) inventorySearch(query *ui.Signal[string], label func() string) {
+	ui.Row().Style(s.Gap(4), s.Align(s.Center), s.MinWidth(0)).Children(func() {
+		input := ui.TextInput(query).Placeholder(label).Label(label).Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Height(36))
+		ui.Show(func() bool { return query.Get() != "" }, func() {
+			a.toolIcon("filterOff", "清除搜索", "Clear search").OnClick(func() { query.Set(""); input.Focus() })
+		})
+	})
+}
+
+func matchesInventory(text string, terms []string) bool {
+	if len(terms) == 0 {
+		return true
+	}
+	text = strings.ToLower(text)
+	for _, term := range terms {
+		if !strings.Contains(text, term) {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *App) matchesHost(host localstate.Host, terms []string) bool {
+	return matchesInventory(host.Name+" "+host.NetworkAddress()+" "+host.User+" "+a.hostGroupLabel(host.Group), terms)
+}
+
 func (a *App) hostResources(dest page, query *ui.Signal[string]) {
+	selectedID := ui.NewMemo(func() int64 {
+		if dest == overview {
+			return 0
+		}
+		id := a.hosts.detailID.Get()
+		if dest == containers {
+			id = a.containerHost.Get()
+		}
+		return selectedHostRecord(a.hosts.entries.Get(), id).ID
+	})
 	ui.Dynamic(func() {
 		if a.dataStatus.Get() == "loading" {
 			a.loadingRows("正在读取主机", "Loading hosts", 3)
@@ -204,10 +270,11 @@ func (a *App) hostResources(dest page, query *ui.Signal[string]) {
 		}
 		entries := a.hosts.entries.Get()
 		filter := strings.ToLower(strings.TrimSpace(query.Get()))
+		terms := strings.Fields(filter)
 		groups := map[string][]localstate.Host{}
 		var names []string
 		for _, host := range entries {
-			if !strings.Contains(strings.ToLower(host.Name+" "+host.NetworkAddress()+" "+host.User+" "+a.hostGroupLabel(host.Group)), filter) {
+			if !a.matchesHost(host, terms) {
 				continue
 			}
 			name := normalizedHostGroup(host.Group)
@@ -218,7 +285,7 @@ func (a *App) hostResources(dest page, query *ui.Signal[string]) {
 		}
 		if dest == hosts {
 			for _, name := range a.hosts.groups.Get() {
-				if len(groups[name]) == 0 && strings.Contains(strings.ToLower(name), filter) {
+				if len(groups[name]) == 0 && matchesInventory(name, terms) {
 					names = append(names, name)
 				}
 			}
@@ -249,6 +316,9 @@ func (a *App) hostResources(dest page, query *ui.Signal[string]) {
 				closed = ui.NewSignal(false)
 				a.resources.closed[name] = closed
 			}
+			if filter != "" {
+				closed = ui.NewSignal(false)
+			}
 			ui.ButtonBase().Label(label).Style(ghostStyle, s.Justify(s.Start), s.Padding(0, 6)).OnClick(func() { closed.Set(!closed.Peek()) }).Children(func() {
 				ui.Icon(projectDown).Style(s.Width(13), s.Height(13), s.Rotate(func() float32 {
 					if closed.Get() {
@@ -260,20 +330,13 @@ func (a *App) hostResources(dest page, query *ui.Signal[string]) {
 			})
 			ui.Show(func() bool { return !closed.Get() }, func() {
 				for _, host := range groups[name] {
-					selected := func() bool {
-						if dest == overview {
-							return false
-						}
-						id := a.hosts.detailID.Get()
-						if dest == containers {
-							id = a.containerHost.Get()
-						}
-						return selectedHostRecord(entries, id).ID == host.ID
-					}
+					selected := func() bool { return selectedID.Get() == host.ID }
 					row := a.resourceRow("server", func() string { return host.Name }, func() string {
 						snapshot := (*a.hostSnapshots.Get())[host.ID]
 						status := a.t("未检测", "Unknown")
-						if snapshotOnline(snapshot) {
+						if snapshot.Status == "storage-failed" || snapshot.Status == "sample-failed" {
+							status = a.hostErrorLabel(snapshot.Status)
+						} else if snapshotOnline(snapshot) {
 							status = a.t("在线", "Online")
 						} else if snapshot.Status != "" {
 							status = a.t("离线", "Offline")
@@ -307,9 +370,23 @@ func projectName(entry projectSummary) string {
 
 func (a *App) projectResources(dest page, query *ui.Signal[string]) {
 	if dest == overview {
-		ui.Text(func() string { return a.t("项目", "Projects") }).Style(muted, s.MarginTop(12), s.Padding(0, 8))
+		ui.Show(func() bool { return len(a.hosts.entries.Get())+len(a.projects.entries.Get()) <= 10 }, func() {
+			ui.Text(func() string { return a.t("项目", "Projects") }).Style(muted, s.MarginTop(12), s.Padding(0, 8))
+		})
 	}
-	status := a.watchProjectListStatus()
+	status := a.projectStatuses
+	activeProject := ui.NewMemo(func() int64 {
+		if dest == deploy {
+			if a.release.history.Get() {
+				return a.release.historyProject.Get()
+			}
+			return a.releaseSelection(a.projects.entries.Get()).ID
+		}
+		if editor := a.projects.editor.Get(); dest == projects && editor != nil {
+			return editor.record.ID
+		}
+		return 0
+	})
 	ui.Dynamic(func() {
 		if a.dataStatus.Get() == "loading" {
 			a.loadingRows("正在读取项目", "Loading projects", 2)
@@ -321,51 +398,65 @@ func (a *App) projectResources(dest page, query *ui.Signal[string]) {
 		}
 		entries := a.projects.entries.Get()
 		filter := strings.ToLower(strings.TrimSpace(query.Get()))
+		terms := strings.Fields(filter)
+		names := make(map[string]int, len(entries))
+		for _, entry := range entries {
+			names[projectName(entry)]++
+		}
 		found := false
 		for _, entry := range entries {
 			name := projectName(entry)
-			if !strings.Contains(strings.ToLower(name+" "+entry.Directory), filter) {
+			if !matchesInventory(name+" "+entry.Directory, terms) {
 				continue
 			}
 			found = true
-			selected := func() bool {
-				if dest == deploy {
-					if a.release.history.Get() {
-						return a.release.historyProject.Get() == entry.ID
-					}
-					return a.releaseSelection(entries).ID == entry.ID
-				}
-				editor := a.projects.editor.Get()
-				return dest == projects && editor != nil && editor.record.ID == entry.ID
-			}
+			selected := func() bool { return activeProject.Get() == entry.ID }
 			choose := func() {
 				if dest == deploy {
+					if a.release.history.Get() {
+						a.release.historyDetails.Set(0)
+						a.release.historyProject.Set(entry.ID)
+						a.menuOpen.Set(false)
+						return
+					}
 					a.chooseRelease(entry)
 					return
 				}
 				a.chooseProject(entry.Project)
 			}
-			row := a.resourceRow("folder", func() string { return name }, func() string {
+			label := name
+			if names[name] > 1 {
+				label += fmt.Sprintf(" · #%d", entry.ID)
+			}
+			row := a.resourceRow("folder", func() string { return label }, func() string {
+				if status == nil {
+					return entry.Directory
+				}
 				if loaded := status.Get(); loaded != nil && loaded.err == nil {
-					for _, item := range loaded.projects {
-						if item.entry.ID == entry.ID {
-							if a.projectIssue(item) == "" {
-								return fmt.Sprintf(a.t("就绪 · %d 台主机", "Ready · %d hosts"), item.targets)
-							}
-							return a.projectIssue(item)
+					if item, ok := loaded.byID[entry.ID]; ok {
+						if issue := a.projectIssue(item); issue != "" {
+							return issue
 						}
+						if names[name] > 1 {
+							return entry.Directory
+						}
+						return fmt.Sprintf(a.t("就绪 · %d 台主机", "Ready · %d hosts"), item.targets)
 					}
 				}
 				return entry.Directory
 			}, selected, choose).Tooltip(entry.Directory)
 			if dest == deploy {
-				row.Disabled(a.releaseSelectionLocked)
+				row.Disabled(func() bool { return !a.release.history.Get() && a.releaseSelectionLocked() })
 			} else {
 				row.Disabled(a.projects.busy)
 			}
 			if dest == projects {
 				row.ContextMenu(func(menu *ui.Menu) {
 					menu.Item(a.t("编辑", "Edit")).OnClick(choose)
+					menu.Item(a.t("重新关联目录", "Relink folder")).Disabled(a.projectChangesBlocked() || a.unsavedProject()).OnClick(func() {
+						a.menuOpen.Set(false)
+						a.selectProjectDirectory(nil, &entry.Project)
+					})
 					menu.Item(a.t("删除", "Delete")).Danger().Disabled(a.projectChangesBlocked() || a.releaseProjectDirty(entry.ID)).OnClick(func() { a.menuOpen.Set(false); a.requestProjectDeletion(entry, name) })
 				})
 			}

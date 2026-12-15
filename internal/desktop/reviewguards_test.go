@@ -1,0 +1,171 @@
+package desktop
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/huagelong/devingPanel/internal/hostcheck"
+	"github.com/huagelong/devingPanel/internal/localstate"
+	"github.com/huagelong/devingPanel/internal/projectconfig"
+)
+
+func TestReviewPageInteractions(t *testing.T) {
+	for _, width := range []float32{390, 1200} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			app := New(t.Context())
+			app.compact.Set(width < 768)
+			app.wide.Set(width >= 1100)
+			var hosts []localstate.Host
+			checks := map[int64]hostObservation{}
+			for index := int64(1); index <= 6; index++ {
+				host := localstate.Host{ID: index, Name: fmt.Sprintf("node-%d", index)}
+				hosts = append(hosts, host)
+				checks[index] = hostObservation{host: host, result: hostcheck.Result{Status: hostcheck.DockerMissing}}
+			}
+			app.hosts.entries.Set(hosts)
+			app.hosts.checks.Set(checks)
+			history := ui.NewSignal(&dashboardHistory{})
+			panel := ui.NewTester(func() { app.dashboardAttention(history) }, width, 800)
+			defer panel.Close()
+			if panel.HasText("node-6") || panel.Click("展开其余 2 项") != nil || !panel.HasText("node-6") || panel.Click("收起") != nil || panel.HasText("node-6") {
+				t.Fatal(panel.Texts())
+			}
+			editor := makeProjectEditor(localstate.Project{ID: 7, Directory: t.TempDir()}, projectconfig.Manifest{}, nil, nil)
+			editor.tab.Set("environment")
+			form := &editor.environment
+			form.records.Set([]localstate.EnvironmentVariable{{Name: "PORT", Value: "80"}})
+			tools := ui.NewTester(func() { app.projectSaveAllControls(editor, func() bool { return false }) }, width, 220)
+			defer tools.Close()
+			if tools.Click("校验变量") != nil || form.message.Get() != "请先添加或编辑一个变量。" {
+				t.Fatal(form.message.Get())
+			}
+			form.expanded.Set(true)
+			form.name.Set("PORT")
+			if tools.Click("校验变量") != nil || !strings.Contains(form.message.Get(), "变量名已存在") {
+				t.Fatal(form.message.Get())
+			}
+			form.name.Set("HOST")
+			form.value.Set("one\ntwo")
+			if tools.Click("校验变量") != nil || !strings.Contains(form.message.Get(), "单行") {
+				t.Fatal(form.message.Get())
+			}
+			review := &releaseReview{check: releaseCheck{phase: "ready", reused: map[string]string{"web:test": "sha256:abc"}}, reuseConfirmed: ui.NewSignal(false)}
+			version := ui.NewTester(func() { app.releaseVersionFacts(review, []string{"web"}, []string{"web:test"}, review.check.reused) }, width, 800)
+			defer version.Close()
+			if releaseApproved(review) || !version.HasText("sha256:abc") || version.Click("确认复用上述镜像") != nil || !releaseApproved(review) {
+				t.Fatal(version.Texts())
+			}
+		})
+	}
+}
+
+func TestScopedReviewRejectsSameNameElsewhere(t *testing.T) {
+	editor := makeProjectEditor(localstate.Project{ID: 1}, projectconfig.Manifest{Builds: []projectconfig.Build{{Service: "worker", Args: map[string]string{"PORT": "80"}}}}, nil, []int64{1, 2})
+	editor.reviewKeys = localstate.BackupProject{Environment: []string{"PORT"}, BuildArgs: []string{"PORT"}, Scopes: []localstate.BackupKeyScope{{Name: "PORT", HostID: 2}, {Name: "PORT", Service: "web"}}}
+	editor.environment.records.Set([]localstate.EnvironmentVariable{{Name: "PORT", HostID: 1}})
+	environment, arguments := editor.missingReviewKeys()
+	if !slices.Equal(environment, []string{"#2 / PORT"}) || !slices.Equal(arguments, []string{"web / PORT"}) {
+		t.Fatalf("scope ignored: %v %v", environment, arguments)
+	}
+	editor.environment.records.Set([]localstate.EnvironmentVariable{{Name: "PORT", HostID: 2}})
+	editor.manifest.Builds[0].Service = "web"
+	environment, arguments = editor.missingReviewKeys()
+	if len(environment)+len(arguments) != 0 {
+		t.Fatal("matched scopes still blocked")
+	}
+}
+
+func TestAttentionPriorityAndStaleCounts(t *testing.T) {
+	worst, count := attentionTask([]localstate.ReleaseTask{{Result: "started"}, {Result: "failed"}, {ID: 3, Result: "unknown"}, {Result: "success"}})
+	if worst.ID != 3 || count != 3 {
+		t.Fatalf("wrong summary %+v %d", worst, count)
+	}
+	app := New(t.Context())
+	sample := localstate.HostSnapshot{Status: "online", HostResourceSample: localstate.HostResourceSample{CollectedAt: time.Now(), RunningContainers: &count, ContainerCountCurrent: true}}
+	if !app.hasCurrentContainerCount(sample) {
+		t.Fatal("missing current count")
+	}
+	for _, status := range []string{"sample-failed", "storage-failed", "docker-denied", "network"} {
+		sample.Status = status
+		if app.hasCurrentContainerCount(sample) {
+			t.Fatalf("stale count for %s", status)
+		}
+	}
+}
+
+func TestContainerContextAndHostDraft(t *testing.T) {
+	app := New(t.Context())
+	host := localstate.Host{ID: 1}
+	app.containerLog.Set(&containerLogTarget{host: host})
+	app.selectContainerHost(2)
+	if app.containerLog.Get() != nil || containerActionAllowed("exited", containerStop) || containerActionAllowed("exited", containerRestart) || !containerActionAllowed("exited", containerStart) {
+		t.Fatal("wrong log context or action")
+	}
+	editor := makeProjectEditor(localstate.Project{ID: 1}, projectconfig.Manifest{}, nil, []int64{1})
+	app.projects.editor.Set(editor)
+	editor.environment.scope.Set(1)
+	editor.environment.name.Set("PORT")
+	app.requestHostDeletion(host)
+	if app.hosts.message.Get() == "" || editor.environment.name.Get() != "PORT" {
+		t.Fatal("missing draft protection")
+	}
+}
+
+func TestRegistryCheckIsReadOnlyAndReuseRequiresConsent(t *testing.T) {
+	config := localstate.RegistrySettings{Address: "example.invalid"}
+	images := []string{"example.invalid/site:1", "example.invalid/site:1", "example.invalid/api:1"}
+	var inspected []string
+	err := checkRegistryTags(config, images, func(args ...string) ([]byte, error) {
+		if len(args) != 3 || args[0] != "manifest" || args[1] != "inspect" {
+			t.Fatalf("unexpected command %v", args)
+		}
+		inspected = append(inspected, args[2])
+		return []byte("no such manifest: fixture"), errors.New("missing")
+	})
+	if err != nil || !slices.Equal(inspected, []string{images[0], images[2]}) {
+		t.Fatalf("registry checks %v %v", inspected, err)
+	}
+	review := &releaseReview{check: releaseCheck{phase: "ready"}, reuseConfirmed: ui.NewSignal(false), batch: []batchTarget{{Check: releaseCheck{phase: "ready", reused: map[string]string{images[0]: "existing"}}}}}
+	if releaseApproved(review) {
+		t.Fatal("reuse without confirmation")
+	}
+	review.reuseConfirmed.Set(true)
+	if !releaseApproved(review) {
+		t.Fatal("reuse blocked despite consent")
+	}
+}
+
+func TestPreflightBoundedAndOrdered(t *testing.T) {
+	batch := make([]batchTarget, 9)
+	for index := range batch {
+		batch[index].Host.ID = int64(index + 1)
+	}
+	active, peak := 0, 0
+	runPreflightStage(t.Context(), batch, "environment", func(request context.Context, target batchTarget) releaseCheck {
+		if _, ok := request.Deadline(); !ok {
+			t.Error("missing per-host deadline")
+		}
+		return releaseCheck{phase: "ready", platform: target.Host.NetworkAddress(), jumpHosts: []localstate.Host{target.Host}}
+	}, func(index int, started bool) {
+		if started {
+			active++
+			peak = max(peak, active)
+		} else {
+			active--
+		}
+	})
+	if peak != 4 || active != 0 {
+		t.Fatalf("peak %d active %d", peak, active)
+	}
+	for index, target := range batch {
+		if target.Check.jumpHosts[0].ID != int64(index+1) {
+			t.Fatal("reordered results")
+		}
+	}
+}

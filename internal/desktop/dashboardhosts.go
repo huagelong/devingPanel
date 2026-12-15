@@ -3,11 +3,12 @@ package desktop
 import (
 	"context"
 	"fmt"
+	"time"
+
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/huagelong/devingPanel/internal/localstate"
-	"time"
 )
 
 func dashboardMetric(icon, label, value, suffix string) {
@@ -30,6 +31,7 @@ func (a *App) watchHostSamples() *ui.Signal[*map[int64]localstate.HostSnapshot] 
 	ui.Effect(func() {
 		entries := a.hosts.entries.Get()
 		a.resourceScanGeneration.Get()
+		failures := a.scanFailures
 		if !a.dataReady() || a.store == nil {
 			return
 		}
@@ -46,9 +48,16 @@ func (a *App) watchHostSamples() *ui.Signal[*map[int64]localstate.HostSnapshot] 
 						return
 					}
 					sample, err := store.HostSnapshot(ctx, h.ID, hostResourceSource(h))
-					if err == nil {
-						snapshot[h.ID] = sample
+					failedAt := failures[hostResourceSource(h)]
+					if err != nil {
+						failedAt = time.Now()
+					} else if failures[""].After(failedAt) {
+						failedAt = failures[""]
 					}
+					if failedAt.After(sample.CheckedAt) {
+						sample.Status, sample.CheckedAt = "storage-failed", failedAt
+					}
+					snapshot[h.ID] = sample
 				}
 				mygo.RunOnMain(func() {
 					if ctx.Err() == nil {
@@ -66,8 +75,33 @@ func (a *App) watchHostSamples() *ui.Signal[*map[int64]localstate.HostSnapshot] 
 	return samples
 }
 
+func (a *App) hasCurrentContainerCount(sample localstate.HostSnapshot) bool {
+	return sample.ContainerCountCurrent && sample.RunningContainers != nil && (sample.Status == "online" || sample.Status == "ready" || sample.Status == "compose-unavailable") && time.Since(sample.CollectedAt) <= max(time.Minute, 2*time.Duration(a.resourceInterval.Get())*time.Second)
+}
+
+func dashboardPreview[Item any](items []Item, needsAttention func(Item) bool) []Item {
+	const limit = 5
+	if len(items) <= limit {
+		return items
+	}
+	priority := make([]Item, 0, limit)
+	others := make([]Item, 0, limit)
+	for _, item := range items {
+		if needsAttention(item) {
+			priority = append(priority, item)
+			if len(priority) == limit {
+				return priority
+			}
+		} else if len(others) < limit {
+			others = append(others, item)
+		}
+	}
+	return append(priority, others[:limit-len(priority)]...)
+}
+
 func (a *App) dashboardHosts() {
 	samples := a.hostSnapshots
+	expanded := ui.NewSignal(false)
 	ui.Dynamic(func() {
 		entries := a.hosts.entries.Get()
 		if a.dataStatus.Get() == "loading" {
@@ -85,7 +119,7 @@ func (a *App) dashboardHosts() {
 			count, covered := 0, 0
 			for _, h := range entries {
 				sample, ok := readings[h.ID]
-				if ok && snapshotOnline(sample) && sample.RunningContainers != nil {
+				if ok && a.hasCurrentContainerCount(sample) {
 					count += *sample.RunningContainers
 					covered++
 				}
@@ -104,8 +138,31 @@ func (a *App) dashboardHosts() {
 				a.primaryIcon("plus", "添加主机", "Add host").Disabled(a.releaseWorkInProgress).OnClick(func() { a.navigate(hosts); a.hosts.form.Set(newHostForm(localstate.Host{})) })
 			})
 		}
-		for _, host := range entries {
+		preview := dashboardPreview(entries, func(host localstate.Host) bool {
+			status := readings[host.ID].Status
+			return status != "" && status != "online" && status != "ready"
+		})
+		for _, host := range preview {
 			a.dashboardHostRow(host, readings[host.ID])
+		}
+		if remaining := len(entries) - len(preview); remaining > 0 {
+			ghost(func() string {
+				if expanded.Get() {
+					return a.t("收起主机", "Show fewer hosts")
+				}
+				return fmt.Sprintf(a.t("展开其余 %d 台主机", "Show %d more hosts"), remaining)
+			}).OnClick(func() { expanded.Set(!expanded.Get()) })
+			ui.Show(expanded.Get, func() {
+				visible := make(map[int64]bool, len(preview))
+				for _, host := range preview {
+					visible[host.ID] = true
+				}
+				for _, host := range entries {
+					if !visible[host.ID] {
+						a.dashboardHostRow(host, readings[host.ID])
+					}
+				}
+			})
 		}
 	})
 }
@@ -120,7 +177,7 @@ func (a *App) dashboardHostRow(host localstate.Host, sample localstate.HostSnaps
 		ui.Row().Style(s.Gap(8), s.MarginTop(-7), s.Align(s.Center)).Children(func() {
 			ui.Text(host.NetworkAddress()).Style(muted, s.FontSize(12), s.Grow(1), s.MinWidth(0), s.SingleLine(true)).TooltipTruncated()
 			count := "—"
-			if snapshotOnline(sample) && sample.RunningContainers != nil {
+			if a.hasCurrentContainerCount(sample) {
 				count = fmt.Sprintf(a.t("%d 容器", "%d containers"), *sample.RunningContainers)
 			}
 			ui.Text(count).Style(muted, s.FontSize(12), s.NoShrink(true))
