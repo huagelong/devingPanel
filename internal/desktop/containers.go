@@ -30,6 +30,7 @@ type dockerImage struct {
 }
 
 type containerInventory struct {
+	refreshing         *ui.Signal[bool]
 	containers         []dockerContainer
 	images             []dockerImage
 	instance           string
@@ -39,6 +40,10 @@ type containerInventory struct {
 	usage              map[string]dockerContainerUsage
 	status             hostcheck.Status
 	err                string
+}
+
+func (inventory *containerInventory) updating() bool {
+	return inventory != nil && inventory.refreshing != nil && inventory.refreshing.Get()
 }
 
 func readContainerInventory(ctx context.Context, store *localstate.Store, host localstate.Host) containerInventory {
@@ -107,10 +112,10 @@ func (a *App) containersPage() {
 		hosts := a.hosts.entries.Get()
 		if len(hosts) == 0 {
 			a.containerHeading(nil)
-			switch a.dataStatus.Get() {
-			case "loading":
-				a.notice("正在读取主机", "Loading hosts")
-			case "error":
+			switch {
+			case a.dataStatus.Get() == "loading":
+				a.loadingRows("正在读取主机", "Loading hosts", 3)
+			case a.dataStatus.Get() == "error" || a.hosts.loadFailed.Get():
 				a.notice("无法读取主机", "Could not read hosts")
 			default:
 				a.notice("当前没有容器或镜像", "No containers or images to show")
@@ -125,7 +130,7 @@ func (a *App) containerHeading(cleanup func()) {
 	ui.Row().Style(s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
 		ui.Text(func() string { return a.t("容器", "Containers") }).Style(title, s.Grow(1))
 		if cleanup != nil {
-			ui.Button(func() string { return a.t("清理所选主机磁盘", "Clean up selected host") }).
+			a.secondaryIcon("clean", "清理所选主机磁盘", "Clean up selected host").
 				Disabled(func() bool { return a.containerBusy.Get() || a.releaseWorkInProgress() }).OnClick(cleanup)
 		}
 	})
@@ -146,27 +151,55 @@ func (a *App) containerInventoryPanel(hosts []localstate.Host) {
 	a.diskCleanupDialog(review, a.executeDiskCleanup)
 	a.containerHeading(func() { a.requestDiskCleanup(page, selectedHost(), review) })
 	a.containerInventoryView(selectedHost, result, func() { refresh.Set(refresh.Get() + 1) }, func() {
-		ghost(func() string { return selectedHost().Name }).Style(s.MaxWidth(180)).OnClick(a.showResources)
+		a.containerHostSelect(hosts)
 	})
+}
+
+func (a *App) containerHostSelect(hosts []localstate.Host) {
+	labels := hostChoiceLabels(hosts)
+	selected := ui.NewSignal(labels[0])
+	ui.Effect(func() {
+		id := a.containerHost.Get()
+		index := slices.IndexFunc(hosts, func(host localstate.Host) bool { return host.ID == id })
+		selected.Set(labels[max(0, index)])
+	})
+	label := func() string { return a.t("切换主机", "Switch host") }
+	ui.Select(selected, labels).Label(label).Tooltip(label).Disabled(a.containerBusy).
+		Style(a.projectFieldStyle(), s.MinWidth(100), s.MaxWidth(180)).OnChange(func() {
+		if index := slices.Index(labels, selected.Peek()); index >= 0 {
+			a.selectContainerHost(hosts[index].ID)
+		}
+	})
+}
+
+func (a *App) selectContainerHost(id int64) {
+	a.containerFeedback.Set("")
+	a.containerHost.Set(id)
+	a.menuOpen.Set(false)
 }
 
 func (a *App) containerInventoryView(selectedHost func() localstate.Host, result *ui.Signal[*containerInventory], refresh, hostControl func()) {
 	query := ui.NewSignal("")
+	selected := ui.NewMemo(selectedHost)
+	ui.Effect(func() {
+		selected.Get()
+		query.Set("")
+	})
 	ui.Row().Style(s.Gap(16), s.Wrap(true), s.Align(s.Center), s.Padding(0, 0, 8),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border)).Children(func() {
 		hostControl()
 		underlineTab(func() string { return a.t("容器", "Containers") }, func() bool { return !a.containerImages.Get() }, func() { a.containerImages.Set(false) })
 		underlineTab(func() string { return a.t("镜像", "Images") }, a.containerImages.Get, func() { a.containerImages.Set(true) })
 		ui.Box().Style(s.Grow(1))
-		refreshControl(func() string { return a.t("刷新", "Refresh") }, refresh, func() bool { return result.Get() == nil })
+		a.refreshControl(func() string { return a.t("刷新", "Refresh") }, refresh, func() bool { return result.Get() == nil || result.Get().updating() })
 	})
 	a.containerOperationFeedback()
 	ui.Dynamic(func() {
 		inventory := result.Get()
-		if inventory != nil && inventory.status != "" {
+		if inventory != nil && (inventory.status != "" || inventory.err != "") {
 			ui.Column().Style(panel, s.Align(s.Center)).Children(func() {
-				ui.Text(func() string { return a.hostStatusLabel(inventory.status) }).Style(s.TextColor(s.Palette.Danger))
-				ui.Button(func() string { return a.t("重试", "Retry") }).OnClick(refresh)
+				a.renderContainerInventory(inventory, nil)
+				a.secondaryIcon("refresh", "重试", "Retry").OnClick(refresh)
 			})
 			return
 		}
@@ -179,8 +212,8 @@ func (a *App) containerInventoryView(selectedHost func() localstate.Host, result
 							ui.Text(a.t("镜像", "Images")).Style(section)
 							ui.Text(a.t("勾选未使用的镜像可批量删除标签。没有标签的镜像可用「清理悬空镜像」处理。", "Select unused images to delete their tags. Use Prune dangling images for untagged images.")).Style(muted)
 						})
-						ghost(func() string { return a.t("清理悬空镜像", "Prune dangling images") }).
-							Disabled(func() bool { return a.containerBusy.Get() || a.releaseWorkInProgress() }).
+						a.toolIcon("clean", "清理悬空镜像", "Prune dangling images").
+							Disabled(func() bool { return inventory.updating() || a.containerBusy.Get() || a.releaseWorkInProgress() }).
 							OnClick(func() { a.requestImageCleanup(host, inventory) })
 					})
 					a.containerInventoryRows(inventory, true, host, false)
@@ -230,7 +263,7 @@ func (a *App) filteredContainerList(inventory *containerInventory, host localsta
 		if len(matches) == 0 {
 			ui.Column().Style(panel, s.Align(s.Center), s.Padding(32, 16)).Children(func() {
 				ui.Text(func() string { return a.t("没有匹配项", "No matches") }).Style(section)
-				ui.PrimaryButton(func() string { return a.t("清除筛选", "Clear filter") }).OnClick(func() {
+				a.primaryIcon("filterOff", "清除筛选", "Clear filter").OnClick(func() {
 					query.Set("")
 					input.Focus()
 				})
@@ -243,12 +276,23 @@ func (a *App) filteredContainerList(inventory *containerInventory, host localsta
 	})
 }
 
+func beginInventoryRead(result *ui.Signal[*containerInventory], previous, selected localstate.Host) {
+	inventory := result.Peek()
+	if previous != selected || selected.ID == 0 || inventory == nil || inventory.status != "" || inventory.err != "" {
+		result.Set(nil)
+		return
+	}
+	inventory.refreshing.Set(true)
+}
+
 func (a *App) watchContainerInventory(selected func() localstate.Host) *ui.Signal[*containerInventory] {
 	result := ui.NewSignal[*containerInventory](nil)
+	var previous localstate.Host
 	ui.Effect(func() {
 		host, store := selected(), a.store
 		a.containerUpdate.Get()
-		result.Set(nil)
+		beginInventoryRead(result, previous, host)
+		previous = host
 		if host.ID == 0 || store == nil {
 			return
 		}
@@ -267,6 +311,7 @@ func (a *App) watchContainerInventory(selected func() localstate.Host) *ui.Signa
 				if ctx.Err() == context.DeadlineExceeded && (inventory.err != "" || inventory.status != "") {
 					inventory = containerInventory{err: "timeout"}
 				}
+				inventory.refreshing = ui.NewSignal(false)
 				result.Set(&inventory)
 			})
 		}()
@@ -277,15 +322,21 @@ func (a *App) watchContainerInventory(selected func() localstate.Host) *ui.Signa
 func (a *App) renderContainerInventory(inventory *containerInventory, content func()) {
 	switch {
 	case inventory == nil:
-		a.notice("正在读取所选主机", "Reading selected host")
+		a.loadingRows("正在读取容器和镜像", "Loading containers and images", 5)
 	case inventory.status != "":
 		ui.Text(func() string { return a.hostStatusLabel(inventory.status) }).Style(s.TextColor(s.Palette.Danger))
 	case inventory.err == "inventory":
-		a.notice("无法读取 Docker 列表。请检查所选主机的 Docker 服务和权限后刷新。", "Could not read Docker inventory. Check Docker and its permissions on the selected host, then refresh.")
+		ui.Text(func() string {
+			return a.t("无法读取 Docker 列表。请检查所选主机的 Docker 服务和权限后刷新。", "Could not read Docker inventory. Check Docker and its permissions on the selected host, then refresh.")
+		}).Style(muted)
 	case inventory.err == "timeout":
-		a.notice("读取超时，请刷新重试。", "The request timed out. Refresh to retry.")
+		ui.Text(func() string {
+			return a.t("读取超时，请刷新重试。", "The request timed out. Refresh to retry.")
+		}).Style(muted)
 	case inventory.err == "fingerprint":
-		a.notice("请在主机详情测试连接并核对 SSH 指纹。", "Test the connection and verify the SSH fingerprint in host details.")
+		ui.Text(func() string {
+			return a.t("请在主机详情测试连接并核对 SSH 指纹。", "Test the connection and verify the SSH fingerprint in host details.")
+		}).Style(muted)
 	case inventory.err != "":
 		ui.Text(func() string { return a.hostErrorLabel(inventory.err) }).Style(s.TextColor(s.Palette.Danger))
 	default:
@@ -396,11 +447,10 @@ func (a *App) containerInventoryRows(inventory *containerInventory, images bool,
 				container := list[i]
 				target := containerLogTarget{host, container}
 				ui.Row().Style(s.Width(108), s.Gap(4), s.Justify(s.End), s.Wrap(true)).Children(func() {
-					ghost(func() string { return a.t("日志", "Logs") }).
-						Label(func() string { return a.t("日志", "Logs") + " · " + container.Names }).
+					a.iconAction(ui.ButtonBase().Style(ghostStyle), "logs", func() string { return a.t("日志", "Logs") + " · " + container.Names }).
 						OnClick(openLogs)
 					projectRowButton(shellIcons["more"], func() string { return a.t("更多操作", "More actions") + " · " + container.Names }).
-						Disabled(a.containerBusy).PopoverMenuButton(func(menu *ui.Menu) {
+						Disabled(func() bool { return inventory.updating() || a.containerBusy.Get() }).PopoverMenuButton(func(menu *ui.Menu) {
 						for _, action := range []containerAction{containerStart, containerStop, containerRestart} {
 							menu.Item(a.containerActionLabel(action)).
 								Disabled(action == containerStart && container.State == "running" || action == containerStop && container.State != "running").
@@ -421,7 +471,7 @@ func (a *App) containerInventoryRows(inventory *containerInventory, images bool,
 					for index, value := range row {
 						ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
 							if images && index == 0 {
-								a.imageSelectionCell(value, selection[i])
+								a.imageSelectionCell(value, selection[i], inventory)
 							} else if !images && index == 0 {
 								nameLink(value, openLogs)
 							} else if images && index == 3 {
@@ -449,7 +499,7 @@ func (a *App) containerInventoryRows(inventory *containerInventory, images bool,
 										case summary && index == 2:
 											status()
 										case images && index == 0:
-											a.imageSelectionCell(row[0], selection[i])
+											a.imageSelectionCell(row[0], selection[i], inventory)
 										case images && index == 3:
 											imageUsage()
 										default:
@@ -472,7 +522,7 @@ func (a *App) containerInventoryRows(inventory *containerInventory, images bool,
 					ui.Row().Style(s.Gap(4), s.Wrap(true), s.Justify(s.SpaceBetween), s.Align(s.Center),
 						s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border), s.Padding(6, 0, 0)).Children(func() {
 						actions()
-						ghost(func() string { return a.t("更多容器信息", "More container details") }).
+						a.toolIcon("info", "更多容器信息", "More container details").
 							OnClick(func() { expanded.Set(!expanded.Get()) })
 					})
 					ui.Show(expanded, func() {

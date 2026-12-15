@@ -59,7 +59,7 @@ func (a *App) hostResourceReadings(host localstate.Host) {
 	})
 	ui.DynamicOn(readings.Get, func(current *snapshot) {
 		if current == nil {
-			ui.Text(func() string { return a.t("正在读取资源采样", "Reading resource samples") }).Style(muted)
+			a.loadingRows("正在读取资源采样", "Reading resource samples", 5)
 			return
 		}
 		if current.failed {
@@ -74,8 +74,12 @@ func (a *App) hostResourceReadings(host localstate.Host) {
 		}
 		a.hostTrends(current.points, current.until)
 	})
-	inventory := a.watchContainerInventory(func() localstate.Host { return host })
-	ui.Text(func() string { return a.t("运行的容器", "Running containers") }).Style(section)
+	refresh := ui.NewSignal(0)
+	inventory := a.watchContainerInventory(func() localstate.Host { refresh.Get(); return host })
+	ui.Row().Style(s.Align(s.Center)).Children(func() {
+		ui.Text(func() string { return a.t("运行的容器", "Running containers") }).Style(section, s.Grow(1))
+		a.refreshControl(func() string { return a.t("刷新容器", "Refresh containers") }, func() { refresh.Set(refresh.Get() + 1) }, func() bool { return inventory.Get() == nil || inventory.Get().updating() })
+	})
 	ui.DynamicOn(inventory.Get, func(result *containerInventory) {
 		a.renderContainerInventory(result, func() { a.containerInventoryRows(result, false, host, true) })
 	})

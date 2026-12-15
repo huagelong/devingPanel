@@ -46,7 +46,7 @@ func (a *App) dashboardCurrentRelease() {
 		ui.Column().Style(panel, s.Gap(8)).Children(func() {
 			ui.Text(func() string { return a.t("当前发布任务", "Current release") }).Style(section)
 			ui.Text(task.Project + " · " + task.Tag + " · " + status)
-			ui.Button(func() string { return a.t("返回执行页", "Back to execution") }).Style(s.AlignSelf(s.Start)).
+			a.secondaryIcon("back", "返回执行页", "Back to execution").Style(s.AlignSelf(s.Start)).
 				OnClick(func() {
 					a.release.history.Set(false)
 					a.navigate(deploy)
@@ -63,7 +63,7 @@ type dashboardHistory struct {
 func (a *App) loadDashboardHistory() *ui.Signal[*dashboardHistory] {
 	result := ui.NewSignal[*dashboardHistory](nil)
 	ui.Effect(func() {
-		if a.dataStatus.Get() != "ready" || a.store == nil {
+		if !a.dataReady() || a.store == nil {
 			return
 		}
 		store := a.store
@@ -89,8 +89,8 @@ func (a *App) dashboardRecentReleases(result *ui.Signal[*dashboardHistory]) {
 		switch {
 		case a.dataStatus.Get() == "error" || history != nil && history.err != nil:
 			ui.Text(func() string { return a.t("无法读取发布历史", "Could not read release history") }).Style(muted)
-		case a.dataStatus.Get() != "ready" || history == nil:
-			ui.Text(func() string { return a.t("正在读取发布历史", "Loading release history") }).Style(muted)
+		case !a.dataReady() || history == nil:
+			a.loadingRows("正在读取发布历史", "Loading release history", 5)
 		case len(history.tasks) == 0:
 			ui.Text(func() string { return a.t("暂无发布记录", "No releases yet") }).Style(muted)
 		default:
@@ -175,8 +175,8 @@ func (a *App) dashboardAttention(result *ui.Signal[*dashboardHistory]) {
 			if len(reminders) > 4 {
 				ui.Text(func() string { return fmt.Sprintf(a.t("还有 %d 项", "%d more"), len(reminders)-4) }).Style(muted)
 				ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
-					ui.Button(func() string { return a.t("主机", "Hosts") }).OnClick(func() { a.navigate(hosts) })
-					ui.Button(func() string { return a.t("发布历史", "Release history") }).OnClick(a.openReleaseHistory)
+					a.secondaryIcon("server", "主机", "Hosts").OnClick(func() { a.navigate(hosts) })
+					a.secondaryIcon("history", "发布历史", "Release history").OnClick(a.openReleaseHistory)
 				})
 			}
 		})

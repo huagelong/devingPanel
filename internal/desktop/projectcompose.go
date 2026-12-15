@@ -60,7 +60,7 @@ func (a *App) projectComposeForm(editor *projectEditor) {
 				})
 			}
 		})
-		ui.Button(func() string { return a.t("添加 Compose 文件", "Add Compose files") }).Style(a.actionButtonStyle()).
+		a.secondaryIcon("plus", "添加 Compose 文件", "Add Compose files").
 			Disabled(func() bool { return editor.record.Directory == "" || a.projectChangesBlocked() }).
 			Style(s.AlignSelf(s.Start)).OnClick(func() { a.pickComposeFiles(editor) })
 		ui.Text(func() string {
@@ -73,14 +73,13 @@ func (a *App) projectComposeActionsBar(editor *projectEditor) {
 	unchanged := func() bool {
 		return a.projectChangesBlocked() || slices.Equal(editor.composeFiles(), editor.manifest.Deploy.Compose.Files)
 	}
-	ui.PrimaryButton(func() string { return a.t("保存", "Save") }).Style(a.saveButtonStyle()).
-		Disabled(func() bool { return a.projectChangesBlocked() || editor.record.Directory == "" }).OnClick(func() {
+	a.projectSaveButton(editor, func() {
 		manifest := editor.manifest
 		manifest.Deploy.Compose.Files = editor.composeFiles()
 		a.saveProjectManifest(editor, manifest)
 	})
 	ui.Show(func() bool { return !slices.Equal(editor.composeFiles(), editor.manifest.Deploy.Compose.Files) }, func() {
-		ui.Button(func() string { return a.t("放弃修改", "Discard changes") }).Style(a.saveButtonStyle()).Disabled(unchanged).OnClick(func() {
+		a.secondaryIcon("undo", "放弃修改", "Discard changes").Disabled(unchanged).OnClick(func() {
 			editor.compose.Set(composeInputs(editor.manifest.Deploy.Compose.Files))
 			a.projects.message.Set(projectNoMessage)
 		})
@@ -97,6 +96,7 @@ func (a *App) pickComposeFiles(editor *projectEditor) {
 	if a.projectChangesBlocked() || editor.record.Directory == "" {
 		return
 	}
+	a.projects.operation.Set(a.t("正在选择 Compose 文件", "Selecting Compose files"))
 	a.projects.busy.Set(true)
 	a.projects.message.Set(projectNoMessage)
 	options := mygo.OpenDialogOptions{
@@ -129,6 +129,7 @@ func (a *App) pickComposeFiles(editor *projectEditor) {
 				}
 			}
 			editor.compose.Set(fields)
+			a.projects.operation.Set("")
 			a.projects.busy.Set(false)
 		})
 	}()

@@ -28,7 +28,7 @@ type projectListStatus struct {
 func (a *App) watchProjectListStatus() *ui.Signal[*projectListStatus] {
 	status := ui.NewSignal[*projectListStatus](nil)
 	ui.Effect(func() {
-		if a.dataStatus.Get() == "loading" || a.store == nil {
+		if !a.dataReady() || a.projects.loadFailed.Get() || a.store == nil {
 			return
 		}
 		entries := slices.Clone(a.projects.entries.Get())
@@ -72,7 +72,7 @@ func (a *App) dashboardProjectStatus(status *ui.Signal[*projectListStatus]) {
 				ui.Text(func() string { return a.t("项目状态", "Project status") }).Style(section)
 				ui.Dynamic(func() {
 					loaded := status.Get()
-					if loaded == nil || loaded.err != nil {
+					if a.projectListFailed() || loaded == nil || loaded.err != nil {
 						return
 					}
 					ready := 0
@@ -86,18 +86,20 @@ func (a *App) dashboardProjectStatus(status *ui.Signal[*projectListStatus]) {
 					}).Style(muted)
 				})
 			})
-			ghost(func() string { return a.t("全部项目", "All projects") }).Style(muted).OnClick(func() { a.navigate(projects) })
+			a.toolIcon("folder", "全部项目", "All projects").Style(muted).OnClick(func() { a.navigate(projects) })
 		})
 		ui.Column().Style(panel, s.Gap(0)).Children(func() {
 			ui.Dynamic(func() {
 				loaded := status.Get()
 				switch {
-				case a.dataStatus.Get() == "error" || loaded != nil && loaded.err != nil:
+				case a.projectListFailed():
+					ui.Text(a.t("无法读取项目列表，请重新打开客户端。", "Could not load projects. Restart the app to retry.")).Style(muted)
+				case loaded != nil && loaded.err != nil:
 					ui.Text(func() string {
 						return a.t("无法读取项目状态，重新打开总览后再试。", "Could not read project status. Reopen the overview to retry.")
 					}).Style(muted)
 				case loaded == nil:
-					ui.Text(func() string { return a.t("正在读取项目状态", "Loading project status") }).Style(muted)
+					a.loadingRows("正在读取项目状态", "Loading project status", 2)
 				case len(loaded.projects) == 0:
 					ui.Text(func() string {
 						return a.t("暂无项目，请前往项目页创建。", "No projects yet. Open Projects to create one.")
@@ -154,7 +156,7 @@ func (a *App) dashboardProjectRow(row dashboardProject) {
 				})
 			})
 		})
-		ui.Button(func() string { return a.t("发布", "Release") }).Style(s.NoShrink(true)).
+		a.secondaryIcon("rocket", "发布", "Release").Style(s.NoShrink(true)).
 			Label(func() string { return a.t("发布", "Release") + " · " + name }).
 			Disabled(func() bool {
 				return !row.valid || row.targets == 0 || a.releaseProjectDirty(entry.ID) || a.releaseWorkInProgress() ||

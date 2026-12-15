@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/huagelong/devingPanel/internal/hostcheck"
@@ -85,6 +86,7 @@ func TestContainerLogSheetTitleBar(t *testing.T) {
 			tester.SetTitleBar(ui.TitleBar{Height: 44, Right: 138, Bottom: 44})
 			a.containerLog.Set(target)
 			tester.Frame()
+			tester.Advance(300 * time.Millisecond)
 			captureDesktopLayout(t, tester, fmt.Sprintf("log-sheet-%d.png", width))
 			if name, ok := tester.Find(target.container.Names); !ok || name.Y < 44 {
 				t.Fatalf("container name overlaps title bar: %v", name)
@@ -116,6 +118,68 @@ func TestContainerHostSwitch(t *testing.T) {
 	}
 	if err := tester.Click("镜像"); err != nil || !app.containerImages.Get() || app.containerHost.Get() != records[1].ID {
 		t.Fatalf("image tab lost selected host: %v", err)
+	}
+}
+
+func TestContainerToolbarHostSwitch(t *testing.T) {
+	for _, width := range []int{1440, 390} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			app := New(t.Context())
+			app.page.Set(containers)
+			app.hosts.entries.Set([]localstate.Host{
+				{ID: 11, Name: "vps1", Address: "192.0.2.1", Port: 22},
+				{ID: 22, Name: "vps2", Address: "192.0.2.2", Port: 22},
+			})
+			app.containerHost.Set(11)
+			app.dataStatus.Set("ready")
+			app.docker.Set(dockerStatus{version: "test"})
+			tester := ui.NewTester(app.View, float32(width), 720)
+			defer tester.Close()
+			click := func(label string) {
+				t.Helper()
+				if err := tester.Click(label); err != nil {
+					t.Fatal(err, tester.Texts())
+				}
+			}
+			click("镜像")
+			app.containerFeedback.Set("vps1 操作结果")
+			click("切换主机")
+			tester.Advance(300 * time.Millisecond)
+			captureDesktopLayout(t, tester, fmt.Sprintf("container-host-menu-%d.png", width))
+			click("vps2")
+			if app.containerHost.Peek() != 22 || !app.containerImages.Peek() || app.containerFeedback.Peek() != "" || app.menuOpen.Peek() {
+				t.Fatal("toolbar did not switch hosts on the image tab", tester.Texts())
+			}
+			click("切换主机")
+			tester.Key(0, ui.KeyEscape)
+			if app.containerHost.Peek() != 22 {
+				t.Fatal("dismissing the selector changed hosts")
+			}
+			if width < 1100 {
+				click("切换侧栏")
+			}
+			click("vps1")
+			if app.containerHost.Peek() != 11 {
+				t.Fatal("sidebar did not switch back to vps1")
+			}
+			click("切换主机")
+			click("vps2")
+			if app.containerHost.Peek() != 22 {
+				t.Fatal("selector did not follow the sidebar")
+			}
+			app.containerBusy.Set(true)
+			tester.Frame()
+			selector, found := tester.Find("切换主机")
+			if !found {
+				t.Fatal("busy host selector disappeared")
+			}
+			tester.ClickAt(ui.Point{X: selector.X + selector.W/2, Y: selector.Y + selector.H/2})
+			tester.Key(0, ui.KeyUp)
+			tester.Key(0, ui.KeyEnter)
+			if app.containerHost.Peek() != 22 {
+				t.Fatal("host changed while a container operation was running")
+			}
+		})
 	}
 }
 
@@ -159,12 +223,12 @@ func TestContainerInventoryLayout(t *testing.T) {
 			tester := ui.NewTester(func() {
 				a.containerHeading(func() {})
 				a.containerInventoryView(func() localstate.Host { return host }, result, func() { refreshed = true }, func() {
-					ui.Select(ui.NewSignal(host.Name), []string{host.Name}).Label("主机")
+					a.containerHostSelect([]localstate.Host{host})
 				})
 			}, float32(width), 850)
 			defer tester.Close()
 			cleanup, ok := tester.Find("清理所选主机磁盘")
-			selectHost, found := tester.Find("主机")
+			selectHost, found := tester.Find("切换主机")
 			if !ok || !found || cleanup.Y >= selectHost.Y {
 				t.Fatalf("cleanup and host selector order: %v %v", cleanup, selectHost)
 			}
@@ -248,6 +312,7 @@ func TestDiskCleanupDialog(t *testing.T) {
 			}
 			review.Set(item)
 			tester.Frame()
+			tester.Advance(300 * time.Millisecond)
 			captureDesktopLayout(t, tester, fmt.Sprintf("preview-%d.png", width))
 			for _, label := range []string{"web-1", item.host.NetworkAddress(), "未使用网络", "427.4MB (70%)", "继续确认"} {
 				r, ok := tester.Find(label)
@@ -262,6 +327,7 @@ func TestDiskCleanupDialog(t *testing.T) {
 			review.Set(item)
 			tester.Frame()
 			click("继续确认")
+			tester.Advance(300 * time.Millisecond)
 			captureDesktopLayout(t, tester, fmt.Sprintf("confirm-%d.png", width))
 			if !tester.HasText(item.host.NetworkAddress()) || !tester.HasText("web-1") {
 				t.Fatal(tester.Texts())

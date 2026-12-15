@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"golang.org/x/crypto/ssh"
 
@@ -32,13 +31,7 @@ func (a *App) hostProxyFields(form *hostForm) {
 	ui.Show(func() bool { return form.proxyKind.Get() == jumpMode }, func() { a.hostJumpFields(form) })
 	ui.Show(func() bool { return isProxyMode(form.proxyKind.Get()) }, func() {
 		ui.Text(func() string { return a.t("代理类型", "Proxy type") })
-		ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
-			for _, option := range [][2]string{{"http", "HTTP CONNECT"}, {"socks5", "SOCKS5"}} {
-				ui.Button(option[1]).
-					Disabled(func() bool { return form.busy.Get() || form.proxyKind.Get() == option[0] }).
-					OnClick(func() { form.proxyKind.Set(option[0]) })
-			}
-		})
+		segmentedChoice(form.proxyKind.Get, form.busy, [][2]string{{"http", "HTTP CONNECT"}, {"socks5", "SOCKS5"}}, form.proxyKind.Set)
 		a.hostField(form.proxyAddress, form.busy, "代理地址", "Proxy address", false)
 		a.hostField(form.proxyPort, form.busy, "代理端口", "Proxy port", false)
 		a.hostField(form.proxyUser, form.busy, "代理用户名", "Proxy username", false)

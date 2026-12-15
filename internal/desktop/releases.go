@@ -30,6 +30,9 @@ type releasePageState struct {
 	adjustingTargets *ui.Signal[bool]
 	parallelism      *ui.Signal[string]
 	review           *ui.Signal[*releaseReview]
+	preflight        *ui.Signal[*preflightProgress]
+	readingTargets   *ui.Signal[bool]
+	starting         *ui.Signal[bool]
 	message          *ui.Signal[string]
 	busy             *ui.Signal[bool]
 	history          *ui.Signal[bool]
@@ -76,6 +79,9 @@ func newReleasePageState() releasePageState {
 		adjustingTargets: ui.NewSignal(false),
 		parallelism:      ui.NewSignal("1"),
 		review:           ui.NewSignal[*releaseReview](nil),
+		preflight:        ui.NewSignal[*preflightProgress](nil),
+		readingTargets:   ui.NewSignal(false),
+		starting:         ui.NewSignal(false),
 		message:          ui.NewSignal(""),
 		busy:             ui.NewSignal(false),
 		history:          ui.NewSignal(false),
@@ -170,10 +176,7 @@ func (a *App) releaseExecution() {
 				a.releaseResult()
 			}
 		})
-		ui.Show(func() bool { return a.release.busy.Get() && a.release.step.Get() < releaseResultStep }, func() {
-			ui.Text(func() string { return a.t("正在检查项目与主机", "Checking project and host") }).Style(muted)
-		})
-		ui.Show(func() bool { return a.release.message.Get() != "" }, func() {
+		ui.Show(func() bool { return a.release.step.Get() != releaseConfirmStep && a.release.message.Get() != "" }, func() {
 			ui.Text(func() string { return a.releaseError(a.release.message.Get()) }).Style(s.TextColor(s.Palette.Danger))
 		})
 	})
@@ -235,10 +238,18 @@ var releaseActionBar = s.Of(s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.B
 
 func (a *App) releaseProjects() {
 	ui.Dynamic(func() {
+		if a.projectListFailed() {
+			a.notice("无法读取项目列表，请重新打开客户端。", "Could not load projects. Restart the app to retry.")
+			return
+		}
 		entries := a.projects.entries.Get()
+		if len(entries) == 0 && a.dataStatus.Get() == "loading" {
+			a.loadingRows("正在读取项目", "Loading projects", 2)
+			return
+		}
 		if len(entries) == 0 {
 			a.releaseWorkspace("还没有可发布的项目", "No projects to release yet", func() {
-				ui.Button(func() string { return a.t("查看项目", "View projects") }).
+				a.secondaryIcon("folder", "查看项目", "View projects").
 					Style(s.AlignSelf(s.Start)).OnClick(func() { a.navigate(projects) })
 			})
 			return
@@ -261,7 +272,7 @@ func (a *App) releaseProjects() {
 				ui.Column().Style(columnWidth, s.MinWidth(0), s.Gap(8)).Children(func() {
 					label := func() string { return a.t("项目", "Project") }
 					ui.Text(label)
-					ghost(func() string { return projectName(project()) }).Style(s.AlignSelf(s.Start), s.MaxWidth(s.Fill)).OnClick(a.showResources)
+					ghost(func() string { return projectName(project()) }).Style(s.AlignSelf(s.Start), s.MaxWidth(s.Fill)).Tooltip(func() string { return a.t("切换项目", "Switch project") }).OnClick(a.showResources)
 				})
 				ui.Column().Style(columnWidth, s.MinWidth(0)).Children(func() {
 					ui.Column().Style(s.Gap(4), s.Padding(8, 12), s.Radius(6), s.Background(s.Palette.Surface)).Children(func() {
@@ -282,8 +293,8 @@ func (a *App) releaseProjects() {
 				})
 			})
 			ui.Row().Style(releaseActionBar).Children(func() {
-				ui.PrimaryButton(func() string { return a.t("下一步", "Next") }).Disabled(a.release.busy).
-					Style(s.Width(104), s.Height(36)).OnClick(func() { a.selectReleaseProject(project()) })
+				a.loadingButton(ui.PrimaryButton(""), "next", func() string { return a.t("下一步", "Next") }, func() string { return a.t("正在读取目标主机", "Loading targets") }, a.release.readingTargets.Get).Disabled(a.release.busy).
+					OnClick(func() { a.selectReleaseProject(project()) })
 			})
 		})
 	})
@@ -298,6 +309,7 @@ func (a *App) selectReleaseProject(project projectSummary) {
 		return
 	}
 	a.release.busy.Set(true)
+	a.release.readingTargets.Set(true)
 	a.release.message.Set("")
 	store := a.store
 	hosts := slices.Clone(a.hosts.entries.Get())
@@ -313,6 +325,7 @@ func (a *App) selectReleaseProject(project projectSummary) {
 			}
 		}
 		mygo.RunOnMain(func() {
+			a.release.readingTargets.Set(false)
 			a.release.busy.Set(false)
 			if err != nil {
 				a.release.message.Set("database")
@@ -362,7 +375,7 @@ func (a *App) releaseTargets() {
 			return a.t("已选 "+count+" 台", count+" selected")
 		}).Style(muted)
 		if len(targets) > 1 {
-			ui.Button(func() string { return a.t("按绑定顺序选择全部主机", "Select all hosts in binding order") }).
+			a.secondaryIcon("all", "按绑定顺序选择全部主机", "Select all hosts in binding order").
 				Disabled(a.release.busy).Style(s.AlignSelf(s.Start)).OnClick(func() {
 				a.setReleaseBatchTargets(slices.Clone(targets))
 			})
@@ -441,6 +454,11 @@ func (a *App) reviewRelease() {
 	selectedBatch := slices.Clone(a.release.batchHosts.Get())
 	parallelism, _ := strconv.Atoi(a.release.parallelism.Get())
 	parallelism = max(1, min(parallelism, len(selectedBatch)))
+	if len(selectedBatch) == 0 {
+		selectedBatch = []localstate.Host{host}
+	}
+	progress := preflightProgress{stage: "project", checks: make([]preflightCheck, len(selectedBatch))}
+	a.release.preflight.Set(&progress)
 	a.release.busy.Set(true)
 	a.release.message.Set("")
 	store := a.store
@@ -470,7 +488,30 @@ func (a *App) reviewRelease() {
 			a.finishReleaseReview(nil, reason)
 			return
 		}
-		check := checkRelease(ctx, store, project.Project, manifest, host, tag, false)
+		checks := make([]preflightCheck, len(selectedBatch))
+		report := func(stage string, index int) {
+			update := &preflightProgress{stage: stage, index: index, checks: slices.Clone(checks)}
+			mygo.RunOnMain(func() { a.release.preflight.Set(update) })
+		}
+		inspect := func(index int, target localstate.Host, mixed bool) releaseCheck {
+			stage := "environment"
+			if mixed {
+				stage = "platform"
+			}
+			report(stage, index)
+			result := checkRelease(ctx, store, project.Project, manifest, target, tag, mixed)
+			checks[index] = preflightCheck{phase: result.phase, status: result.status, skippedTags: result.phase != "ready"}
+			return result
+		}
+		verifyTags := func(index int, target localstate.Host, result *releaseCheck) {
+			if checks[index].skippedTags {
+				return
+			}
+			report("tags", index)
+			result.phase = checkReleaseTags(ctx, store, target, result)
+			checks[index] = preflightCheck{phase: result.phase, status: result.status}
+		}
+		check := inspect(0, host, false)
 		registry, err := store.RegistrySettings(ctx)
 		if err != nil {
 			a.finishReleaseReview(nil, "registry-settings")
@@ -488,12 +529,12 @@ func (a *App) reviewRelease() {
 		review.omittedHosts = omittedReleaseHosts(targets, hosts, host, selectedBatch)
 		if len(selectedBatch) > 1 {
 			review.batch = append(review.batch, batchTarget{Host: host, Check: check})
-			for _, target := range selectedBatch[1:] {
+			for offset, target := range selectedBatch[1:] {
 				if !slices.Contains(targets, target.ID) || !slices.Contains(hosts, target) {
 					a.finishReleaseReview(nil, "target")
 					return
 				}
-				targetCheck := checkRelease(ctx, store, project.Project, manifest, target, tag, false)
+				targetCheck := inspect(offset+1, target, false)
 				review.batch = append(review.batch, batchTarget{Host: target, Check: targetCheck})
 			}
 			review.mixed = slices.ContainsFunc(review.batch, func(target batchTarget) bool {
@@ -502,17 +543,17 @@ func (a *App) reviewRelease() {
 			if review.mixed {
 				for index, target := range review.batch {
 					if target.Check.phase == "ready" {
-						review.batch[index].Check = checkRelease(ctx, store, project.Project, manifest, target.Host, tag, true)
+						review.batch[index].Check = inspect(index, target.Host, true)
 					}
 				}
 			}
 			for index := range review.batch {
 				target := &review.batch[index]
-				target.Check.phase = checkReleaseTags(ctx, store, target.Host, &target.Check)
+				verifyTags(index, target.Host, &target.Check)
 			}
 			review.check = review.batch[0].Check
 		} else {
-			review.check.phase = checkReleaseTags(ctx, store, review.host, &review.check)
+			verifyTags(0, review.host, &review.check)
 		}
 		a.finishReleaseReview(review, "")
 	}()
@@ -522,25 +563,29 @@ func (a *App) finishReleaseReview(review *releaseReview, message string) {
 	mygo.RunOnMain(func() {
 		a.release.review.Set(review)
 		a.release.message.Set(message)
+		a.release.preflight.Set(nil)
+		a.release.starting.Set(false)
 		a.release.busy.Set(false)
 	})
 }
 
 func (a *App) releaseConfirmation() {
+	ui.Show(func() bool { return a.release.message.Get() != "" }, func() {
+		ui.Text(func() string { return a.releaseError(a.release.message.Get()) }).Style(s.TextColor(s.Palette.Danger)).Role(ui.RoleStatus)
+	})
 	ui.Show(a.release.adjustingTargets, a.releaseTargets, a.releaseConfirmationSummary)
-	actions := ui.Row().Style(releaseActionBar, s.Dynamic(func() s.Attr {
-		if a.compact.Get() {
-			return s.Of(s.Columns(s.Tracks(s.FitContent(), s.Fr(1).Min(0))), s.Padding(12, 0, 0, 0))
-		}
-		return s.Of()
-	}))
-	actions.Children(func() {
-		ghost(func() string { return a.t("上一步", "Back") }).Disabled(a.release.busy).OnClick(func() {
+	ui.Show(delayedBusy(a.release.starting.Get), func() {
+		a.loadingLine(func() string {
+			return a.t("正在复核发布配置和目标主机", "Rechecking release settings and target hosts")
+		})
+	})
+	ui.Row().Style(releaseActionBar).Children(func() {
+		a.toolIcon("back", "上一步", "Back").Disabled(a.release.busy).OnClick(func() {
 			a.release.message.Set("")
 			a.release.step.Set(releaseProjectStep)
 		})
 		ui.Show(func() bool { return len(a.release.targets.Get()) > 0 }, func() {
-			ghost(func() string {
+			a.toggleIcon(ui.ButtonBase().Style(ghostStyle), "adjust", "check", a.release.adjustingTargets.Get, func() string {
 				if a.release.adjustingTargets.Get() {
 					return a.t("完成调整", "Done")
 				}
@@ -557,13 +602,15 @@ func (a *App) releaseConfirmation() {
 			})
 		})
 		ui.Show(func() bool { return !a.release.adjustingTargets.Get() }, func() {
-			ui.PrimaryButton(func() string { return a.t("开始发布", "Start release") }).
-				Style(s.MinWidth(104), s.Height(36), s.Dynamic(func() s.Attr {
-					if a.compact.Get() {
-						return s.Of(s.ColumnSpan(2), s.Width(s.Fill))
-					}
-					return s.Of()
-				})).
+			a.iconAction(ui.PrimaryButton(""), "rocket", func() string {
+				if a.release.preflight.Get() != nil {
+					return a.t("检查中…", "Checking…")
+				}
+				if a.release.starting.Get() {
+					return a.t("准备中…", "Preparing…")
+				}
+				return a.t("开始发布", "Start release")
+			}).
 				Disabled(func() bool {
 					return a.release.busy.Get() || !reviewReady(a.release.review.Get())
 				}).OnClick(a.startLocalBuild)

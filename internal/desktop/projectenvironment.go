@@ -91,7 +91,7 @@ func (a *App) projectEnvironmentForm(editor *projectEditor) {
 
 					ui.TextInput(form.value).Password(func() bool { return !form.showValue.Get() }).Placeholder("VALUE").
 						Label(func() string { return a.t("变量值", "Variable value") }).Style(a.projectFieldStyle()).Disabled(a.projectChangesBlocked).Style(s.Grow(1))
-					ui.Button(func() string {
+					a.toggleIcon(ui.Button(""), "eye", "eyeOff", form.showValue.Get, func() string {
 						if form.showValue.Get() {
 							return a.t("隐藏值", "Hide value")
 						}
@@ -105,7 +105,7 @@ func (a *App) projectEnvironmentForm(editor *projectEditor) {
 					}).Style(muted)
 				})
 				ui.Row().Style(s.Wrap(true), s.Gap(8)).Children(func() {
-					ui.PrimaryButton(func() string {
+					a.iconAction(ui.PrimaryButton(""), "save", func() string {
 						if editor.record.ID == 0 {
 							return a.t("创建项目以保存变量", "Create project to save variables")
 						}
@@ -122,12 +122,12 @@ func (a *App) projectEnvironmentForm(editor *projectEditor) {
 							}
 							a.saveProjectEnvironment(editor, scopes[form.scope.Get()])
 						})
-					ui.Button(func() string { return a.t("放弃修改", "Discard changes") }).
+					a.secondaryIcon("undo", "放弃修改", "Discard changes").
 						Disabled(a.projectChangesBlocked).OnClick(form.resetDraft)
 				})
 			})
 			ui.Show(func() bool { return !form.expanded.Get() }, func() {
-				ghost(func() string { return a.t("＋  添加变量", "＋  Add variable") }).Label(func() string { return a.t("添加变量", "Add variable") }).Style(s.AlignSelf(s.Start), s.Height(44)).Disabled(a.projectChangesBlocked).OnClick(func() { form.message.Set(""); form.expanded.Set(true) })
+				a.toolIcon("plus", "添加变量", "Add variable").Style(s.AlignSelf(s.Start)).Disabled(a.projectChangesBlocked).OnClick(func() { form.message.Set(""); form.expanded.Set(true) })
 			})
 			ui.Column().Style(s.Width(s.Fill), s.MaxWidth(440), s.Padding(12, 16), s.Radius(6), s.Background(s.Palette.Surface)).Children(func() {
 				ui.Text(func() string {
@@ -147,7 +147,7 @@ func (a *App) projectEnvironmentForm(editor *projectEditor) {
 				}
 				ui.Row().Style(panel, s.Wrap(true), s.Gap(8)).Children(func() {
 					ui.Text(variable.Name).Style(s.Grow(1))
-					ui.Button(func() string { return a.t("编辑", "Edit") }).Disabled(a.projectChangesBlocked).OnClick(func() {
+					a.secondaryIcon("edit", "编辑", "Edit").Disabled(a.projectChangesBlocked).OnClick(func() {
 						form.showValue.Set(false)
 						form.name.Set(variable.Name)
 						form.sensitive.Set(variable.CredentialRef != "")
@@ -156,7 +156,7 @@ func (a *App) projectEnvironmentForm(editor *projectEditor) {
 						form.editing.Set(true)
 						form.message.Set("")
 					})
-					ui.Button(func() string { return a.t("删除", "Delete") }).Disabled(a.projectChangesBlocked).OnClick(func() {
+					a.secondaryIcon("delete", "删除", "Delete").Disabled(a.projectChangesBlocked).OnClick(func() {
 						a.changeProjectEnvironment(editor, variable, true)
 					})
 				})
@@ -198,6 +198,7 @@ func (a *App) changeProjectEnvironment(editor *projectEditor, variable localstat
 	store := a.store
 	failure := a.t("无法保存变量，请检查本机存储和凭据管理器。", "Could not save the variable. Check local storage and the credential manager.")
 	success := a.t("变量已更新。", "Variables updated.")
+	a.projects.operation.Set(a.t("正在更新环境变量", "Updating environment variables"))
 	a.projects.busy.Set(true)
 	go func() {
 		ctx, cancel := context.WithTimeout(a.ctx, 10*time.Second)
@@ -237,6 +238,7 @@ func (a *App) changeProjectEnvironment(editor *projectEditor, variable localstat
 			}
 		}
 		mygo.RunOnMain(func() {
+			a.projects.operation.Set("")
 			a.projects.busy.Set(false)
 			if err != nil {
 				form.message.Set(failure)

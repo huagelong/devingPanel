@@ -193,12 +193,12 @@ func (a *App) backupSettings() {
 				})
 				ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
 					ui.Show(func() bool { return a.backupPassword.Get() == "" }, func() {
-						ui.PrimaryButton(func() string { return a.t("设置加密密码", "Set backup password") }).
+						a.primaryIcon("key", "设置加密密码", "Set backup password").
 							Disabled(disabled).OnClick(func() { open("password") })
 					}, func() {
-						ui.Button(func() string { return a.t("更改加密密码", "Change backup password") }).
+						a.secondaryIcon("key", "更改加密密码", "Change backup password").
 							Disabled(disabled).OnClick(func() { open("password") })
-						ghost(func() string { return a.t("清除密码", "Clear password") }).Disabled(disabled).
+						a.toolIcon("delete", "清除密码", "Clear password").Disabled(disabled).
 							OnClick(func() { a.backupPassword.Set("") })
 					})
 				})
@@ -226,10 +226,10 @@ func (a *App) backupSettings() {
 				ui.Badge(a.t("加密 JSON · AES-256-GCM", "Encrypted JSON · AES-256-GCM"))
 			})
 			ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
-				ui.PrimaryButton(func() string { return a.t("导出配置", "Export configuration") }).Disabled(func() bool {
+				a.primaryIcon("export", "导出配置", "Export configuration").Disabled(func() bool {
 					return disabled() || a.backupPassword.Get() == ""
 				}).OnClick(func() { open("export") })
-				ui.Button(func() string { return a.t("选择文件导入", "Choose file to import") }).
+				a.secondaryIcon("import", "选择文件导入", "Choose file to import").
 					Disabled(func() bool { return disabled() || a.backupRestoreLocked() }).OnClick(choose)
 			})
 		})
@@ -242,37 +242,43 @@ func (a *App) backupSettings() {
 	})
 	ui.DialogFor(dialog, func(kind string, body ui.Element) {
 		ui.OnCleanup(func() { password.Set(""); repeated.Set("") })
-		body.Style(panel, dialogMotion, s.Width(s.Fill), s.MaxWidth(500)).Children(func() {
-			ui.Text(func() string { return a.backupDialogTitle(kind) }).Style(section)
-			switch kind {
-			case "password":
-				a.backupPasswordField(password, func() string { return a.t("加密密码", "Backup password") }, nil)
-				a.backupPasswordField(repeated, func() string { return a.t("确认密码", "Confirm password") }, submit)
-			case "export":
-				ui.Text(func() string { return a.backupCounts(len(a.hosts.entries.Get()), len(a.projects.entries.Get())) })
-			case "decrypt":
-				ui.Text(source).Style(muted)
-				a.backupPasswordField(password, func() string { return a.t("备份文件密码", "Backup file password") }, submit)
-			case "restore":
-				ui.Text(source).Style(muted)
-				ui.Text(envelope.CreatedAt.Local().Format(time.DateTime)).Style(muted)
-				ui.Text(func() string { return a.backupCounts(len(preview.Hosts), len(preview.Projects)) })
-				ui.Text(func() string {
-					return a.t("恢复会替换本机主机、项目和备份中的设置，并清空本机发布历史。", "Restore replaces local hosts, projects, and backed-up settings and clears local release history.")
+		title := func() string { return a.backupDialogTitle(kind) }
+		a.renderDialog(body, dialogLayout{
+			title: title, close: func() { open("") },
+			content: func() {
+				switch kind {
+				case "password":
+					a.backupPasswordField(password, func() string { return a.t("加密密码", "Backup password") }, nil)
+					a.backupPasswordField(repeated, func() string { return a.t("确认密码", "Confirm password") }, submit)
+				case "export":
+					dialogTarget(a.backupCounts(len(a.hosts.entries.Peek()), len(a.projects.entries.Peek())), "JSON · AES-256-GCM")
+				case "decrypt":
+					dialogTarget(source)
+					a.backupPasswordField(password, func() string { return a.t("备份文件密码", "Backup file password") }, submit)
+				case "restore":
+					dialogTarget(source, envelope.CreatedAt.Local().Format(time.DateTime), a.backupCounts(len(preview.Hosts), len(preview.Projects)))
+					dialogWarning(a.t("恢复会清空本机发布历史。", "Restore clears local release history."),
+						a.t("备份中的主机、项目和设置将覆盖本机配置。", "Hosts, projects and settings in this backup will replace the local configuration."))
+					ui.DynamicOn(a.english.Get, func(bool) {
+						ui.Checkbox(overwrite, a.t("我确认覆盖本机配置", "I confirm replacing local configuration"))
+					})
+				}
+			},
+			feedback: func() {
+				ui.Show(func() bool { return message.Get() != "" }, func() {
+					ui.Text(func() string { return a.backupMessage(message.Get()) }).Style(s.TextColor(s.Palette.Danger))
 				})
-				ui.DynamicOn(a.english.Get, func(bool) {
-					ui.Checkbox(overwrite, a.t("我确认覆盖本机配置", "I confirm replacing local configuration"))
-				})
-			}
-			ui.Show(func() bool { return message.Get() != "" }, func() {
-				ui.Text(func() string { return a.backupMessage(message.Get()) }).Style(s.TextColor(s.Palette.Danger))
-			})
-			ui.Row().Style(s.Gap(8), s.Wrap(true), s.Justify(s.End)).Children(func() {
-				ghost(func() string { return a.t("取消", "Cancel") }).OnClick(func() { open("") })
-				ui.PrimaryButton(func() string { return a.backupDialogTitle(kind) }).Disabled(func() bool {
+			},
+			actions: func() {
+				icon := map[string]string{"password": "save", "export": "export", "decrypt": "unlock", "restore": "import"}[kind]
+				button := a.iconAction(ui.PrimaryButton(""), icon, title)
+				if kind == "restore" {
+					button.Style(destructiveAction)
+				}
+				button.Disabled(func() bool {
 					return disabled() || kind == "restore" && (!overwrite.Get() || a.backupRestoreLocked())
 				}).OnClick(submit)
-			})
+			},
 		})
 	})
 }
@@ -292,7 +298,7 @@ func (a *App) restoredProjectReview(editor *projectEditor) {
 		ui.Text(func() string {
 			return a.t("请核对项目路径、构建参数、环境变量，并重新确认目标主机指纹。", "Review the project path, build arguments, and environment. Verify each target host fingerprint.")
 		}).Style(muted)
-		ui.Button(func() string { return a.t("确认已复核项目", "Confirm project review") }).
+		a.secondaryIcon("check", "确认已复核项目", "Confirm project review").
 			Disabled(func() bool {
 				targets, hosts := editor.targets.Get(), a.hosts.entries.Get()
 				return editor.baseline == nil || editor.dirty() || len(targets) == 0 || a.projectChangesBlocked() ||
@@ -302,28 +308,36 @@ func (a *App) restoredProjectReview(editor *projectEditor) {
 			}).OnClick(func() { confirm.Set(true) })
 	})
 	ui.Dialog(confirm, func(body ui.Element) {
-		body.Style(panel, dialogMotion, s.Width(s.Fill), s.MaxWidth(440)).Children(func() {
-			ui.Text(func() string {
-				return a.t("确认已核对项目配置并可重新发布？", "Confirm that the project is ready to release again?")
-			})
-			ui.PrimaryButton(func() string { return a.t("确认已复核", "Confirm review") }).OnClick(func() {
-				confirm.Set(false)
-				store := a.store
-				a.projects.busy.Set(true)
-				go func() {
-					ctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
-					defer cancel()
-					err := store.ConfirmRestoredProject(ctx, editor.record.ID)
-					mygo.RunOnMain(func() {
-						a.projects.busy.Set(false)
-						if err == nil {
-							editor.needsReview.Set(false)
-						} else {
-							a.projects.message.Set(projectDatabaseError)
-						}
-					})
-				}()
-			})
+		a.renderDialog(body, dialogLayout{
+			title: func() string { return a.t("复核项目", "Review project") }, close: func() { confirm.Set(false) },
+			content: func() {
+				dialogTarget(editor.name.Peek(), editor.record.Directory)
+				ui.Text(func() string {
+					return a.t("确认已核对项目配置并可重新发布？", "Confirm that the project is ready to release again?")
+				})
+			},
+			actions: func() {
+				a.primaryIcon("check", "确认已复核", "Confirm review").OnClick(func() {
+					confirm.Set(false)
+					store := a.store
+					a.projects.operation.Set(a.t("正在保存项目复核结果", "Saving project review"))
+					a.projects.busy.Set(true)
+					go func() {
+						ctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
+						defer cancel()
+						err := store.ConfirmRestoredProject(ctx, editor.record.ID)
+						mygo.RunOnMain(func() {
+							a.projects.operation.Set("")
+							a.projects.busy.Set(false)
+							if err == nil {
+								editor.needsReview.Set(false)
+							} else {
+								a.projects.message.Set(projectDatabaseError)
+							}
+						})
+					}()
+				})
+			},
 		})
 	})
 }
@@ -399,9 +413,7 @@ func (a *App) restoreBackup(store *localstate.Store, backup localstate.BackupCon
 			a.projects.editor.Set(nil)
 			a.projects.creationName.Set(nil)
 			a.projects.entries.Set(summaries)
-			if projectErr != nil {
-				a.projects.message.Set(projectDatabaseError)
-			}
+			a.projects.loadFailed.Set(projectErr != nil)
 			a.release.step.Set(releaseProjectStep)
 			a.release.project.Set(projectSummary{})
 			a.release.targets.Set(nil)

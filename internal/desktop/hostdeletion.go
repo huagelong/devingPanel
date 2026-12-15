@@ -50,7 +50,7 @@ func (a *App) requestHostDeletion(host localstate.Host) {
 		reply, err := a.confirmAction(mygo.MessageOptions{
 			Parent: window, Title: title, Message: host.Name + "\n" + host.User + "@" + host.NetworkAddress(),
 			Detail: fmt.Sprintf(detail, count), Buttons: buttons, DefaultButton: 0, CancelButton: 0, DestructiveButtons: []int{1},
-		})
+		}, "delete")
 		if err != nil || reply.Button != 1 || a.ctx.Err() != nil {
 			message = ""
 			return

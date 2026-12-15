@@ -36,6 +36,7 @@ func (a *App) startLocalBuild() {
 		return
 	}
 	a.release.busy.Set(true)
+	a.release.starting.Set(true)
 	a.release.message.Set("")
 	store := a.store
 	if len(review.batch) > 1 {
@@ -261,6 +262,7 @@ func (a *App) persistBuildResult(store *localstate.Store, task localstate.Releas
 
 func (a *App) showBuild(task localstate.ReleaseTask) {
 	mygo.RunOnMain(func() {
+		a.release.starting.Set(false)
 		a.updateReleaseTask(task)
 		a.release.step.Set(releaseResultStep)
 	})
@@ -272,6 +274,7 @@ func (a *App) finishBuild(task *localstate.ReleaseTask, phase string) {
 			a.updateReleaseTask(*task)
 		}
 		a.release.message.Set(phase)
+		a.release.starting.Set(false)
 		a.release.busy.Set(false)
 	})
 }

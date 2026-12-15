@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -46,6 +47,11 @@ func TestBackupSettingsPasswordFlow(t *testing.T) {
 			if a.backupPassword.Get() != "" {
 				t.Fatal("mismatched password was accepted")
 			}
+			tester.Advance(300 * time.Millisecond)
+			if !tester.HasText(a.backupMessage("password-length")) {
+				t.Fatal("missing password validation message")
+			}
+			captureDesktopLayout(t, tester, "backup-error-"+strconv.Itoa(width)+".png")
 			tester.Key(0, ui.KeyEscape)
 			if err := tester.Click("设置加密密码"); err != nil {
 				t.Fatal(err)

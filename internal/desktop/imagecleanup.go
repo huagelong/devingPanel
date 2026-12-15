@@ -129,7 +129,11 @@ type imageCleanupPlan struct {
 }
 
 func (a *App) confirmImageCleanup(host localstate.Host, plan imageCleanupPlan, options mygo.MessageOptions) {
-	a.showConfirmation(options, func(button int) {
+	icon := "delete"
+	if len(plan.dangling) > 0 {
+		icon = "clean"
+	}
+	a.showConfirmation(options, []string{icon}, func(button int) {
 		if button != 1 || a.ctx.Err() != nil || a.containerBusy.Get() || a.releaseWorkInProgress() || a.store == nil {
 			return
 		}

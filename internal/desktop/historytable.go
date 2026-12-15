@@ -14,19 +14,22 @@ import (
 func (a *App) releaseHistoryTable(records [][]localstate.ReleaseTask, showProject bool) {
 	targets := ui.NewSignal[*[]localstate.ReleaseTask](nil)
 	ui.DialogFor(targets, func(tasks *[]localstate.ReleaseTask, dialog ui.Element) {
-		dialog.Style(panel, dialogMotion, s.Width(s.Fill), s.MaxWidth(480)).Children(func() {
-			ui.Text(func() string { return a.t("选择回滚主机", "Choose a rollback host") }).Style(section)
-			ui.ScrollView().Style(s.MaxHeight(280)).Children(func() {
-				ui.Column().Style(s.Gap(8)).Children(func() {
+		a.renderDialog(dialog, dialogLayout{
+			title: func() string { return a.t("选择回滚主机", "Choose a rollback host") },
+			close: func() { targets.Set(nil) }, list: true,
+			content: func() {
+				ui.Column().Style(s.Gap(8), s.Padding(10, 14)).Children(func() {
 					for _, task := range *tasks {
-						ui.Button(task.Host).OnClick(func() {
-							targets.Set(nil)
-							a.requestRollback(task)
+						ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+							ui.Text(task.Host).Style(s.Grow(1), s.MinWidth(0), s.BreakAll(true))
+							a.iconAction(ui.Button(""), "undo", func() string { return a.t("回滚", "Rollback") + " · " + task.Host }).OnClick(func() {
+								targets.Set(nil)
+								a.requestRollback(task)
+							})
 						})
 					}
 				})
-			})
-			ghost(func() string { return a.t("取消", "Cancel") }).OnClick(func() { targets.Set(nil) })
+			},
 		})
 	})
 
@@ -103,8 +106,7 @@ func (a *App) releaseHistoryTable(records [][]localstate.ReleaseTask, showProjec
 						actions.Style(s.Justify(s.Start))
 					}
 					actions.Children(func() {
-						details := func() string { return a.t("详情", "Details") }
-						ghost(details).OnClick(func() { a.openReleaseDetails(task.ID) })
+						a.toolIcon("info", "详情", "Details").OnClick(func() { a.openReleaseDetails(task.ID) })
 						if showProject {
 							eligible := func() []localstate.ReleaseTask {
 								var available []localstate.ReleaseTask
@@ -115,7 +117,7 @@ func (a *App) releaseHistoryTable(records [][]localstate.ReleaseTask, showProjec
 								}
 								return available
 							}
-							ghost(func() string { return a.t("回滚", "Rollback") }).Disabled(func() bool {
+							a.toolIcon("undo", "回滚", "Rollback").Disabled(func() bool {
 								return a.releaseWorkInProgress() || len(eligible()) == 0
 							}).OnClick(func() {
 								available := eligible()
@@ -131,7 +133,7 @@ func (a *App) releaseHistoryTable(records [][]localstate.ReleaseTask, showProjec
 						}
 					})
 					if !wide {
-						ghost(func() string {
+						a.iconAction(ui.ButtonBase().Style(ghostStyle), "more", func() string {
 							if expanded.Get() {
 								return a.t("收起发布信息", "Hide release information")
 							}

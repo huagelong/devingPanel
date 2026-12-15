@@ -15,14 +15,108 @@ import (
 var reviewSection = s.Of(s.MinWidth(0), s.Gap(12), s.Padding(12, 0, 0, 0),
 	s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border))
 
+type preflightCheck struct {
+	phase       string
+	status      hostcheck.Status
+	skippedTags bool
+}
+
+type preflightProgress struct {
+	stage  string
+	index  int
+	checks []preflightCheck
+}
+
+func (progress *preflightProgress) counts() (int, int) {
+	hosts := len(progress.checks)
+	total := 1 + 2*hosts
+	checkedTags := progress.index
+	for index, check := range progress.checks {
+		if check.skippedTags {
+			total--
+			if index < progress.index {
+				checkedTags--
+			}
+		}
+	}
+	switch progress.stage {
+	case "environment":
+		return 1 + progress.index, total
+	case "platform":
+		return 1 + hosts, total
+	case "tags":
+		return 1 + hosts + checkedTags, total
+	default:
+		return 0, total
+	}
+}
+
+func (a *App) preflightPanel() {
+	ui.Dynamic(func() {
+		progress := a.release.preflight.Get()
+		if progress == nil {
+			return
+		}
+		stage := a.t("正在检查项目配置", "Checking project configuration")
+		switch progress.stage {
+		case "environment":
+			stage = a.t("正在检查主机环境", "Checking host environments")
+		case "platform":
+			stage = a.t("正在复核主机架构", "Verifying host architectures")
+		case "tags":
+			stage = a.t("正在核对镜像标签", "Checking image tags")
+		}
+		completed, total := progress.counts()
+		ui.Column().Style(s.Gap(12)).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Gap(8)).Children(func() {
+				loadingIndicator(func() string { return stage }, a.linkColor())
+				ui.Text(stage).Style(s.Grow(1), s.FontWeight(s.Semibold))
+				ui.Text(fmt.Sprintf(a.t("已检查 %d/%d 项", "%d/%d checks"), completed, total)).Style(muted)
+			})
+			ui.ProgressBar(func() float64 { return float64(completed) / float64(total) }).Label(stage).Style(s.Width(s.Fill), s.TextColor(a.linkColor))
+			for index, host := range a.release.batchHosts.Get() {
+				if index >= len(progress.checks) {
+					break
+				}
+				check := progress.checks[index]
+				text, tone := a.t("等待检查", "Waiting"), s.Palette.TextMuted
+				switch {
+				case check.phase != "" && check.phase != "ready":
+					text, tone = a.t("未通过", "Failed"), s.Palette.Danger
+				case progress.stage != "project" && index == progress.index:
+					text, tone = a.t("检查中", "Checking"), a.linkColor()
+				case progress.stage == "tags" && index < progress.index:
+					text, tone = a.t("已通过", "Passed"), s.Palette.Success
+				case check.phase == "ready":
+					text = a.t("环境就绪", "Environment ready")
+				}
+				ui.Column().Style(reviewSection, s.Gap(6)).Children(func() {
+					ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+						if progress.stage == "tags" && index < progress.index && check.phase == "ready" {
+							ui.Icon(shellIcons["check"]).Style(s.TextColor(s.Palette.Success), s.Width(16), s.Height(16))
+						} else {
+							ui.Icon(shellIcons["server"]).Style(muted, s.Width(16), s.Height(16))
+						}
+						ui.Text(host.Name+" · "+host.NetworkAddress()).Style(s.Grow(1), s.MinWidth(0))
+						ui.Text(text).Style(s.TextColor(tone), s.NoShrink(true))
+					})
+					if check.phase != "" && check.phase != "ready" {
+						ui.Text(a.releaseTargetReason(releaseCheck{phase: check.phase, status: check.status})).Style(s.TextColor(s.Palette.Danger))
+					}
+				})
+			}
+		})
+	})
+}
+
 func (a *App) releaseConfirmationSummary() {
 	ui.DynamicOn(a.release.review.Get, func(review *releaseReview) {
 		if review == nil {
 			ui.Show(func() bool { return a.release.message.Get() != "" && a.release.host.Get().ID != 0 }, func() {
-				ghost(func() string { return a.t("重新预检", "Run preflight again") }).Style(s.AlignSelf(s.Start)).
+				a.toolIcon("refresh", "重新预检", "Run preflight again").Style(s.AlignSelf(s.Start)).
 					Disabled(a.release.busy).OnClick(a.reviewRelease)
 			})
-			ui.Dynamic(func() {
+			ui.Show(delayedBusy(func() bool { return a.release.preflight.Get() != nil }), a.preflightPanel, func() {
 				for _, host := range a.release.batchHosts.Get() {
 					ui.Text(host.Name + " · " + host.NetworkAddress())
 				}
@@ -80,7 +174,7 @@ func (a *App) releaseConfirmationSummary() {
 					}
 				})
 				if slices.ContainsFunc(targets, func(target batchTarget) bool { return target.Check.phase != "ready" }) {
-					ghost(func() string { return a.t("重新预检", "Run preflight again") }).Style(s.AlignSelf(s.Start)).
+					a.toolIcon("refresh", "重新预检", "Run preflight again").Style(s.AlignSelf(s.Start)).
 						Disabled(a.release.busy).OnClick(a.reviewRelease)
 				}
 			})

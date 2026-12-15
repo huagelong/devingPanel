@@ -40,7 +40,10 @@ func (a *App) leaveProject(next func()) {
 	} else if editor.record.Directory != "" && !a.projectChangesBlocked() {
 		buttons = append(buttons, a.t("保存并切换", "Save and switch"))
 	}
-	a.showConfirmation(mygo.MessageOptions{Title: a.t("项目有未保存的修改", "Unsaved project changes"), Message: editor.name.Get(), Detail: detail, Buttons: buttons, DestructiveButtons: []int{1}}, func(choice int) {
+	a.showConfirmation(mygo.MessageOptions{
+		Title: a.t("项目有未保存的修改", "Unsaved project changes"), Message: editor.name.Get(),
+		Detail: detail, Buttons: buttons, DestructiveButtons: []int{1},
+	}, []string{"undo", "save"}, func(choice int) {
 		if a.projects.editor.Peek() != editor || a.projects.busy.Peek() {
 			return
 		}

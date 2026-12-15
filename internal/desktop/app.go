@@ -68,6 +68,7 @@ type App struct {
 	containerBusy           *ui.Signal[bool]
 	containerUpdate         *ui.Signal[int]
 	containerFeedback       *ui.Signal[string]
+	containerOperation      *ui.Signal[string]
 	hostSnapshots           *ui.Signal[*map[int64]localstate.HostSnapshot]
 	resourceScanGeneration  *ui.Signal[int]
 	resourceInterval        *ui.Signal[int]
@@ -95,6 +96,7 @@ func New(ctx context.Context) *App {
 		containerBusy:           ui.NewSignal(false),
 		containerUpdate:         ui.NewSignal(0),
 		containerFeedback:       ui.NewSignal(""),
+		containerOperation:      ui.NewSignal(""),
 		resourceScanGeneration:  ui.NewSignal(0),
 		resourceInterval:        ui.NewSignal(localstate.DefaultHostCollectionSeconds),
 		resourceIntervalUpdates: make(chan int, 1),
@@ -184,9 +186,7 @@ func (a *App) loadSettings() {
 		if hostErr != nil || groupErr != nil {
 			a.hosts.loadFailed.Set(true)
 		}
-		if projectErr != nil {
-			a.projects.message.Set(projectDatabaseError)
-		}
+		a.projects.loadFailed.Set(projectErr != nil)
 	})
 	if !adopted {
 		_ = store.Close()
@@ -376,7 +376,7 @@ func (a *App) renderPage(current page) {
 		}
 		ui.Text(func() string { return a.t(name[0], name[1]) }).Style(heading, s.Grow(1))
 		if current == overview {
-			ui.PrimaryButton(func() string { return a.t("去发布", "Go to Releases") }).Style(s.Height(36)).OnClick(func() { a.navigate(deploy) })
+			a.primaryIcon("rocket", "去发布", "Go to Releases").OnClick(func() { a.navigate(deploy) })
 		}
 	})
 	switch current {
@@ -408,7 +408,7 @@ func (a *App) dashboardPanels(history *ui.Signal[*dashboardHistory], status *ui.
 		ui.Column().Style(s.Gap(12)).Children(func() {
 			ui.Row().Style(s.Align(s.Center)).Children(func() {
 				ui.Text(func() string { return a.t("主机概览", "Host overview") }).Style(section, s.Grow(1))
-				ghost(func() string { return a.t("查看全部", "View all") }).Style(muted).OnClick(func() { a.navigate(hosts) })
+				a.toolIcon("next", "查看全部主机", "View all hosts").Style(muted).OnClick(func() { a.navigate(hosts) })
 			})
 			a.dashboardHosts()
 		})
@@ -417,8 +417,7 @@ func (a *App) dashboardPanels(history *ui.Signal[*dashboardHistory], status *ui.
 		ui.Column().Style(s.Gap(12)).Children(func() {
 			ui.Row().Style(s.Align(s.Center)).Children(func() {
 				ui.Text(func() string { return a.t("最近发布", "Recent releases") }).Style(section, s.Grow(1))
-				ghost(func() string { return a.t("查看全部", "View all") }).Style(muted).
-					Label(func() string { return a.t("查看全部发布历史", "View all release history") }).OnClick(a.openReleaseHistory)
+				a.toolIcon("next", "查看全部发布历史", "View all release history").Style(muted).OnClick(a.openReleaseHistory)
 			})
 			a.dashboardRecentReleases(history)
 		})
@@ -469,8 +468,7 @@ func (a *App) localEnvironmentSettings() {
 						a.historyResultBadge(a.t("不可用", "Unavailable"), "danger")
 					}
 				})
-				ui.Button(func() string { return a.t("重新检测", "Check again") }).
-					Style(s.Height(36), s.NoShrink(true)).
+				a.secondaryIcon("refresh", "重新检测", "Check again").
 					Disabled(func() bool { return a.docker.Get().checking }).OnClick(a.refreshDocker)
 			})
 			a.databaseLocation()
@@ -494,16 +492,16 @@ func (a *App) dockerSetup() {
 				ui.Text(func() string {
 					return a.t("已找到 Docker。请确认引擎已启动，当前 Docker 上下文可以连接，然后重新检测。", "Docker is installed. Check that the engine is running and the current Docker context can reach it, then check again.")
 				}).Style(muted)
-				ui.PrimaryButton(func() string { return a.t("重新检测", "Check again") }).Style(s.AlignSelf(s.Start)).Disabled(func() bool { return a.docker.Get().checking }).OnClick(a.refreshDocker)
+				a.primaryIcon("refresh", "重新检测", "Check again").Style(s.AlignSelf(s.Start)).Disabled(func() bool { return a.docker.Get().checking }).OnClick(a.refreshDocker)
 			}, func() {
 				ui.Text(func() string { return a.t("找不到本机 Docker 命令", "Docker command not found") }).Style(title)
 				ui.Text(func() string {
 					return a.t("安装并启动 Docker，检测可用后即可使用主机、项目和发布功能。", "Install and start Docker, then check again to use hosts, projects, and releases.")
 				}).Style(muted)
 				ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
-					ui.PrimaryButton(func() string { return a.t("查看安装指引", "View installation guide") }).
+					a.primaryIcon("info", "查看安装指引", "View installation guide").
 						OnClick(func() { guide.Set(!guide.Get()) })
-					ui.Button(func() string { return a.t("重新检测", "Check again") }).
+					a.secondaryIcon("refresh", "重新检测", "Check again").
 						Disabled(func() bool { return a.docker.Get().checking }).OnClick(a.refreshDocker)
 				})
 				ui.Show(guide, func() {
@@ -536,8 +534,8 @@ func (a *App) databaseLocation() {
 	openFailed := ui.NewSignal(false)
 	ui.Row().Style(s.Gap(12), s.Align(s.Center), s.Wrap(true)).Children(func() {
 		ui.Text(filepath.Join(directory, "devingpanel.sqlite")).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true)).Selectable()
-		ui.Button(func() string { return a.t("打开所在文件夹", "Open containing folder") }).
-			Style(s.Height(36), s.NoShrink(true)).OnClick(func() { openFailed.Set(mygo.Shell.OpenPath(directory) != nil) })
+		a.secondaryIcon("folder", "打开所在文件夹", "Open containing folder").
+			OnClick(func() { openFailed.Set(mygo.Shell.OpenPath(directory) != nil) })
 	})
 	ui.Show(openFailed, func() {
 		ui.Text(func() string {
@@ -591,7 +589,7 @@ func (a *App) appearanceSettings() {
 		ui.DynamicOn(a.dataStatus.Get, func(state string) {
 			switch state {
 			case "loading":
-				ui.Text(func() string { return a.t("正在读取设置", "Loading settings") }).Style(muted)
+				a.loadingRows("正在读取设置", "Loading settings", 3)
 			case "error":
 				ui.Text(func() string {
 					return a.t("无法读取本机数据库。重新打开客户端后重试。", "Could not open the local database. Restart the app to retry.")
@@ -619,9 +617,13 @@ func (a *App) languageSelect(label func() string) {
 	})
 }
 
-func (a *App) settingsLocked() bool {
+func (a *App) dataReady() bool {
 	state := a.dataStatus.Get()
-	return a.saving.Get() || (state != "ready" && state != "save-error")
+	return state == "ready" || state == "save-error"
+}
+
+func (a *App) settingsLocked() bool {
+	return a.saving.Get() || !a.dataReady()
 }
 
 func (a *App) setLanguage(value string) {

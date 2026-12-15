@@ -11,6 +11,38 @@ import (
 	"github.com/huagelong/devingPanel/internal/projectconfig"
 )
 
+func TestShellThemeAndAlignment(t *testing.T) {
+	app := New(t.Context())
+	app.dataStatus.Set("ready")
+	app.docker.Set(dockerStatus{version: "test"})
+	app.hosts.entries.Set([]localstate.Host{{ID: 1, Name: "vps1", Address: "192.0.2.1", Port: 22}})
+	tester := ui.NewTester(app.View, 1200, 680)
+	defer tester.Close()
+	if err := tester.Click("容器"); err != nil {
+		t.Fatal(err)
+	}
+	tester.MoveTo(ui.Point{X: 650, Y: 340})
+	for _, dark := range []bool{false, true} {
+		app.theme.Set(desktopTheme(dark))
+		tester.Frame()
+		tester.Advance(300 * time.Millisecond)
+		brand, named := tester.Find("devingPanel")
+		status, visible := tester.Find("在线主机 0/1")
+		if !named || !visible || brand.X != status.X || brand.X < 48 {
+			t.Fatalf("misaligned toolbar and status: %v %v", brand, status)
+		}
+		image := tester.Image()
+		background := image.At(24, 400)
+		if background != image.At(400, 20) || background != image.At(400, 664) || background != image.At(160, 400) {
+			t.Fatalf("shell surfaces differ in dark mode %t", dark)
+		}
+		if background == image.At(12, 250) || background != image.At(12, 74) {
+			t.Fatal("selection did not move from overview to containers")
+		}
+		captureDesktopLayout(t, tester, fmt.Sprintf("shell-dark-%t.png", dark))
+	}
+}
+
 func TestResourcePaneResizeAndSelection(t *testing.T) {
 	app := New(t.Context())
 	app.dataStatus.Set("ready")

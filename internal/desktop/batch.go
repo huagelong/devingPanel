@@ -169,6 +169,7 @@ func (a *App) finishBatch(store *localstate.Store, batchID string, cancelUnresum
 		} else {
 			a.release.message.Set("database")
 		}
+		a.release.starting.Set(false)
 		a.release.busy.Set(false)
 	})
 }

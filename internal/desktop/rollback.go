@@ -158,7 +158,7 @@ func (a *App) requestRollback(source localstate.ReleaseTask) {
 	store, hosts, window := a.store, a.hosts.entries.Get(), a.window
 	options := mygo.MessageOptions{
 		Parent: window, Title: a.t("确认回滚", "Confirm rollback"),
-		Message:       source.Project + " · " + source.Tag + "\n" + source.Host,
+		Message:       source.Project + "\n" + source.Host + "\n" + source.Tag,
 		Detail:        a.t("目标主机将使用该版本重新启动服务。", "Services on the target host will restart using this version."),
 		Buttons:       []string{a.t("取消", "Cancel"), a.t("确认回滚", "Roll back")},
 		DefaultButton: 0, CancelButton: 0, DestructiveButtons: []int{1},
@@ -178,7 +178,7 @@ func (a *App) requestRollback(source localstate.ReleaseTask) {
 			a.finishRollbackRequest(issue)
 			return
 		}
-		reply, err := a.confirmAction(options)
+		reply, err := a.confirmAction(options, "undo")
 		if err != nil || reply.Button != 1 {
 			a.finishRollbackRequest("")
 			return

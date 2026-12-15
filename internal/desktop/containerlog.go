@@ -137,7 +137,7 @@ func (a *App) containerLogPanel(target containerLogTarget) {
 				}
 			})
 			ui.Box().Style(s.Grow(1))
-			ghost(func() string {
+			a.toggleIcon(ui.ButtonBase().Style(ghostStyle), "dock", "popout", docked.Get, func() string {
 				if docked.Get() {
 					return a.t("弹出日志", "Pop out logs")
 				}
@@ -153,8 +153,11 @@ func (a *App) containerLogPanel(target containerLogTarget) {
 			})
 
 			for _, action := range []containerAction{containerStop, containerRestart} {
-				ui.Button(func() string { return a.containerActionLabel(action) }).Disabled(a.containerBusy).
-					OnClick(func() { a.requestContainerAction(target, action) })
+				icon := "stop"
+				if action == containerRestart {
+					icon = "refresh"
+				}
+				a.actionButton(ui.Button(""), icon, func() string { return a.containerActionLabel(action) }, func() string { return a.containerActionLabel(action) + "…" }, a.containerBusy, func() { a.requestContainerAction(target, action) }).Disabled(a.containerBusy)
 			}
 		})
 		a.containerOperationFeedback()
@@ -162,12 +165,15 @@ func (a *App) containerLogPanel(target containerLogTarget) {
 			ui.Text(func() string {
 				return a.t("无法读取容器日志，请检查容器是否存在以及 Docker 日志驱动。", "Could not read container logs. Check whether the container exists and verify its Docker logging driver.")
 			}).Style(s.TextColor(s.Palette.Danger))
-			ui.Button(func() string { return a.t("重试", "Retry") }).Style(s.AlignSelf(s.Start)).OnClick(func() {
+			a.secondaryIcon("refresh", "重试", "Retry").Style(s.AlignSelf(s.Start)).OnClick(func() {
 				failed.Set(false)
 				atBottom.ScrollTo(0, math.MaxFloat32)
 				follow.Set(true)
 				refresh.Set(refresh.Get() + 1)
 			})
+		})
+		ui.Show(delayedBusy(func() bool { return !loaded.Get() && !failed.Get() && body.Get() == "" }), func() {
+			a.loadingLine(func() string { return a.t("正在读取容器日志", "Loading container logs") })
 		})
 		ui.ScrollView().TrackScroll(atBottom).Style(s.Grow(1), s.MinHeight(0), s.Shrink(1), s.Padding(12), s.Background(s.Palette.Surface), s.Radius(6)).Children(func() {
 			ui.Text(func() string {
@@ -177,10 +183,7 @@ func (a *App) containerLogPanel(target containerLogTarget) {
 				if loaded.Get() {
 					return a.t("容器暂无日志。", "The container has no logs yet.")
 				}
-				if failed.Get() {
-					return ""
-				}
-				return a.t("正在读取容器日志", "Loading container logs")
+				return ""
 			}).Style(s.Width(s.Fill), s.Font("monospace"), s.FontSize(12), s.BreakAll(true)).Selectable()
 		})
 		if follow.Peek() {
@@ -190,7 +193,7 @@ func (a *App) containerLogPanel(target containerLogTarget) {
 			ui.Text(func() string {
 				return a.t("最多显示最近 1000 行或 256 KiB。", "Shows up to the latest 1,000 lines or 256 KiB.")
 			}).Style(muted, s.Grow(1), s.MinWidth(0))
-			ghost(func() string { return a.t("回到底部", "Back to bottom") }).OnClick(func() {
+			a.toolIcon("bottom", "回到底部", "Back to bottom").OnClick(func() {
 				atBottom.ScrollTo(0, math.MaxFloat32)
 				follow.Set(true)
 			})

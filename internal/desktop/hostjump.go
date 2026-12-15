@@ -87,14 +87,14 @@ func (a *App) hostJumpFields(form *hostForm) {
 			}
 			ui.Row().Style(s.Wrap(true), s.Gap(8)).Children(func() {
 				ui.Text(strconv.Itoa(index+1) + ". " + label)
-				ui.Button(func() string { return a.t("移除跳板主机", "Remove jump host") }).
+				a.secondaryIcon("close", "移除跳板主机", "Remove jump host").
 					Disabled(form.busy).OnClick(func() {
 					items := strings.Split(form.jumpIDs.Get(), ",")
 					form.jumpIDs.Set(strings.Join(slices.Delete(items, index, index+1), ","))
 				})
 			})
 		}
-		ui.Button(func() string { return a.t("添加跳板主机", "Add jump host") }).
+		a.secondaryIcon("plus", "添加跳板主机", "Add jump host").
 			Disabled(form.busy).Style(s.AlignSelf(s.Start)).PopoverMenuButton(func(menu *ui.Menu) {
 			for _, host := range hosts {
 				value := strconv.FormatInt(host.ID, 10)

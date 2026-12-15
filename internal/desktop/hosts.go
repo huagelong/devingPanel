@@ -45,6 +45,7 @@ type hostForm struct {
 	proxyKind, proxyAddress, proxyPort, proxyUser, proxyPassword *ui.Signal[string]
 	name, address, port, user, group, note, password, auth       *ui.Signal[string]
 	busy                                                         *ui.Signal[bool]
+	operation                                                    *ui.Signal[string]
 	message                                                      *ui.Signal[string]
 	result                                                       *ui.Signal[hostcheck.Result]
 	pending                                                      *ui.Signal[*hostcheck.FingerprintRequired]
@@ -82,7 +83,7 @@ func newHostForm(record localstate.Host) *hostForm {
 		key: ui.NewSignalFunc([]byte(nil), slices.Equal), keyPassphrase: ui.NewSignal(""),
 		jumpIDs: ui.NewSignal(record.JumpIDs), proxyKind: ui.NewSignal(hostConnectionMode(record)), proxyAddress: ui.NewSignal(record.ProxyAddress),
 		proxyPort: ui.NewSignal(strconv.Itoa(record.ProxyPort)), proxyUser: ui.NewSignal(record.ProxyUser), proxyPassword: ui.NewSignal(""),
-		busy: ui.NewSignal(false), message: ui.NewSignal(""),
+		busy: ui.NewSignal(false), operation: ui.NewSignal(""), message: ui.NewSignal(""),
 		result: ui.NewSignal(hostcheck.Result{}), pending: ui.NewSignal[*hostcheck.FingerprintRequired](nil),
 		trusted: record.Fingerprint, testedEndpoint: record.Endpoint,
 	}
@@ -121,7 +122,11 @@ func hostChoiceLabels(hosts []localstate.Host) []string {
 func (a *App) hostsPage() {
 	ui.Show(func() bool { return a.hosts.message.Get() != "" }, func() { ui.Text(a.hosts.message).Style(muted) })
 	ui.Dynamic(func() {
-		if a.hosts.loadFailed.Get() {
+		if a.dataStatus.Get() == "loading" {
+			a.loadingRows("正在读取主机", "Loading hosts", 3)
+			return
+		}
+		if a.dataStatus.Get() == "error" || a.hosts.loadFailed.Get() {
 			a.notice("无法读取主机，请重新打开应用。", "Could not load hosts. Reopen the app.")
 			return
 		}
@@ -135,14 +140,28 @@ func (a *App) hostsPage() {
 	a.renderHostGroupDialog()
 	ui.DialogFor(a.hosts.form, func(form *hostForm, dialog ui.Element) {
 		ui.OnCleanup(func() { form.clearCredentialDraft(); form.proxyPassword.Set("") })
-		dialog.Style(dialogMotion, s.Width(s.Fill), s.MaxWidth(512), s.MaxHeight(s.Percent(94)), s.Padding(16), s.Gap(12)).
-			Children(func() {
-				ui.ScrollView().Style(s.MinHeight(0), s.Shrink(1)).Children(func() { a.renderHostForm(form) })
+		a.renderDialog(dialog, dialogLayout{
+			title: func() string {
+				switch {
+				case form.testOnly:
+					return a.t("测试连接", "Test connection")
+				case form.duplicate:
+					return a.t("复制主机", "Duplicate host")
+				case form.record.ID != 0:
+					return a.t("编辑主机", "Edit host")
+				default:
+					return a.t("添加主机", "Add host")
+				}
+			},
+			close: func() { a.hosts.form.Set(nil) }, busy: form.busy,
+			content: func() { a.renderHostForm(form) },
+			feedback: func() {
 				ui.Show(func() bool { return form.message.Get() != "" }, func() {
 					ui.Text(func() string { return a.hostErrorLabel(form.message.Get()) }).Style(s.TextColor(s.Palette.Danger))
 				})
-				a.hostFormActions(form)
-			})
+			},
+			actions: func() { a.hostFormActions(form) },
+		})
 	})
 }
 
@@ -150,9 +169,8 @@ func (a *App) hostChangesBlocked() bool {
 	return a.releaseWorkInProgress() || a.dataStatus.Get() == "loading" || a.dataStatus.Get() == "error" || a.hosts.loadFailed.Get()
 }
 func (a *App) addHostButton() {
-	ui.PrimaryButton(func() string { return a.t("添加主机", "Add host") }).
+	a.primaryIcon("plus", "添加主机", "Add host").
 		Disabled(a.hostChangesBlocked).
-		Style(a.actionButtonStyle()).
 		OnClick(func() { a.hosts.form.Set(newHostForm(localstate.Host{})) })
 }
 func (a *App) hostListEmpty(label func() string, action func()) {
@@ -195,19 +213,6 @@ func (a *App) renderHostForm(form *hostForm) {
 		})
 	}
 	ui.Column().Style(s.Gap(12), s.Width(s.Fill), s.Padding(0, 12, 0, 0)).Children(func() {
-		titleText := func() string { return a.t("添加主机", "Add host") }
-		if form.testOnly {
-			titleText = func() string { return a.t("测试连接", "Test connection") }
-		} else if form.duplicate {
-			titleText = func() string { return a.t("复制主机", "Duplicate host") }
-		} else if form.record.ID != 0 {
-			titleText = func() string { return a.t("编辑主机", "Edit host") }
-		}
-		a.dialogHeader(titleText, func() {
-			if !form.busy.Get() {
-				a.hosts.form.Set(nil)
-			}
-		})
 		if form.duplicate {
 			ui.Text(func() string {
 				return a.t("请为副本重新填写凭据并核对主机指纹。", "Enter credentials and verify the host fingerprint for this copy.")
@@ -227,7 +232,7 @@ func (a *App) renderHostForm(form *hostForm) {
 			segmentedChoice(form.auth.Get, form.busy, [][2]string{{"password", a.t("密码", "Password")}, {"key", a.t("使用凭据", "Use key")}, {"none", a.t("无密码", "None")}}, func(value string) { form.clearCredentialDraft(); form.auth.Set(value) })
 			a.hostField(form.user, form.busy, "用户名", "Username", false)
 			ui.Show(func() bool { return form.auth.Get() == "key" }, func() {
-				ui.Button(func() string { return a.t("选择私钥文件", "Choose private key file") }).
+				a.secondaryIcon("key", "选择私钥文件", "Choose private key file").
 					Style(s.AlignSelf(s.Start)).Disabled(form.busy).OnClick(func() { a.selectHostKey(form) })
 				ui.Show(func() bool { return len(form.key.Get()) != 0 }, func() {
 					a.hostField(form.keyPassphrase, form.busy, "私钥口令（可选）", "Private key passphrase (optional)", true)
@@ -261,21 +266,13 @@ func (a *App) renderHostForm(form *hostForm) {
 }
 
 func (a *App) hostFormActions(form *hostForm) {
-	ui.Row().Style(s.Wrap(true), s.Justify(s.End), s.Gap(8), s.Shrink(0)).Children(func() {
-		ui.Button(func() string { return a.t("取消", "Cancel") }).
-			Disabled(form.busy).OnClick(func() {
-			form.clearCredentialDraft()
-			form.proxyPassword.Set("")
-			a.hosts.form.Set(nil)
-		})
-		ui.Button(func() string { return a.t("测试连接", "Test connection") }).
-			Disabled(form.busy).OnClick(func() { a.testHost(form) })
-		if !form.testOnly {
-			ui.PrimaryButton(func() string { return a.t("保存", "Save") }).
-				Disabled(func() bool { return form.busy.Get() || a.releaseWorkInProgress() }).
-				OnClick(func() { a.saveHost(form) })
-		}
-	})
+	a.loadingButton(ui.Button(""), "test", func() string { return a.t("测试连接", "Test connection") }, func() string { return a.t("连接中", "Connecting") }, func() bool { return form.operation.Get() == "test" }).
+		Disabled(form.busy).OnClick(func() { a.testHost(form) })
+	if !form.testOnly {
+		a.loadingButton(ui.PrimaryButton(""), "save", func() string { return a.t("保存", "Save") }, func() string { return a.t("保存中", "Saving") }, func() bool { return form.operation.Get() == "save" }).
+			Disabled(func() bool { return form.busy.Get() || a.releaseWorkInProgress() }).
+			OnClick(func() { a.saveHost(form) })
+	}
 }
 
 func (a *App) hostField(value *ui.Signal[string], disabled *ui.Signal[bool], zh, en string, password bool) {
@@ -289,19 +286,27 @@ func (a *App) hostField(value *ui.Signal[string], disabled *ui.Signal[bool], zh,
 		visible := ui.NewSignal(false)
 		ui.Row().Style(a.projectFieldStyle(), s.Align(s.Center)).Children(func() {
 			ui.TextInput(value).Password(func() bool { return !visible.Get() }).Label(label).Disabled(disabled).Style(s.Grow(1), s.MinWidth(0), s.BorderWidth(0), s.Background(s.Palette.Background))
-			iconControl(func() *ui.SVG { return shellIcons["eye"] }, func() string {
+			a.toggleIcon(ui.ButtonBase().Style(ghostStyle), "eye", "eyeOff", visible.Get, func() string {
 				if visible.Get() {
 					return a.t("隐藏密码", "Hide password")
 				}
 				return a.t("显示密码", "Show password")
-			}, func() { visible.Set(!visible.Get()) }).Disabled(disabled)
+			}).Style(s.Width(32), s.Height(32)).OnClick(func() { visible.Set(!visible.Get()) }).Disabled(disabled)
 		})
 	})
 }
 
 func (a *App) hostFeedback(form *hostForm) {
-	ui.Show(form.busy, func() {
-		ui.Text(func() string { return a.t("正在处理，请稍候", "Working…") }).Style(muted)
+	ui.Show(delayedBusy(func() bool { return form.operation.Get() != "" }), func() {
+		ui.Text(func() string {
+			switch form.operation.Get() {
+			case "save":
+				return a.t("正在保存主机配置", "Saving host settings")
+			case "trust":
+				return a.t("正在保存主机指纹", "Saving host fingerprint")
+			}
+			return a.t("正在测试主机连接", "Testing host connection")
+		}).Style(muted).Role(ui.RoleStatus)
 	})
 	ui.DynamicOn(form.pending.Get, func(key *hostcheck.FingerprintRequired) {
 		if key == nil {
@@ -318,7 +323,7 @@ func (a *App) hostFeedback(form *hostForm) {
 				return a.t("请通过独立渠道核对 SSH 主机指纹。", "Verify the SSH host fingerprint through a separate channel.")
 			})
 			ui.Text(key.Observed).Style(s.Width(s.Fill))
-			ui.Button(func() string {
+			a.iconAction(ui.Button(""), "verify", func() string {
 				if key.Expected != "" {
 					return a.t("更新可信指纹", "Update trusted fingerprint")
 				}
@@ -474,6 +479,7 @@ func (a *App) runHostCheck(form *hostForm, host localstate.Host) {
 	form.message.Set("")
 	form.result.Set(hostcheck.Result{})
 	form.busy.Set(true)
+	form.operation.Set("test")
 	password := form.password.Get()
 	key := form.copyKeyDraft()
 	proxyPassword := form.proxyPassword.Get()
@@ -511,6 +517,7 @@ func (a *App) runHostCheck(form *hostForm, host localstate.Host) {
 			form.result.Set(result)
 			form.pending.Set(pending)
 			form.message.Set(message)
+			form.operation.Set("")
 			form.busy.Set(false)
 			if form.testOnly {
 				checks := maps.Clone(a.hosts.checks.Get())
@@ -567,6 +574,7 @@ func (a *App) trustHost(form *hostForm, key *hostcheck.FingerprintRequired) {
 		return
 	}
 	form.busy.Set(true)
+	form.operation.Set("trust")
 	store := a.store
 	go func() {
 		ctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
@@ -574,6 +582,7 @@ func (a *App) trustHost(form *hostForm, key *hostcheck.FingerprintRequired) {
 		err := store.SetHostFingerprint(ctx, host.ID, key.Expected, key.Observed)
 		mygo.RunOnMain(func() {
 			if err != nil {
+				form.operation.Set("")
 				form.busy.Set(false)
 				form.message.Set("save")
 				return
@@ -613,6 +622,7 @@ func (a *App) saveHost(form *hostForm) {
 		return
 	}
 	form.busy.Set(true)
+	form.operation.Set("save")
 	store := a.store
 	previous := form.record
 	go func() {
@@ -673,6 +683,7 @@ func (a *App) saveHost(form *hostForm) {
 			}
 		}
 		mygo.RunOnMain(func() {
+			form.operation.Set("")
 			form.busy.Set(false)
 			form.message.Set(message)
 			if message == "" {

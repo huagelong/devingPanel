@@ -78,8 +78,10 @@ func (a *App) releaseHistoryList() {
 		err   error
 	}
 	result := ui.NewSignal[*historyResult](nil)
+	retry := ui.NewSignal(0)
 	store := a.store
 	ui.Effect(func() {
+		retry.Get()
 		a.release.tasks.Get()
 		ctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
 		ui.OnCleanup(cancel)
@@ -96,9 +98,9 @@ func (a *App) releaseHistoryList() {
 		history := result.Get()
 		switch {
 		case history == nil:
-			a.notice("正在读取发布历史", "Loading release history")
+			a.loadingRows("正在读取发布历史", "Loading release history", 5)
 		case history.err != nil:
-			a.notice("无法读取发布历史，请重新打开此页。", "Could not read the release history. Reopen this page.")
+			a.readFailure("无法读取发布历史", "Could not load release history", func() { result.Set(nil); retry.Set(retry.Get() + 1) })
 		case len(history.tasks) == 0:
 			a.notice("暂无发布记录", "No releases yet")
 		default:
@@ -113,9 +115,11 @@ func (a *App) releaseHistoryDetails(selected int64) {
 		err   error
 	}
 	result := ui.NewSignal[*detailResult](nil)
+	retry := ui.NewSignal(0)
 	showTargets := ui.NewSignal[*bool](nil)
 	store := a.store
 	ui.Effect(func() {
+		retry.Get()
 		a.release.tasks.Get()
 		ctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
 		ui.OnCleanup(cancel)
@@ -132,9 +136,9 @@ func (a *App) releaseHistoryDetails(selected int64) {
 		detail := result.Get()
 		switch {
 		case detail == nil:
-			a.notice("正在读取发布详情", "Loading release details")
+			a.loadingRows("正在读取发布详情", "Loading release details", 5)
 		case detail.err != nil:
-			a.notice("无法读取发布详情，请重新打开此页。", "Could not read the release details. Reopen this page.")
+			a.readFailure("无法读取发布详情", "Could not load release details", func() { result.Set(nil); retry.Set(retry.Get() + 1) })
 		case len(detail.tasks) == 0:
 			a.notice("找不到这条发布记录。", "This release record is unavailable.")
 		default:
@@ -173,7 +177,7 @@ func (a *App) releaseHistoryContent(id int64, tasks []localstate.ReleaseTask, sh
 		return len(tasks) <= 4
 	}
 	ui.Column().Style(s.Gap(4), s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border), s.Padding(8, 0, 0, 0)).Children(func() {
-		ghost(func() string {
+		a.iconAction(ui.ButtonBase().Style(ghostStyle), "server", func() string {
 			return fmt.Sprintf(a.t("目标主机（%d 台）", "Target hosts (%d)"), len(tasks))
 		}).Style(s.AlignSelf(s.Start)).OnClick(func() {
 			next := !expanded()
@@ -226,11 +230,11 @@ func (a *App) releaseHistoryHost(task localstate.ReleaseTask) {
 		}
 		if task.CanResumeBatch {
 			ui.Show(func() bool { return !a.release.busy.Get() }, func() {
-				ui.Button(func() string { return a.t("继续批次", "Resume batch") }).
+				a.secondaryIcon("start", "继续批次", "Resume batch").
 					Style(s.AlignSelf(s.Start)).
 					Disabled(func() bool { return hostRemoved() || a.releaseWorkInProgress() }).
 					OnClick(func() { a.resumeBatch(task) })
-				ui.Button(func() string { return a.t("终止批次", "Stop batch") }).
+				a.secondaryIcon("stop", "终止批次", "Stop batch").
 					Style(s.AlignSelf(s.Start)).Disabled(a.releaseWorkInProgress).
 					OnClick(func() { a.confirmStopBatch(task.BatchID, true) })
 			})
@@ -242,7 +246,7 @@ func (a *App) releaseHistoryHost(task localstate.ReleaseTask) {
 			a.releaseUploadProgress(task.ID)
 		}
 		expanded := ui.NewSignal(false)
-		ghost(func() string { return a.t("技术信息", "Technical details") }).Style(s.AlignSelf(s.Start)).
+		a.toolIcon("info", "技术信息", "Technical details").Style(s.AlignSelf(s.Start)).
 			OnClick(func() { expanded.Set(!expanded.Get()) })
 		ui.Show(expanded.Get, func() {
 			ui.Text(task.Platform).Style(muted)
@@ -257,7 +261,7 @@ func (a *App) releaseHistoryHost(task localstate.ReleaseTask) {
 				info, err := os.Stat(task.Archive)
 				archiveAvailable = err == nil && info.Mode().IsRegular() && info.Size() > 0
 			}
-			ui.Button(func() string { return a.t("回滚到此版本", "Roll back to this version") }).
+			a.secondaryIcon("undo", "回滚到此版本", "Roll back to this version").
 				Style(s.AlignSelf(s.Start)).
 				Disabled(func() bool { return hostRemoved() || !archiveAvailable || a.releaseWorkInProgress() }).
 				OnClick(func() { a.requestRollback(task) })
@@ -275,7 +279,7 @@ func (a *App) releaseHistoryHost(task localstate.ReleaseTask) {
 			a.registryReviewAction(task)
 		}
 		if task.Cleanup == "unknown" || (task.Result == "unknown" && slices.Contains([]string{"uploading", "loading", "deploying", "verifying", "rollback"}, task.Phase)) {
-			ui.Button(func() string {
+			a.iconAction(ui.Button(""), "verify", func() string {
 				if a.release.verifying.Get() == task.ID {
 					return a.t("正在核实", "Verifying")
 				}
@@ -289,7 +293,7 @@ func (a *App) releaseHistoryHost(task localstate.ReleaseTask) {
 				ui.Show(func() bool {
 					return a.release.verifiedTask.Get() == task.ID && a.release.verifyFeedback.Get() == "cleanup-incomplete"
 				}, func() {
-					ui.Button(func() string { return a.t("继续清理版本材料", "Continue version cleanup") }).
+					a.secondaryIcon("clean", "继续清理版本材料", "Continue version cleanup").
 						Style(s.AlignSelf(s.Start)).Disabled(func() bool { return hostRemoved() || a.releaseWorkInProgress() }).
 						OnClick(func() { a.verifyReleaseTask(task, true) })
 				})

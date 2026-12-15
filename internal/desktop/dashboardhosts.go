@@ -30,7 +30,7 @@ func (a *App) watchHostSamples() *ui.Signal[*map[int64]localstate.HostSnapshot] 
 	ui.Effect(func() {
 		entries := a.hosts.entries.Get()
 		a.resourceScanGeneration.Get()
-		if a.dataStatus.Get() != "ready" || a.store == nil {
+		if !a.dataReady() || a.store == nil {
 			return
 		}
 		store := a.store
@@ -71,7 +71,7 @@ func (a *App) dashboardHosts() {
 	ui.Dynamic(func() {
 		entries := a.hosts.entries.Get()
 		if a.dataStatus.Get() == "loading" {
-			ui.Text(a.t("正在读取主机", "Loading hosts")).Style(muted)
+			a.loadingRows("正在读取主机", "Loading hosts", 3)
 			return
 		}
 		if a.dataStatus.Get() == "error" || a.hosts.loadFailed.Get() {
@@ -101,7 +101,7 @@ func (a *App) dashboardHosts() {
 			ui.Column().Style(s.Height(241), s.Justify(s.Center), s.Align(s.Center), s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border)).Children(func() {
 				ui.Icon(shellIcons["server"]).Style(muted, s.Width(36), s.Height(36), s.MarginBottom(12))
 				ui.Text(a.t("添加你的第一台 VPS", "Add your first VPS")).Style(s.FontSize(18), s.FontWeight(s.Semibold), s.MarginBottom(20))
-				ui.PrimaryButton(a.t("添加主机", "Add host")).Style(a.actionButtonStyle()).Disabled(a.releaseWorkInProgress).OnClick(func() { a.navigate(hosts); a.hosts.form.Set(newHostForm(localstate.Host{})) })
+				a.primaryIcon("plus", "添加主机", "Add host").Disabled(a.releaseWorkInProgress).OnClick(func() { a.navigate(hosts); a.hosts.form.Set(newHostForm(localstate.Host{})) })
 			})
 		}
 		for _, host := range entries {

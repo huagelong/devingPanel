@@ -66,7 +66,7 @@ func (a *App) projectTargetForm(editor *projectEditor) {
 				})
 			}
 			available := slices.DeleteFunc(slices.Clone(hosts), func(host localstate.Host) bool { return slices.Contains(draft, host.ID) })
-			ui.Button(func() string { return a.t("添加目标", "Add target") }).Style(a.actionButtonStyle(), s.AlignSelf(s.Start)).Disabled(func() bool { return a.projectChangesBlocked() || len(available) == 0 }).PopoverMenuButton(func(menu *ui.Menu) {
+			a.secondaryIcon("plus", "添加目标", "Add target").Style(s.AlignSelf(s.Start)).Disabled(func() bool { return a.projectChangesBlocked() || len(available) == 0 }).PopoverMenuButton(func(menu *ui.Menu) {
 				for _, host := range available {
 					menu.Item(a.hostGroupLabel(host.Group) + " · " + host.Name + " · " + host.NetworkAddress()).OnClick(func() { editor.targetDraft.Set(append(slices.Clone(draft), host.ID)) })
 				}
@@ -145,17 +145,15 @@ func (a *App) projectTargetActionsBar(editor *projectEditor) {
 	locked := func() bool {
 		return a.projectChangesBlocked() || slices.Equal(editor.targets.Get(), editor.targetDraft.Get())
 	}
-	ui.PrimaryButton(func() string { return a.t("保存本机绑定", "Save local targets") }).Style(a.saveButtonStyle()).
-		Disabled(func() bool { return a.projectChangesBlocked() || editor.record.Directory == "" }).
-		OnClick(func() {
-			if editor.record.ID == 0 {
-				a.saveAllProject(editor)
-				return
-			}
-			a.saveProjectSettings(editor, nil, true)
-		})
+	a.actionButton(ui.PrimaryButton(""), "save", func() string { return a.t("保存本机绑定", "Save local targets") }, func() string { return a.t("正在保存绑定", "Saving targets") }, a.projects.busy, func() {
+		if editor.record.ID == 0 {
+			a.saveAllProject(editor)
+			return
+		}
+		a.saveProjectSettings(editor, nil, true)
+	}).Disabled(func() bool { return a.projectChangesBlocked() || editor.record.Directory == "" })
 	ui.Show(func() bool { return !slices.Equal(editor.targets.Get(), editor.targetDraft.Get()) }, func() {
-		ui.Button(func() string { return a.t("放弃修改", "Discard changes") }).Style(a.saveButtonStyle()).
+		a.secondaryIcon("undo", "放弃修改", "Discard changes").
 			Disabled(locked).OnClick(func() { editor.targetDraft.Set(slices.Clone(editor.targets.Get())) })
 	})
 }
@@ -181,6 +179,7 @@ func (a *App) saveProjectSettings(editor *projectEditor, manifest *projectconfig
 	if a.projectChangesBlocked() || editor.record.Directory == "" || (editor.record.ID == 0 && manifest == nil) {
 		return
 	}
+	a.projects.operation.Set(a.t("正在保存项目", "Saving project"))
 	a.projects.busy.Set(true)
 	a.projects.message.Set(projectNoMessage)
 	ids := slices.Clone(editor.targetDraft.Get())
@@ -192,7 +191,7 @@ func (a *App) saveProjectSettings(editor *projectEditor, manifest *projectconfig
 	store := a.store
 	go func() {
 		if targetsChanged {
-			reply, err := a.confirmAction(confirmation)
+			reply, err := a.confirmAction(confirmation, "save")
 			if err != nil {
 				a.finishProject(nil, projectTargetConfirmError, "")
 				return

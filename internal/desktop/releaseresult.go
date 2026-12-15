@@ -53,7 +53,7 @@ func (a *App) releaseResult() {
 				})
 				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 					ui.Show(func() bool { return a.release.busy.Get() && !paused() }, func() {
-						ui.Spinner().Style(s.Width(14), s.Height(14))
+						loadingIndicator(a.releaseRunningLabel, a.linkColor())
 					})
 					ui.Text(func() string {
 						switch {
@@ -82,11 +82,8 @@ func (a *App) releaseResult() {
 							return task.Result == "pending" || (task.Phase == "building" || task.Phase == "exporting") && task.Result == "running"
 						}))
 					}, func() {
-						label := func() string { return a.t("终止", "Stop") }
-						ui.ButtonBase().Label(label).Style(ghostStyle).Disabled(a.release.stoppingBatch).
-							OnClick(func() { a.confirmStopBatch(active.BatchID, false) }).Children(func() {
-							ui.Text(label).Style(s.TextColor(s.Palette.Danger))
-						})
+						a.toolIcon("stop", "终止", "Stop").Style(s.TextColor(s.Palette.Danger)).Disabled(a.release.stoppingBatch).
+							OnClick(func() { a.confirmStopBatch(active.BatchID, false) })
 					})
 				})
 			})
@@ -119,7 +116,7 @@ func (a *App) releaseResult() {
 		a.releaseResultLog(id, targets)
 		ui.Show(func() bool { return !a.release.busy.Get() }, func() {
 			ui.Row().Style(releaseActionBar).Children(func() {
-				ui.PrimaryButton(func() string { return a.t("准备下一次发布", "Prepare another release") }).OnClick(func() {
+				a.primaryIcon("rocket", "准备下一次发布", "Prepare another release").OnClick(func() {
 					a.release.active.Set(nil)
 					a.release.openReleaseLog.Set(0)
 					a.release.message.Set("")
@@ -149,11 +146,11 @@ func (a *App) releaseResultIssues(id int64, targets func() []localstate.ReleaseT
 				ui.Dynamic(func() { a.releaseResultIssue(row.Get()) })
 			})
 			expanded, copied := ui.NewSignal(false), ui.NewSignal("")
-			ui.Button(func() string { return a.t("诊断与日志", "Diagnostics and logs") }).Style(s.AlignSelf(s.Start)).
+			a.secondaryIcon("logs", "诊断与日志", "Diagnostics and logs").Style(s.AlignSelf(s.Start)).
 				OnClick(func() { expanded.Set(!expanded.Get()) })
 			ui.Show(expanded.Get, func() {
 				ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
-					ui.Button(func() string { return a.t("复制诊断", "Copy diagnostics") }).OnClick(func() {
+					a.secondaryIcon("copy", "复制诊断", "Copy diagnostics").OnClick(func() {
 						var lines []string
 						for _, task := range issues() {
 							lines = append(lines, task.Host+" · "+a.buildResultLabel(task))
@@ -164,7 +161,7 @@ func (a *App) releaseResultIssues(id int64, targets func() []localstate.ReleaseT
 						}
 						copied.Set(a.t("诊断已复制。", "Diagnostics copied."))
 					})
-					ui.Button(func() string { return a.t("查看日志", "View log") }).OnClick(func() {
+					a.secondaryIcon("logs", "查看日志", "View log").OnClick(func() {
 						a.release.openReleaseLog.Set(id)
 					})
 				})
@@ -181,7 +178,7 @@ func (a *App) releaseResultIssue(task localstate.ReleaseTask) {
 			a.batchTargetActions(task)
 		}
 		if task.Result == "unknown" && slices.Contains([]string{"uploading", "loading", "deploying", "verifying", "rollback"}, task.Phase) {
-			ui.Button(func() string {
+			a.iconAction(ui.Button(""), "verify", func() string {
 				if a.release.verifying.Get() == task.ID {
 					return a.t("正在核实", "Verifying")
 				}

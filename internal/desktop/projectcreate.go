@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
-	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/huagelong/devingPanel/internal/localstate"
@@ -14,16 +13,15 @@ import (
 
 func (a *App) projectCreationDialog() {
 	ui.DialogFor(a.projects.creationName, func(name *ui.Signal[string], dialog ui.Element) {
-		dialog.Style(panel, dialogMotion, s.Width(s.Fill), s.MaxWidth(512), s.Padding(24), s.Gap(20)).Children(func() {
-			a.dialogHeader(func() string { return a.t("新建项目", "New project") }, func() { a.projects.creationName.Set(nil) })
-			a.buildField(name, "项目名", "Project name")
-			ui.Row().Style(s.Gap(8), s.Wrap(true), s.Justify(s.End)).Children(func() {
-				ui.Button(func() string { return a.t("取消", "Cancel") }).
-					OnClick(func() { a.projects.creationName.Set(nil) })
-				ui.PrimaryButton(func() string { return a.t("创建项目", "Create project") }).
+		a.renderDialog(dialog, dialogLayout{
+			title:   func() string { return a.t("新建项目", "New project") },
+			close:   func() { a.projects.creationName.Set(nil) },
+			content: func() { a.buildField(name, "项目名", "Project name") },
+			actions: func() {
+				a.primaryIcon("plus", "创建项目", "Create project").
 					Disabled(func() bool { return a.projectChangesBlocked() || strings.TrimSpace(name.Get()) == "" }).
 					OnClick(func() { a.startProjectDraft(strings.TrimSpace(name.Get())) })
-			})
+			},
 		})
 	})
 }

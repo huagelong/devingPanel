@@ -12,6 +12,7 @@ func (a *App) requestProjectDeletion(project projectSummary, name string) {
 	if a.projectChangesBlocked() || a.store == nil {
 		return
 	}
+	a.projects.operation.Set(a.t("正在处理项目删除请求", "Processing project deletion"))
 	a.projects.busy.Set(true)
 	a.projects.message.Set(projectNoMessage)
 	store := a.store
@@ -48,13 +49,14 @@ func (a *App) requestProjectDeletion(project projectSummary, name string) {
 					}
 				}
 				a.projects.message.Set(message)
+				a.projects.operation.Set("")
 				a.projects.busy.Set(false)
 				if next != nil {
 					a.openProject(next.Project)
 				}
 			})
 		}()
-		reply, err := a.confirmAction(options)
+		reply, err := a.confirmAction(options, "delete")
 		if err != nil {
 			message = projectDeleteFailed
 			return

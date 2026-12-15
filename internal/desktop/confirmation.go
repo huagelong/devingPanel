@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/egoist/mygo"
@@ -11,6 +12,8 @@ import (
 
 type confirmation struct {
 	options  mygo.MessageOptions
+	icons    []string
+	render   func(ui.Element, func(int))
 	onResult func(int)
 	choice   int
 	finish   sync.Once
@@ -21,10 +24,15 @@ func (item *confirmation) resolve(button int) {
 }
 
 // 后台操作核对目标后调用，界面线程只负责显示和返回选择。
-func (a *App) confirmAction(options mygo.MessageOptions) (mygo.MessageResult, error) {
+func (a *App) confirmAction(options mygo.MessageOptions, icon string) (mygo.MessageResult, error) {
+	return a.waitForConfirmation(&confirmation{options: options, icons: []string{icon}})
+}
+
+func (a *App) waitForConfirmation(item *confirmation) (mygo.MessageResult, error) {
 	result := make(chan int, 1)
+	item.onResult = func(button int) { result <- button }
 	mygo.RunOnMain(func() {
-		a.showConfirmation(options, func(button int) { result <- button })
+		a.presentConfirmation(item)
 	})
 	select {
 	case button := <-result:
@@ -34,22 +42,17 @@ func (a *App) confirmAction(options mygo.MessageOptions) (mygo.MessageResult, er
 	}
 }
 
-func (a *App) showConfirmation(options mygo.MessageOptions, onResult func(int)) {
+func (a *App) showConfirmation(options mygo.MessageOptions, icons []string, onResult func(int)) {
+	a.presentConfirmation(&confirmation{options: options, icons: icons, onResult: onResult})
+}
+
+func (a *App) presentConfirmation(item *confirmation) {
 	if a.ctx.Err() != nil || a.confirmation.Peek() != nil || a.screenLock.locked.Peek() || a.screenLock.checking.Peek() || a.screenLock.unavailable.Peek() || a.backupRestoring.Peek() {
-		onResult(0)
+		item.resolve(0)
 		return
 	}
-	a.confirmation.Set(&confirmation{options: options, onResult: onResult})
+	a.confirmation.Set(item)
 }
-
-func (a *App) dialogHeader(title func() string, closeDialog func()) {
-	ui.Row().Style(s.Align(s.Center), s.Gap(12)).Children(func() {
-		ui.Text(title).Style(section, s.Grow(1), s.MinWidth(0))
-		iconControl(func() *ui.SVG { return shellIcons["close"] }, func() string { return a.t("关闭", "Close") }, closeDialog)
-	})
-}
-
-var destructiveAction = s.Of(s.Background(s.Palette.Danger), s.TextColor(s.RGBA(255, 255, 255, 1)), s.Hover(s.Background(s.Palette.Danger.Alpha(0.9))))
 
 func (a *App) confirmationDialog() {
 	pending := a.confirmation
@@ -61,40 +64,57 @@ func (a *App) confirmationDialog() {
 	})
 	ui.DialogFor(pending, func(item *confirmation, body ui.Element) {
 		opts := item.options
-		closeDialog := func() {
+		choose := func(choice int) {
 			if pending.Peek() == item {
+				item.choice = choice
 				pending.Set(nil)
 			}
 		}
 		ui.OnCleanup(func() {
 			item.resolve(item.choice)
 		})
-		body.Style(dialogMotion, s.Width(s.Fill), s.MaxWidth(512), s.MaxHeight(s.Percent(90)), s.Padding(24), s.Gap(20)).Children(func() {
-			a.dialogHeader(func() string { return opts.Title }, closeDialog)
-			ui.ScrollView().Style(s.MinHeight(0), s.Shrink(1)).Children(func() {
-				ui.Column().Style(s.Gap(12)).Children(func() {
-					ui.Text(opts.Message).Style(s.FontWeight(s.Semibold), s.BreakAll(true))
-					if opts.Detail != "" {
-						ui.Text(opts.Detail).Style(s.BreakAll(true))
+		if item.render != nil {
+			item.render(body, choose)
+			return
+		}
+		detail := opts.Detail
+		var feedback func()
+		if len(opts.DestructiveButtons) != 0 && detail != "" {
+			list, warning, found := strings.Cut(detail, "\n\n")
+			if !found {
+				list, warning = "", detail
+			}
+			detail = list
+			feedback = func() { dialogWarning(warning, "") }
+		}
+		a.renderDialog(body, dialogLayout{
+			title: func() string { return opts.Title }, close: func() { choose(0) },
+			cancelLabel: func() string { return opts.Buttons[0] },
+			content: func() {
+				lines := strings.Split(opts.Message, "\n")
+				dialogTarget(lines[0], lines[1:]...)
+				if detail != "" {
+					text := ui.Text(detail).Style(s.BreakAll(true))
+					if feedback != nil {
+						text.Style(s.Font("monospace"), s.FontSize(13))
 					}
-				})
-			})
-			ui.Row().Style(s.Gap(8), s.Wrap(true), s.Justify(s.End)).Children(func() {
-				ui.Button(opts.Buttons[0]).OnClick(closeDialog)
+				}
+			},
+			feedback: feedback,
+			actions: func() {
 				for index := 1; index < len(opts.Buttons); index++ {
 					choice := index
-					action := ui.PrimaryButton(opts.Buttons[choice])
+					icon := "check"
+					if choice <= len(item.icons) {
+						icon = item.icons[choice-1]
+					}
+					action := a.iconAction(ui.PrimaryButton(""), icon, func() string { return opts.Buttons[choice] })
 					if slices.Contains(opts.DestructiveButtons, choice) {
 						action.Style(destructiveAction)
 					}
-					action.OnClick(func() {
-						if pending.Peek() == item {
-							item.choice = choice
-							closeDialog()
-						}
-					})
+					action.OnClick(func() { choose(choice) })
 				}
-			})
+			},
 		})
 	})
 }

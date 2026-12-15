@@ -45,18 +45,18 @@ func (a *App) hostDetail(host localstate.Host) {
 	}
 	actions := func() {
 		ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
-			ui.PrimaryButton(func() string { return a.t("连接", "Connect") }).
+			a.primaryIcon("terminal", "连接", "Connect").
 				OnClick(func() { a.openHostTerminal(host) })
-			refreshControl(func() string { return a.t("刷新", "Refresh") }, func() { a.refreshHostRow(host) }, func() bool { return a.hosts.refreshing.Get()[host.ID] })
-			ui.Button(func() string { return a.t("编辑", "Edit") }).Disabled(a.releaseWorkInProgress).
+			a.refreshControl(func() string { return a.t("刷新", "Refresh") }, func() { a.refreshHostRow(host) }, func() bool { return a.hosts.refreshing.Get()[host.ID] })
+			a.secondaryIcon("edit", "编辑", "Edit").Disabled(a.releaseWorkInProgress).
 				OnClick(func() { a.hosts.form.Set(newHostForm(host)) })
 			projectRowButton(shellIcons["more"], func() string { return a.t("更多操作", "More actions") }).PopoverMenuButton(func(menu *ui.Menu) {
 				menu.Item(a.t("测试连接", "Test connection")).OnClick(func() { a.openHostTest(host) })
 				a.hostListMenu(menu, host)
 			})
-			ghost(func() string { return a.t("打开容器管理", "Open container management") }).
+			a.toolIcon("box", "打开容器管理", "Open container management").
 				OnClick(func() { a.openHostContainers(host, false) })
-			ghost(func() string { return a.t("镜像管理", "Image management") }).
+			a.toolIcon("layers", "镜像管理", "Image management").
 				OnClick(func() { a.openHostContainers(host, true) })
 		})
 	}
@@ -122,14 +122,14 @@ func (a *App) hostMonitor(host localstate.Host, tab *ui.Signal[int]) {
 		case status == hostcheck.DockerMissing:
 			ui.Column().Style(panel).Children(func() {
 				ui.Text(func() string { return a.t("Docker 未安装", "Docker not installed") }).Style(s.TextColor(s.Palette.Warning))
-				ui.Button(func() string { return a.t("查看检测结果", "View check results") }).
+				a.secondaryIcon("verify", "查看检测结果", "View check results").
 					Style(s.AlignSelf(s.Start)).OnClick(func() { tab.Set(1) })
 			})
 		case observation.fingerprint || observation.message != "" || status != "" && !hostSSHReady(status):
 			ui.Column().Style(panel).Children(func() {
 				ui.Text(func() string { return a.t("连接已断开", "Connection lost") }).Style(s.TextColor(s.Palette.Danger))
 				ui.Text(func() string { return a.hostObservationLabel(observation) }).Style(muted)
-				ui.Button(func() string { return a.t("重连", "Reconnect") }).
+				a.secondaryIcon("refresh", "重连", "Reconnect").
 					Style(s.AlignSelf(s.Start)).OnClick(func() { a.openHostTest(host) })
 			})
 		}

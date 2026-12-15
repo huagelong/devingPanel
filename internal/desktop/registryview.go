@@ -18,6 +18,7 @@ func (a *App) registrySettings() {
 	ui.OnCleanup(cancel)
 	address, username, token := ui.NewSignal(""), ui.NewSignal(""), ui.NewSignal("")
 	busy, loaded := ui.NewSignal(false), ui.NewSignal(false)
+	operation := ui.NewSignal("load")
 	message := ui.NewSignal("")
 	saved := ui.NewSignal(localstate.RegistrySettings{})
 	remove := ui.NewSignal(false)
@@ -81,6 +82,7 @@ func (a *App) registrySettings() {
 		case "toggle":
 			config.Enabled = !old.Enabled
 		}
+		operation.Set(action)
 		run(func(request context.Context) error {
 			if action == "test" || action == "save" {
 				secret := []byte(typed)
@@ -176,10 +178,10 @@ func (a *App) registrySettings() {
 			return a.t("令牌保存在系统凭据管理器。地址和用户名不变时，留空可沿用已有令牌。", "Tokens are stored in the system credential manager. Leave the token blank to reuse it with the same address and username.")
 		}).Style(muted)
 		ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
-			ui.Button(func() string { return a.t("测试登录", "Test login") }).Disabled(locked).OnClick(func() { save("test") })
-			ui.PrimaryButton(func() string { return a.t("保存配置", "Save configuration") }).Disabled(locked).OnClick(func() { save("save") })
+			a.actionButton(ui.Button(""), "test", func() string { return a.t("测试登录", "Test login") }, func() string { return a.t("正在测试登录", "Testing login") }, busy, func() { save("test") }).Disabled(locked)
+			a.actionButton(ui.PrimaryButton(""), "save", func() string { return a.t("保存配置", "Save configuration") }, func() string { return a.t("正在保存配置", "Saving configuration") }, busy, func() { save("save") }).Disabled(locked)
 			ui.Show(func() bool { return saved.Get().CredentialRef != "" }, func() {
-				ghost(func() string { return a.t("移除配置", "Remove configuration") }).Disabled(locked).OnClick(func() { remove.Set(true) })
+				a.toolIcon("delete", "移除配置", "Remove configuration").Disabled(locked).OnClick(func() { remove.Set(true) })
 			})
 		})
 		ui.Box().Style(s.Height(1), s.Background(s.Palette.Border))
@@ -190,9 +192,23 @@ func (a *App) registrySettings() {
 				Disabled(func() bool { return locked() || saved.Get().CredentialRef == "" }).
 				OnChange(func() { enabled.Set(saved.Peek().Enabled); save("toggle") })
 		})
+		ui.Show(delayedBusy(busy.Get), func() {
+			a.loadingLine(func() string {
+				switch operation.Get() {
+				case "load":
+					return a.t("正在读取仓库配置", "Loading registry settings")
+				case "test":
+					return a.t("正在测试仓库登录", "Testing registry login")
+				case "remove":
+					return a.t("正在移除仓库配置", "Removing registry settings")
+				default:
+					return a.t("正在保存仓库配置", "Saving registry settings")
+				}
+			})
+		})
 		ui.Text(func() string {
 			if busy.Get() {
-				return a.t("正在处理仓库配置", "Working on registry settings")
+				return ""
 			}
 			if message.Get() != "" {
 				return message.Get()
@@ -204,12 +220,15 @@ func (a *App) registrySettings() {
 		}).Style(muted)
 	})
 	ui.Dialog(remove, func(body ui.Element) {
-		body.Style(panel, dialogMotion, s.Width(s.Fill), s.MaxWidth(440)).Children(func() {
-			ui.Text(func() string { return a.t("移除仓库配置？", "Remove registry configuration?") }).Style(section)
-			ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
-				ghost(func() string { return a.t("取消", "Cancel") }).OnClick(func() { remove.Set(false) })
-				ui.PrimaryButton(func() string { return a.t("确认移除", "Confirm removal") }).Disabled(locked).OnClick(func() { remove.Set(false); save("remove") })
-			})
+		a.renderDialog(body, dialogLayout{
+			title: func() string { return a.t("移除仓库配置？", "Remove registry configuration?") }, close: func() { remove.Set(false) },
+			content: func() {
+				dialogTarget(saved.Peek().Address)
+				dialogWarning(a.t("移除后，发布将使用 SSH 直传。", "Releases will use SSH transfer after removal."), "")
+			},
+			actions: func() {
+				a.primaryIcon("delete", "确认移除", "Confirm removal").Style(destructiveAction).Disabled(locked).OnClick(func() { remove.Set(false); save("remove") })
+			},
 		})
 	})
 }
@@ -218,20 +237,23 @@ func (a *App) registryReviewAction(task localstate.ReleaseTask) {
 	message := ui.NewSignal("")
 	confirm := ui.NewSignal(false)
 	ui.Text(func() string { return a.releaseError(task.Phase) }).Style(muted)
-	ui.Button(func() string { return a.t("确认已核对并结束", "Finish after checking") }).
+	a.secondaryIcon("check", "确认已核对并结束", "Finish after checking").
 		Style(s.AlignSelf(s.Start)).Disabled(a.releaseWorkInProgress).OnClick(func() { confirm.Set(true) })
 	ui.Text(message).Style(muted)
 	ui.Dialog(confirm, func(panelElement ui.Element) {
-		panelElement.Style(panel, dialogMotion, s.Width(s.Fill), s.MaxWidth(480)).Children(func() {
-			ui.Text(func() string {
+		a.renderDialog(panelElement, dialogLayout{
+			title: func() string {
 				return a.t("已核对仓库标签和目标主机？", "Have you checked the registry tags and target host?")
-			}).Style(section)
-			ui.Text(func() string {
-				return a.t("任务将记为未完成发布，仓库标签和目标主机数据保持原样。", "This records an unsuccessful release. Registry tags and host data stay intact.")
-			}).Style(muted)
-			ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
-				ghost(func() string { return a.t("取消", "Cancel") }).OnClick(func() { confirm.Set(false) })
-				ui.PrimaryButton(func() string { return a.t("确认结束", "Confirm finish") }).Disabled(a.releaseWorkInProgress).OnClick(func() {
+			},
+			close: func() { confirm.Set(false) },
+			content: func() {
+				dialogTarget(task.Project, task.Host, task.Tag)
+				ui.Text(func() string {
+					return a.t("任务将记为未完成发布，仓库标签和目标主机数据保持原样。", "This records an unsuccessful release. Registry tags and host data stay intact.")
+				}).Style(muted)
+			},
+			actions: func() {
+				a.primaryIcon("check", "确认结束", "Confirm finish").Disabled(a.releaseWorkInProgress).OnClick(func() {
 					if a.store == nil || a.releaseWorkInProgress() {
 						return
 					}
@@ -253,7 +275,7 @@ func (a *App) registryReviewAction(task localstate.ReleaseTask) {
 						})
 					}()
 				})
-			})
+			},
 		})
 	})
 }

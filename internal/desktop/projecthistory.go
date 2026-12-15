@@ -52,12 +52,12 @@ func (a *App) projectHistoryFoot(total, current, last int, change func(int)) {
 		ui.Text(func() string {
 			return fmt.Sprintf(a.t("每页 20 条 · 共 %d 条 · 第 %d / %d 页", "20 per page · %d total · Page %d / %d"), total, current+1, last+1)
 		}).Style(muted, s.Grow(1))
-		ui.Button(func() string { return a.t("上一页", "Previous") }).Disabled(current == 0).OnClick(func() {
+		a.secondaryIcon("back", "上一页", "Previous").Disabled(current == 0).OnClick(func() {
 			if change != nil {
 				change(current - 1)
 			}
 		})
-		ui.Button(func() string { return a.t("下一页", "Next") }).Disabled(current == last).OnClick(func() {
+		a.secondaryIcon("next", "下一页", "Next").Disabled(current == last).OnClick(func() {
 			if change != nil {
 				change(current + 1)
 			}
@@ -78,9 +78,11 @@ func (a *App) projectReleaseHistory(projectID int64) {
 		err   error
 	}
 	result := ui.NewSignal[*pageResult](nil)
+	retry := ui.NewSignal(0)
 	store := a.store
 	ui.Effect(func() {
 		requested := page.Get()
+		retry.Get()
 		// Task updates also refresh the persisted results on this page.
 		a.release.tasks.Get()
 		ctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
@@ -97,11 +99,11 @@ func (a *App) projectReleaseHistory(projectID int64) {
 	ui.Dynamic(func() {
 		history := result.Get()
 		if history == nil {
-			a.notice("正在读取发布历史", "Loading release history")
+			a.loadingRows("正在读取发布历史", "Loading release history", 5)
 			return
 		}
 		if history.err != nil {
-			a.notice("无法读取发布历史，请重新打开此页。", "Could not read the release history. Reopen this tab.")
+			a.readFailure("无法读取发布历史", "Could not load release history", func() { result.Set(nil); retry.Set(retry.Get() + 1) })
 			return
 		}
 		records := releaseHistoryRecords(history.tasks)

@@ -258,10 +258,8 @@ func (a *App) s3BackupSettings(preview func([]byte, string) error) {
 		return a.t("请输入 S3 访问密钥。", "Enter your S3 access keys.")
 	}).Style(muted)
 	ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
-		ui.Button(func() string { return a.t("测试连接并保存", "Test connection and save") }).Disabled(func() bool { return busy.Get() || !loaded.Get() }).OnClick(testAndSave)
-		ui.PrimaryButton(func() string { return a.t("创建备份", "Create backup") }).Disabled(func() bool {
-			return locked() || a.backupPassword.Get() == ""
-		}).OnClick(func() {
+		a.actionButton(ui.Button(""), "test", func() string { return a.t("测试连接并保存", "Test connection and save") }, func() string { return a.t("正在测试连接", "Testing connection") }, busy, testAndSave).Disabled(func() bool { return busy.Get() || !loaded.Get() })
+		a.actionButton(ui.PrimaryButton(""), "backup", func() string { return a.t("创建备份", "Create backup") }, func() string { return a.t("正在创建备份", "Creating backup") }, busy, func() {
 			password := a.backupPassword.Peek()
 			listOrChange(func(request context.Context, remote s3Backup) error {
 				data, err := encryptCurrentBackup(request, store, password)
@@ -270,18 +268,16 @@ func (a *App) s3BackupSettings(preview func([]byte, string) error) {
 				}
 				return remote.upload(request, data)
 			}, a.t("加密备份已上传。", "Encrypted backup uploaded."))
-		})
+		}).Disabled(func() bool { return locked() || a.backupPassword.Get() == "" })
 	})
 	ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 		ui.Text(func() string { return a.t("S3 备份记录", "S3 backups") }).Style(section, s.Grow(1))
-		ghost(func() string { return a.t("刷新", "Refresh") }).Disabled(locked).OnClick(func() { listOrChange(nil, "") })
+		a.toolIcon("refresh", "刷新", "Refresh").Disabled(locked).OnClick(func() { listOrChange(nil, "") })
 	})
-	ui.Text(func() string {
-		if busy.Get() {
-			return a.t("正在处理 S3 请求", "Working on the S3 request")
-		}
-		return message.Get()
-	}).Style(muted)
+	ui.Show(delayedBusy(busy.Get), func() {
+		a.loadingLine(func() string { return a.t("正在处理 S3 请求", "Working on the S3 request") })
+	})
+	ui.Text(message).Style(muted)
 	ui.Dynamic(func() {
 		if !canUseSaved() {
 			return
@@ -292,24 +288,26 @@ func (a *App) s3BackupSettings(preview func([]byte, string) error) {
 				ui.Text(key).Style(s.MinWidth(0))
 				ui.Text(fmt.Sprintf("%s · %d B", aws.ToTime(object.LastModified).Local().Format(time.DateTime), aws.ToInt64(object.Size))).Style(muted)
 				ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
-					ghost(func() string { return a.t("下载", "Download") }).Disabled(locked).OnClick(func() { get(key, false) })
-					ghost(func() string { return a.t("预览恢复", "Preview restore") }).Disabled(func() bool { return locked() || a.backupRestoreLocked() }).OnClick(func() { get(key, true) })
-					ghost(func() string { return a.t("删除", "Delete") }).Disabled(locked).OnClick(func() { remove.Set(key) })
+					a.toolIcon("download", "下载", "Download").Disabled(locked).OnClick(func() { get(key, false) })
+					a.toolIcon("eye", "预览恢复", "Preview restore").Disabled(func() bool { return locked() || a.backupRestoreLocked() }).OnClick(func() { get(key, true) })
+					a.toolIcon("delete", "删除", "Delete").Disabled(locked).OnClick(func() { remove.Set(key) })
 				})
 			})
 		}
 	})
 	ui.DialogFor(remove, func(key string, panelElement ui.Element) {
-		panelElement.Style(panel, dialogMotion, s.Width(s.Fill), s.MaxWidth(480)).Children(func() {
-			ui.Text(func() string { return a.t("删除此云端备份？", "Delete this cloud backup?") }).Style(section)
-			ui.Text(key).Style(muted)
-			ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
-				ghost(func() string { return a.t("取消", "Cancel") }).OnClick(func() { remove.Set("") })
-				ui.PrimaryButton(func() string { return a.t("确认删除", "Confirm deletion") }).Disabled(locked).OnClick(func() {
+		a.renderDialog(panelElement, dialogLayout{
+			title: func() string { return a.t("删除此云端备份？", "Delete this cloud backup?") }, close: func() { remove.Set("") },
+			content: func() {
+				dialogTarget(key)
+				dialogWarning(a.t("删除后，无法再从此备份恢复配置。", "You won’t be able to restore from this backup after deletion."), "")
+			},
+			actions: func() {
+				a.primaryIcon("delete", "确认删除", "Confirm deletion").Style(destructiveAction).Disabled(locked).OnClick(func() {
 					remove.Set("")
 					listOrChange(func(request context.Context, remote s3Backup) error { return remote.delete(request, key) }, a.t("备份已删除。", "Backup deleted."))
 				})
-			})
+			},
 		})
 	})
 }

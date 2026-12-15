@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -109,6 +110,7 @@ func TestWorkspaceConfirmation(t *testing.T) {
 			for _, action := range []string{"取消", "关闭", "Escape", "删除", "锁屏"} {
 				result := make(chan int, 2)
 				req := &confirmation{
+					icons: []string{"delete"},
 					options: mygo.MessageOptions{
 						Title: "删除主机？", Message: "web-1", Detail: "仅移除本机配置。",
 						Buttons: []string{"取消", "删除"}, DestructiveButtons: []int{1},
@@ -118,6 +120,7 @@ func TestWorkspaceConfirmation(t *testing.T) {
 				a.confirmation.Set(req)
 				tester.Frame()
 				if action == "删除" {
+					tester.Advance(300 * time.Millisecond)
 					captureDesktopLayout(t, tester, fmt.Sprintf("confirmation-%d.png", width))
 				}
 				switch action {
@@ -232,6 +235,7 @@ func TestBatchImageSelection(t *testing.T) {
 			if review == nil || !strings.Contains(review.options.Message, "web-1 · 203.0.113.10:22") || !strings.HasPrefix(review.options.Detail, "worker:old\nworker:previous\n\n") {
 				t.Fatalf("wrong batch selection: %v", tester.Texts())
 			}
+			tester.Advance(300 * time.Millisecond)
 			captureDesktopLayout(t, tester, fmt.Sprintf("image-batch-confirm-%d.png", width))
 			click("取消")
 			click("全选未使用镜像")

@@ -62,8 +62,10 @@ type projectEditor struct {
 type projectPageState struct {
 	afterSave    func()
 	entries      *ui.Signal[[]projectSummary]
+	loadFailed   *ui.Signal[bool]
 	editor       *ui.Signal[*projectEditor]
 	busy         *ui.Signal[bool]
+	operation    *ui.Signal[string]
 	message      *ui.Signal[projectMessage]
 	detail       *ui.Signal[string]
 	creationName *ui.Signal[*ui.Signal[string]]
@@ -72,8 +74,10 @@ type projectPageState struct {
 func newProjectPageState() projectPageState {
 	return projectPageState{
 		entries:      ui.NewSignalFunc([]projectSummary{}, slices.Equal),
+		loadFailed:   ui.NewSignal(false),
 		editor:       ui.NewSignal[*projectEditor](nil),
 		busy:         ui.NewSignal(false),
+		operation:    ui.NewSignal(""),
 		message:      ui.NewSignal(projectNoMessage),
 		detail:       ui.NewSignal(""),
 		creationName: ui.NewSignal[*ui.Signal[string]](nil),
@@ -87,6 +91,10 @@ func readProjectSummaries(records []localstate.Project) []projectSummary {
 		entries = append(entries, projectSummary{Project: record, name: manifest.Name})
 	}
 	return entries
+}
+
+func (a *App) projectListFailed() bool {
+	return a.dataStatus.Get() == "error" || a.projects.loadFailed.Get()
 }
 
 func (a *App) projectsPage() {
@@ -106,7 +114,7 @@ func (a *App) projectsPage() {
 			a.projectDetails(editor)
 		} else {
 			a.projectFeedback()
-			ui.Show(func() bool { return !a.projects.busy.Get() }, func() {
+			ui.Show(func() bool { return !a.projects.busy.Get() && a.dataReady() && !a.projects.loadFailed.Get() }, func() {
 				ui.Text(func() string {
 					if len(a.projects.entries.Get()) == 0 {
 						return a.t("还没有项目", "No projects yet")
@@ -114,8 +122,8 @@ func (a *App) projectsPage() {
 					return a.t("请选择项目", "Choose a project")
 				}).Style(title)
 				ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
-					ui.PrimaryButton(func() string { return a.t("新建项目", "New project") }).Disabled(a.projectChangesBlocked).OnClick(a.newProjectFromPane)
-					ui.Button(func() string { return a.t("导入已配置项目", "Import configured project") }).Disabled(a.projectChangesBlocked).OnClick(a.importFromPane)
+					a.primaryIcon("plus", "新建项目", "New project").Disabled(a.projectChangesBlocked).OnClick(a.newProjectFromPane)
+					a.secondaryIcon("import", "导入已配置项目", "Import configured project").Disabled(a.projectChangesBlocked).OnClick(a.importFromPane)
 				})
 			})
 		}
@@ -140,7 +148,7 @@ var projectDown = svg(`<path d="m6 10 6 6 6-6"/>`)
 var projectRemove = svg(`<path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7"/>`)
 
 func projectRowButton(icon *ui.SVG, label func() string) ui.Element {
-	return ui.ButtonBase().Label(label).Style(ghostStyle, s.Width(36), s.Height(36)).Children(func() { ui.Icon(icon).Style(s.Width(16), s.Height(16)) })
+	return ui.ButtonBase().Label(label).Tooltip(label).Style(ghostStyle, s.Width(36), s.Height(36), s.Padding(0)).Children(func() { ui.Icon(icon).Style(s.Width(16), s.Height(16)) })
 }
 
 func (a *App) projectDetails(editor *projectEditor) {
@@ -174,7 +182,7 @@ func (a *App) projectDetails(editor *projectEditor) {
 				})
 			})
 		})
-		ui.PrimaryButton(func() string { return a.t("发布", "Release") }).Disabled(func() bool {
+		a.primaryIcon("rocket", "发布", "Release").Disabled(func() bool {
 			return !ready() || a.projectChangesBlocked() || a.release.batchWaiting.Get() != "" || a.release.batchVerifying.Get() != ""
 		}).OnClick(func() {
 			a.release.history.Set(false)
@@ -223,7 +231,7 @@ func (a *App) projectDetails(editor *projectEditor) {
 		}
 		a.projectFeedback()
 		ui.Column().Style(pageMotion, s.Gap(12)).Children(func() {
-			ghost(func() string { return a.t("配置摘要", "Configuration summary") }).Style(s.AlignSelf(s.Start)).OnClick(func() { a.projectSummaryVisible.Set(!a.projectSummaryVisible.Peek()) })
+			a.toolIcon("info", "配置摘要", "Configuration summary").Style(s.AlignSelf(s.Start)).OnClick(func() { a.projectSummaryVisible.Set(!a.projectSummaryVisible.Peek()) })
 			ui.Show(a.projectSummaryVisible, func() { a.projectSidebar(editor) })
 			ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.MaxWidth(760), s.Gap(16)).Children(func() {
@@ -272,18 +280,9 @@ func (a *App) projectSidebar(e *projectEditor) {
 		ui.Text(func() string {
 			return a.t("发布前请保存配置并核对目标主机。", "Save the configuration and review the target hosts before release.")
 		}).Style(muted, s.FontSize(12))
-		ghost(func() string { return a.t("核对目标绑定", "Review target bindings") }).Style(s.AlignSelf(s.Start)).OnClick(func() { e.tab.Set("targets") })
+		a.toolIcon("verify", "核对目标绑定", "Review target bindings").Style(s.AlignSelf(s.Start)).OnClick(func() { e.tab.Set("targets") })
 	})
 }
-func (a *App) saveButtonStyle() s.Attr {
-	return s.Dynamic(func() s.Attr {
-		if a.compact.Get() {
-			return s.Of(s.Grow(1), s.Basis(0), s.MinWidth(90), s.Height(40), s.Padding(0, 6))
-		}
-		return s.Grow(0)
-	})
-}
-
 func (a *App) projectSaveAllControls(editor *projectEditor, blockLeaving func() bool) {
 	ui.Row().Style(s.Dynamic(func() s.Attr {
 		if a.compact.Get() {
@@ -295,7 +294,7 @@ func (a *App) projectSaveAllControls(editor *projectEditor, blockLeaving func() 
 			if editor.tab.Get() == "environment" && editor.record.Directory == "" {
 				ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 					ui.Text(func() string { return a.t("保存 YAML 前请授权目录。", "Select a folder before saving YAML.") }).Style(muted, s.FontSize(12))
-					ghost(func() string { return a.t("选择目录", "Select folder") }).Disabled(a.projectChangesBlocked).OnClick(func() { a.pickProjectDirectory(editor) })
+					a.toolIcon("folder", "选择目录", "Select folder").Disabled(a.projectChangesBlocked).OnClick(func() { a.pickProjectDirectory(editor) })
 				})
 			}
 			ui.Text(func() string {
@@ -324,7 +323,7 @@ func (a *App) projectSaveAllControls(editor *projectEditor, blockLeaving func() 
 						validate()
 					}
 				})
-				ui.PrimaryButton(func() string { return a.t("校验变量名", "Validate variable names") }).Style(a.saveButtonStyle()).Disabled(a.projectChangesBlocked).OnClick(validate)
+				a.primaryIcon("verify", "校验变量名", "Validate variable names").Disabled(a.projectChangesBlocked).OnClick(validate)
 			case "build":
 				a.projectBuildActionsBar(editor)
 			case "compose":
@@ -334,13 +333,13 @@ func (a *App) projectSaveAllControls(editor *projectEditor, blockLeaving func() 
 			case "general":
 				a.projectGeneralActions(editor, blockLeaving)
 			}
-			ui.Button(func() string { return a.t("全部保存", "Save all") }).Style(a.saveButtonStyle()).
+			a.actionButton(ui.Button(""), "saveAll", func() string { return a.t("全部保存", "Save all") }, func() string { return a.t("正在保存项目", "Saving project") }, a.projects.busy, func() { a.saveAllProject(editor) }).
 				Disabled(func() bool {
 					if editor.record.ID == 0 {
 						return a.projectChangesBlocked() || editor.record.Directory == ""
 					}
 					return a.projectChangesBlocked() || (!editor.yamlDirty() && slices.Equal(editor.targets.Get(), editor.targetDraft.Get()))
-				}).OnClick(func() { a.saveAllProject(editor) })
+				})
 
 		})
 	})
@@ -366,7 +365,7 @@ func (a *App) projectGeneral(editor *projectEditor) {
 		ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 			ui.Text(editor.record.Directory).Style(s.Grow(1), s.MinWidth(0), s.Padding(8), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6), muted)
 			if editor.record.ID == 0 {
-				ui.Button(func() string { return a.t("选择目录", "Select folder") }).
+				a.secondaryIcon("folder", "选择目录", "Select folder").
 					Disabled(a.projectChangesBlocked).Style(s.AlignSelf(s.Start)).OnClick(func() { a.pickProjectDirectory(editor) })
 			}
 		})
@@ -380,25 +379,31 @@ func (a *App) projectGeneral(editor *projectEditor) {
 	})
 }
 
+func (a *App) projectSaveButton(editor *projectEditor, save func()) {
+	a.actionButton(ui.PrimaryButton(""), "save", func() string { return a.t("保存", "Save") }, func() string { return a.t("正在保存项目", "Saving project") }, a.projects.busy, save).
+		Disabled(func() bool { return a.projectChangesBlocked() || editor.record.Directory == "" })
+}
+
 func (a *App) projectGeneralActions(editor *projectEditor, blockLeaving func() bool) {
 	unchanged := func() bool { return a.projectChangesBlocked() || editor.name.Get() == editor.manifest.Name }
-	ui.PrimaryButton(func() string { return a.t("保存", "Save") }).Style(a.saveButtonStyle()).
-		Disabled(func() bool { return a.projectChangesBlocked() || editor.record.Directory == "" }).OnClick(func() { a.saveProjectName(editor) })
+	a.projectSaveButton(editor, func() { a.saveProjectName(editor) })
 	ui.Show(func() bool { return editor.name.Get() != editor.manifest.Name }, func() {
-		ui.Button(func() string { return a.t("放弃修改", "Discard changes") }).Style(a.saveButtonStyle()).
+		a.secondaryIcon("undo", "放弃修改", "Discard changes").
 			Disabled(unchanged).OnClick(func() { editor.name.Set(editor.manifest.Name) })
 	})
 	if editor.record.ID != 0 {
-		ui.Button(func() string { return a.t("重新读取", "Reload") }).Style(a.saveButtonStyle()).
+		a.secondaryIcon("refresh", "重新读取", "Reload").
 			Disabled(blockLeaving).OnClick(func() { a.openProject(editor.record) })
 	}
 }
 
 func (a *App) projectFeedback() {
-	ui.Show(func() bool { return a.projects.busy.Get() || a.dataStatus.Get() == "loading" }, func() {
-		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Spinner().Style(s.Width(16), s.Height(16))
-			ui.Text(func() string { return a.t("正在读取或保存项目", "Reading or saving project") }).Style(muted)
+	ui.Show(delayedBusy(func() bool { return a.projects.busy.Get() || a.dataStatus.Get() == "loading" }), func() {
+		a.loadingLine(func() string {
+			if a.projects.operation.Get() != "" {
+				return a.projects.operation.Get()
+			}
+			return a.t("正在读取项目", "Loading project")
 		})
 	})
 	ui.Show(func() bool {
@@ -417,9 +422,12 @@ func (a *App) projectFeedback() {
 	})
 	ui.Show(func() bool {
 		message := a.projects.message.Get()
-		return (message != projectNoMessage && message != projectSaved && message != projectDeleted && message != projectDeletePending) || a.dataStatus.Get() == "error"
+		return (message != projectNoMessage && message != projectSaved && message != projectDeleted && message != projectDeletePending) || a.projectListFailed()
 	}, func() {
 		ui.Text(func() string {
+			if a.projectListFailed() {
+				return a.t("无法读取项目列表，请重新打开客户端。", "Could not load projects. Restart the app to retry.")
+			}
 			switch a.projects.message.Get() {
 			case projectDeleteFailed:
 				return a.t("无法删除项目。请结束进行中的发布并核实不确定的结果后重试。", "Could not delete the project. Complete active releases and verify uncertain results before retrying.")
@@ -456,6 +464,7 @@ func (a *App) pickProjectDirectory(draft *projectEditor) {
 	if a.projectChangesBlocked() || a.store == nil {
 		return
 	}
+	a.projects.operation.Set(a.t("正在选择项目目录", "Selecting project folder"))
 	a.projects.busy.Set(true)
 	a.projects.message.Set(projectNoMessage)
 	options := mygo.OpenDialogOptions{
@@ -534,6 +543,7 @@ func (a *App) saveProjectManifest(editor *projectEditor, manifest projectconfig.
 	if a.projectChangesBlocked() {
 		return
 	}
+	a.projects.operation.Set(a.t("正在保存项目", "Saving project"))
 	a.projects.busy.Set(true)
 	a.projects.message.Set(projectNoMessage)
 	go func() {
@@ -623,6 +633,7 @@ func (a *App) finishProject(editor *projectEditor, message projectMessage, detai
 		if editor != nil {
 			a.projects.editor.Set(editor)
 		}
+		a.projects.operation.Set("")
 		a.projects.busy.Set(false)
 		next := a.projects.afterSave
 		a.projects.afterSave = nil

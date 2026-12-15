@@ -112,7 +112,7 @@ func (a *App) projectBuildForm(editor *projectEditor) {
 					a.projectBuildArgs(build)
 				})
 			}
-			ui.Button(func() string { return a.t("添加构建", "Add build") }).
+			a.secondaryIcon("plus", "添加构建", "Add build").
 				Disabled(func() bool { return len(builds) >= 30 || a.projectChangesBlocked() }).
 				Style(s.AlignSelf(s.Start)).OnClick(func() {
 				draft := newBuildInput(projectconfig.Build{Dockerfile: "Dockerfile", Platform: "auto"})
@@ -124,8 +124,7 @@ func (a *App) projectBuildForm(editor *projectEditor) {
 
 func (a *App) projectBuildActionsBar(editor *projectEditor) {
 	locked := func() bool { return a.projectChangesBlocked() || !editor.buildsDirty() }
-	ui.PrimaryButton(func() string { return a.t("保存", "Save") }).Style(a.saveButtonStyle()).
-		Disabled(func() bool { return a.projectChangesBlocked() || editor.record.Directory == "" }).OnClick(func() {
+	a.projectSaveButton(editor, func() {
 		builds, unique := editor.buildConfiguration()
 		if !unique {
 			a.projects.message.Set(projectDuplicateBuildArg)
@@ -136,7 +135,7 @@ func (a *App) projectBuildActionsBar(editor *projectEditor) {
 		a.saveProjectManifest(editor, manifest)
 	})
 	ui.Show(editor.buildsDirty, func() {
-		ui.Button(func() string { return a.t("放弃修改", "Discard changes") }).Style(a.saveButtonStyle()).Disabled(locked).OnClick(func() {
+		a.secondaryIcon("undo", "放弃修改", "Discard changes").Disabled(locked).OnClick(func() {
 			editor.tag.Set(editor.manifest.Tag)
 			editor.builds.Set(buildInputs(editor.manifest.Builds))
 			a.projects.message.Set(projectNoMessage)
@@ -190,7 +189,7 @@ func (a *App) projectBuildArgs(build *buildInput) {
 					OnClick(func() { build.args.Set(slices.Delete(slices.Clone(args), index, index+1)) })
 			})
 		}
-		ui.Button(func() string { return a.t("添加参数", "Add argument") }).Disabled(a.projectChangesBlocked).
+		a.secondaryIcon("plus", "添加参数", "Add argument").Disabled(a.projectChangesBlocked).
 			Style(s.AlignSelf(s.Start)).OnClick(func() {
 			build.args.Set(append(slices.Clone(args), buildArgInput{ui.NewSignal(""), ui.NewSignal("")}))
 		})

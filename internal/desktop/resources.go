@@ -52,22 +52,17 @@ func (a *App) showResources() {
 }
 
 func (a *App) navigation(drawer bool, quickJump func()) {
-	ui.Column().Style(s.Width(48), s.NoShrink(true), s.Background(s.Hex("#202229")), s.Padding(12, 6), s.Align(s.Center), s.Gap(8)).Children(func() {
+	ui.Column().Style(s.Width(48), s.NoShrink(true), s.Background(a.shellSurface), s.BorderWidth(0, 1, 0, 0), s.BorderColor(s.Palette.Border), s.Padding(12, 5, 12, 6), s.Align(s.Center), s.Gap(8)).Children(func() {
 		for index, name := range pageNames {
 			dest := page(index)
 			label := func() string { return a.t(name[0], name[1]) }
 			if dest == settings {
 				ui.Box().Style(s.Grow(1))
 				if drawer {
-					iconControl(func() *ui.SVG { return shellIcons["search"] }, func() string { return a.t("快速跳转", "Quick jump") }, quickJump).Style(s.TextColor(s.Hex("#e4e4e7"))).Disabled(a.dockerNavigationDisabled)
+					iconControl(func() *ui.SVG { return shellIcons["search"] }, func() string { return a.t("快速跳转", "Quick jump") }, quickJump).Style(muted).Disabled(a.dockerNavigationDisabled)
 				}
 			}
-			ui.ButtonBase().Label(label).Tooltip(label).Disabled(a.dockerNavigationDisabled).Style(ghostStyle, s.Width(36), s.Height(36), s.Padding(0), s.Dynamic(func() s.Attr {
-				if a.page.Get() == dest {
-					return s.Of(s.Background(s.Hex("#fafbff")), s.TextColor(s.Hex("#181a20")), s.Hover(s.Background(s.Hex("#e4e4e7"))))
-				}
-				return s.Of(s.TextColor(s.Hex("#c1c6d0")), s.Hover(s.Background(s.Hex("#393c46"))))
-			})).OnClick(func() {
+			ui.ButtonBase().Label(label).Tooltip(label).Disabled(a.dockerNavigationDisabled).Style(ghostStyle, s.Width(36), s.Height(36), s.Padding(0), a.resourceSelection(func() bool { return a.page.Get() == dest }, s.Palette.TextMuted)).OnClick(func() {
 				a.navigate(dest)
 				if !drawer && a.resources.temporary.Get() {
 					a.showResources()
@@ -95,14 +90,14 @@ func (a *App) resourcePane(drawer bool) {
 					}).Style(section, s.Grow(1))
 					switch dest {
 					case hosts:
-						iconControl(func() *ui.SVG { return shellIcons["plus"] }, func() string { return a.t("添加主机", "Add host") }, func() { a.menuOpen.Set(false); a.hosts.form.Set(newHostForm(localstate.Host{})) }).Disabled(a.hostChangesBlocked).Tooltip(func() string { return a.t("添加主机", "Add host") })
+						iconControl(func() *ui.SVG { return shellIcons["plus"] }, func() string { return a.t("添加主机", "Add host") }, func() { a.menuOpen.Set(false); a.hosts.form.Set(newHostForm(localstate.Host{})) }).Disabled(a.hostChangesBlocked)
 						iconControl(func() *ui.SVG { return shellIcons["more"] }, func() string { return a.t("管理分组", "Manage groups") }, func() {
 							a.menuOpen.Set(false)
 							a.hosts.groupDialog.Set(&hostGroupDialog{name: ui.NewSignal(""), editing: ui.NewSignal(""), rename: ui.NewSignal(""), issue: ui.NewSignal(""), busy: ui.NewSignal(false)})
-						}).Disabled(a.hostChangesBlocked).Tooltip(func() string { return a.t("管理分组", "Manage groups") })
+						}).Disabled(a.hostChangesBlocked)
 					case projects:
-						iconControl(func() *ui.SVG { return shellIcons["plus"] }, func() string { return a.t("新建项目", "New project") }, a.newProjectFromPane).Disabled(a.projectChangesBlocked).Tooltip(func() string { return a.t("新建项目", "New project") })
-						ghost(func() string { return a.t("导入", "Import") }).Disabled(a.projectChangesBlocked).OnClick(a.importFromPane)
+						iconControl(func() *ui.SVG { return shellIcons["plus"] }, func() string { return a.t("新建项目", "New project") }, a.newProjectFromPane).Disabled(a.projectChangesBlocked)
+						a.toolIcon("import", "导入", "Import").Disabled(a.projectChangesBlocked).OnClick(a.importFromPane)
 					}
 				})
 				query := a.resources.queries[dest]
@@ -160,17 +155,21 @@ func (a *App) resourceDivider() {
 	}).Children(func() { ui.Box().Style(s.Width(1), s.Height(s.Fill), s.Background(s.Palette.Border)) })
 }
 
+func (a *App) resourceSelection(selected func() bool, idle s.Color) s.Attr {
+	return s.Dynamic(func() s.Attr {
+		if selected() {
+			return s.Of(s.Background(a.theme.Get().Background.Mix(a.linkColor(), .13)), s.TextColor(a.linkColor()))
+		}
+		return s.TextColor(idle)
+	})
+}
+
 func (a *App) resourceRow(icon string, label, detail func() string, selected func() bool, choose func()) ui.Element {
 	height := float32(36)
 	if detail != nil {
 		height = 54
 	}
-	return ui.ButtonBase().Label(label).Style(ghostStyle, s.Width(s.Fill), s.Height(height), s.Justify(s.Start), s.Padding(0, 10), s.Dynamic(func() s.Attr {
-		if selected() {
-			return s.Of(s.Background(a.theme.Get().Background.Mix(a.linkColor(), .13)), s.TextColor(a.linkColor()))
-		}
-		return s.TextColor(s.Palette.Text)
-	})).OnClick(choose).Children(func() {
+	return ui.ButtonBase().Label(label).Style(ghostStyle, s.Width(s.Fill), s.Height(height), s.Justify(s.Start), s.Padding(0, 10), a.resourceSelection(selected, s.Palette.Text)).OnClick(choose).Children(func() {
 		ui.Icon(shellIcons[icon]).Style(s.Width(16), s.Height(16), s.NoShrink(true))
 		ui.Column().Style(s.MinWidth(0), s.Grow(1), s.Gap(3)).Children(func() {
 			ui.Text(label).Style(s.FontWeight(s.Medium), s.SingleLine(true)).TooltipTruncated()
@@ -195,6 +194,14 @@ func selectedHostRecord(entries []localstate.Host, id int64) localstate.Host {
 
 func (a *App) hostResources(dest page, query *ui.Signal[string]) {
 	ui.Dynamic(func() {
+		if a.dataStatus.Get() == "loading" {
+			a.loadingRows("正在读取主机", "Loading hosts", 3)
+			return
+		}
+		if a.dataStatus.Get() == "error" || a.hosts.loadFailed.Get() {
+			ui.Text(a.t("无法读取主机列表", "Could not load hosts")).Style(muted)
+			return
+		}
 		entries := a.hosts.entries.Get()
 		filter := strings.ToLower(strings.TrimSpace(query.Get()))
 		groups := map[string][]localstate.Host{}
@@ -257,9 +264,7 @@ func (a *App) hostResources(dest page, query *ui.Signal[string]) {
 						return host.NetworkAddress() + " · " + status
 					}, selected, func() {
 						if dest == containers {
-							a.containerFeedback.Set("")
-							a.containerHost.Set(host.ID)
-							a.menuOpen.Set(false)
+							a.selectContainerHost(host.ID)
 							return
 						}
 						a.openHostDetail(host.ID)
@@ -289,6 +294,14 @@ func (a *App) projectResources(dest page, query *ui.Signal[string]) {
 	}
 	status := a.watchProjectListStatus()
 	ui.Dynamic(func() {
+		if a.dataStatus.Get() == "loading" {
+			a.loadingRows("正在读取项目", "Loading projects", 2)
+			return
+		}
+		if a.projectListFailed() {
+			ui.Text(a.t("无法读取项目列表", "Could not load projects")).Style(muted)
+			return
+		}
 		entries := a.projects.entries.Get()
 		filter := strings.ToLower(strings.TrimSpace(query.Get()))
 		found := false

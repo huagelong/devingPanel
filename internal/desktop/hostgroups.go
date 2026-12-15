@@ -47,9 +47,9 @@ func (a *App) hostGroupField(form *hostForm) {
 	name := ui.NewSignal("")
 	ui.Column().Style(s.Gap(6)).Children(func() {
 		ui.Text(func() string { return a.t("分组", "Group") })
-		ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
-			ui.Button(func() string { return a.hostGroupLabel(form.group.Get()) }).
-				Style(s.Grow(1), s.MinWidth(0), s.Justify(s.Start)).Label(func() string { return a.t("分组", "Group") }).Disabled(form.busy).
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Text(func() string { return a.hostGroupLabel(form.group.Get()) }).Style(s.Grow(1), s.MinWidth(0), s.BreakAll(true))
+			projectRowButton(projectDown, func() string { return a.t("选择分组", "Select group") }).Disabled(form.busy).
 				PopoverMenuButton(func(menu *ui.Menu) {
 					menu.Item(a.hostGroupLabel("")).OnClick(func() { form.group.Set("") })
 					for _, group := range a.hosts.groups.Get() {
@@ -61,7 +61,7 @@ func (a *App) hostGroupField(form *hostForm) {
 		})
 		ui.Show(creating.Get, func() {
 			a.hostField(name, form.busy, "新分组名称", "New group name", false)
-			ui.Button(func() string { return a.t("创建分组", "Create group") }).Style(a.actionButtonStyle()).Disabled(form.busy).
+			a.secondaryIcon("plus", "创建分组", "Create group").Disabled(form.busy).
 				OnClick(func() {
 					a.changeHostGroup("", name.Get(), false, form.busy, form.message, func(group string) {
 						form.group.Set(group)
@@ -75,36 +75,33 @@ func (a *App) hostGroupField(form *hostForm) {
 
 func (a *App) renderHostGroupDialog() {
 	ui.DialogFor(a.hosts.groupDialog, func(form *hostGroupDialog, dialog ui.Element) {
-		dialog.Style(dialogMotion, s.Width(s.Fill), s.MaxWidth(512), s.MaxHeight(s.Percent(94)), s.Padding(24), s.Gap(16)).
-			Children(func() {
-				a.dialogHeader(func() string { return a.t("管理分组", "Manage groups") }, func() {
-					if !form.busy.Get() {
-						a.hosts.groupDialog.Set(nil)
-					}
-				})
-				ui.ScrollView().Style(s.MinHeight(0), s.Shrink(1)).Children(func() {
-					ui.Column().Style(s.Gap(10)).Children(func() {
-						ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-							label := func() string { return a.t("新分组名称", "New group name") }
-							create := func() {
-								a.changeHostGroup("", form.name.Get(), false, form.busy, form.issue, func(string) { form.name.Set("") })
-							}
-							ui.TextInput(form.name).OnSubmit(create).Placeholder(label).Label(label).Style(a.projectFieldStyle(), s.Grow(1), s.MinWidth(0)).Disabled(form.busy)
-							ui.PrimaryButton(func() string { return a.t("创建分组", "Create group") }).Style(a.actionButtonStyle()).Disabled(form.busy).OnClick(create)
-						})
-						ui.Dynamic(func() {
-							for _, group := range a.hosts.groups.Get() {
-								a.hostGroupRow(form, group)
-							}
-						})
+		a.renderDialog(dialog, dialogLayout{
+			title:       func() string { return a.t("管理分组", "Manage groups") },
+			cancelLabel: func() string { return a.t("关闭", "Close") },
+			close:       func() { a.hosts.groupDialog.Set(nil) }, busy: form.busy,
+			content: func() {
+				ui.Column().Style(s.Gap(10)).Children(func() {
+					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+						label := func() string { return a.t("新分组名称", "New group name") }
+						create := func() {
+							a.changeHostGroup("", form.name.Get(), false, form.busy, form.issue, func(string) { form.name.Set("") })
+						}
+						ui.TextInput(form.name).OnSubmit(create).Placeholder(label).Label(label).Style(a.projectFieldStyle(), s.Grow(1), s.MinWidth(0)).Disabled(form.busy)
+						a.primaryIcon("plus", "创建分组", "Create group").Disabled(form.busy).OnClick(create)
+					})
+					ui.Dynamic(func() {
+						for _, group := range a.hosts.groups.Get() {
+							a.hostGroupRow(form, group)
+						}
 					})
 				})
+			},
+			feedback: func() {
 				ui.Show(func() bool { return form.issue.Get() != "" }, func() {
 					ui.Text(func() string { return a.hostGroupIssue(form.issue.Get()) }).Style(s.TextColor(s.Palette.Danger))
 				})
-				ui.Button(func() string { return a.t("关闭", "Close") }).Style(s.AlignSelf(s.End)).Disabled(form.busy).
-					OnClick(func() { a.hosts.groupDialog.Set(nil) })
-			})
+			},
+		})
 	})
 }
 

@@ -14,25 +14,27 @@ func (a *App) diskCleanupDialog(review *ui.Signal[*cleanupReview], execute func(
 			heading = a.t("确认清理所选主机的 Docker", "Confirm Docker cleanup")
 			action = a.t("确认清理", "Confirm cleanup")
 		}
-		dialog.Style(dialogMotion, s.Width(s.Fill), s.MaxWidth(512), s.MaxHeight(s.Percent(94)), s.Padding(24), s.Gap(20)).Children(func() {
-			a.dialogHeader(func() string { return heading }, closeDialog)
-			ui.ScrollView().Style(s.MinHeight(0), s.Shrink(1)).Children(func() {
-				ui.Column().Style(s.Gap(16)).Children(func() {
-					ui.Row().Style(s.Wrap(true), s.Gap(6), s.Align(s.Center)).Children(func() {
-						ui.Text(a.t("清理对象", "Target")).Style(s.FontWeight(s.Semibold))
-						ui.Text(item.host.Name).Style(s.MaxWidth(s.Fill), s.BreakAll(true))
-						ui.Text(item.host.NetworkAddress()).Style(muted, s.Font("monospace"), s.MaxWidth(s.Fill), s.BreakAll(true))
-					})
-					if item.confirming {
-						ui.Text(a.t("此操作可能影响其他项目，也可能删除未被容器引用但仍用于回滚的无标签镜像。发布历史镜像清理请使用设置中的独立入口。", "Cleanup can affect other projects and remove untagged rollback images that no container references. Use Settings to clean up release history images."))
-					} else {
-						a.diskCleanupEstimates(item.rows)
-					}
-				})
-			})
-			ui.Row().Style(s.Gap(8), s.Wrap(true), s.Justify(s.End)).Children(func() {
-				ui.Button(a.t("取消", "Cancel")).OnClick(closeDialog)
-				ui.PrimaryButton(action).Style(destructiveAction).Disabled(a.releaseWorkInProgress).OnClick(func() {
+		a.renderDialog(dialog, dialogLayout{
+			title: func() string { return heading }, close: closeDialog,
+			content: func() {
+				dialogTarget(item.host.Name, item.host.NetworkAddress())
+				if item.confirming {
+					dialogWarning(a.t("清理可能影响其他项目，也可能删除用于回滚的无标签镜像。", "Cleanup may affect other projects and remove untagged rollback images."),
+						a.t("未被容器引用的无标签镜像会被清理。如需清理发布历史镜像，请前往设置。", "Untagged images that no container references will be removed. Use Settings to clean up release history images."))
+				} else {
+					a.diskCleanupEstimates(item.rows)
+				}
+			},
+			actions: func() {
+				icon := "next"
+				if item.confirming {
+					icon = "clean"
+				}
+				button := a.iconAction(ui.PrimaryButton(""), icon, func() string { return action })
+				if item.confirming {
+					button.Style(destructiveAction)
+				}
+				button.Disabled(a.releaseWorkInProgress).OnClick(func() {
 					if review.Peek() != item {
 						return
 					}
@@ -45,7 +47,7 @@ func (a *App) diskCleanupDialog(review *ui.Signal[*cleanupReview], execute func(
 					closeDialog()
 					execute(item)
 				})
-			})
+			},
 		})
 	})
 }

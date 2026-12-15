@@ -235,7 +235,7 @@ func (a *App) verifyReleaseTask(task localstate.ReleaseTask, resume bool) {
 	if resume {
 		confirmation = mygo.MessageOptions{
 			Parent: a.window, Title: a.t("继续清理版本材料", "Continue version cleanup"),
-			Message:       task.Project + " · " + task.Tag + "\n" + task.Host,
+			Message:       task.Project + "\n" + task.Host + "\n" + task.Tag,
 			Detail:        a.t("确认删除该版本剩余的清理材料？", "Remove the remaining files and image tags for this version?"),
 			Buttons:       []string{a.t("取消", "Cancel"), a.t("确认清理", "Confirm cleanup")},
 			DefaultButton: 0, CancelButton: 0, DestructiveButtons: []int{1},
@@ -250,7 +250,7 @@ func (a *App) verifyReleaseTask(task localstate.ReleaseTask, resume bool) {
 	go func() {
 		timeout := 30 * time.Second
 		if resume {
-			reply, err := a.confirmAction(confirmation)
+			reply, err := a.confirmAction(confirmation, "clean")
 			if err != nil || reply.Button != 1 {
 				mygo.RunOnMain(func() { a.release.verifying.Set(0) })
 				return

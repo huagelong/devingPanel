@@ -146,16 +146,18 @@ func statusOrSSHFailure(status hostcheck.Status) hostcheck.Status {
 func (a *App) renderHostTerminal() {
 	ui.DialogFor(a.hosts.terminal, func(dialog *hostTerminal, element ui.Element) {
 		ui.OnCleanup(dialog.close)
-		element.Style(dialogMotion, s.Width(s.Fill), s.MaxWidth(960), s.Height(s.Percent(86)), s.Padding(16), s.Gap(12)).
-			Children(func() {
-				ui.Text(func() string { return a.t("连接", "Connect") }).Style(section)
-				ui.Text(dialog.host.Name + " · " + dialog.host.User + "@" + dialog.host.NetworkAddress()).Style(muted)
-				renderTerminalView(dialog)
+		a.renderDialog(element, dialogLayout{
+			title:       func() string { return a.t("连接", "Connect") },
+			cancelLabel: func() string { return a.t("关闭", "Close") },
+			close:       func() { a.hosts.terminal.Set(nil) }, terminal: true,
+			summary: func() {
+				ui.Text(dialog.host.Name+" · "+dialog.host.User+"@"+dialog.host.NetworkAddress()).Style(muted, s.BreakAll(true))
+			},
+			content: func() { renderTerminalView(dialog) },
+			feedback: func() {
 				ui.Text(func() string { return a.terminalStatusLabel(dialog.status.Get()) }).Style(muted)
-				ui.Row().Style(s.Justify(s.End)).Children(func() {
-					ui.Button(func() string { return a.t("关闭", "Close") }).OnClick(func() { a.hosts.terminal.Set(nil) })
-				})
-			})
+			},
+		})
 	})
 }
 

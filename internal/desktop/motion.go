@@ -39,10 +39,10 @@ func tabIndicator(active func() bool) {
 	})
 }
 
-func refreshControl(label func() string, refresh func(), busy func() bool) {
-	ui.ButtonBase().Style(ghostStyle, s.Width(32)).Label(label).OnClick(refresh).Disabled(busy).Children(func() {
-		ui.Show(busy, func() {
-			ui.Spinner().Style(s.Width(16), s.Height(16))
+func (a *App) refreshControl(label func() string, refresh func(), busy func() bool) {
+	a.iconFrame(ui.ButtonBase().Style(ghostStyle), label).OnClick(refresh).Disabled(busy).Children(func() {
+		ui.Show(delayedBusy(busy), func() {
+			ui.Dynamic(func() { loadingIndicator(label, a.theme.Get().Text) })
 		}, func() {
 			ui.Icon(shellIcons["refresh"]).Style(s.Width(16), s.Height(16))
 		})

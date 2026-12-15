@@ -61,15 +61,6 @@ func sheetBackdrop(backdrop ui.Element) {
 		s.Dynamic(func() s.Attr { return s.Padding(bar.Get().Height, 0, 0, 0) }))
 }
 
-func (a *App) actionButtonStyle() s.Attr {
-	return s.Of(pressMotion, s.Height(func() float32 {
-		if a.compact.Get() {
-			return 44
-		}
-		return 36
-	}))
-}
-
 func segmentedChoice(selected func() string, busy *ui.Signal[bool], choices [][2]string, pick func(string)) {
 	ui.Row().Style(s.Padding(4), s.Radius(6), s.Background(s.Palette.Surface)).Children(func() {
 		for _, option := range choices {
@@ -95,7 +86,7 @@ func underlineTab(label func() string, active func() bool, click func()) {
 	})
 }
 func iconControl(icon func() *ui.SVG, label func() string, click func()) ui.Element {
-	return ui.ButtonBase().Style(ghostStyle, s.Width(32)).Label(label).OnClick(click).Children(func() { ui.Icon(icon).Style(s.Width(16), s.Height(16)) })
+	return ui.ButtonBase().Style(ghostStyle, s.Width(32), s.Padding(0)).Label(label).Tooltip(label).OnClick(click).Children(func() { ui.Icon(icon).Style(s.Width(16), s.Height(16)) })
 }
 func (a *App) shellToolbar() func() {
 	pal := command.NewState()
@@ -109,8 +100,16 @@ func (a *App) shellToolbar() func() {
 	bar := ui.Current().TitleBar()
 	ui.Row().DragWindow().Style(s.Dynamic(func() s.Attr {
 		insets := bar.Get()
-		return s.Of(s.Height(max(44, insets.Height)), s.Padding(0, 12+insets.Right, 0, 16+insets.Left))
-	}), s.Gap(8), s.Align(s.Center), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border)).Children(func() {
+		return s.Of(s.Height(max(44, insets.Height)), s.Padding(0, 12+insets.Right, 0, insets.Left))
+	}), s.Background(a.shellSurface), s.Gap(8), s.Align(s.Center), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border)).Children(func() {
+		ui.Show(func() bool { return !a.compact.Get() }, func() {
+			ui.Row().Style(s.Width(48), s.Justify(s.Center), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Width(26), s.Height(26), s.Radius(6), s.Background(s.Palette.Text), s.Justify(s.Center), s.Align(s.Center)).Children(func() {
+					ui.Icon(shellIcons["brand"]).Style(s.Width(20), s.Height(20), s.TextColor(s.Palette.Background))
+				})
+			})
+			ui.Text("devingPanel").Style(s.FontWeight(s.Bold), s.MarginLeft(6))
+		})
 		iconControl(func() *ui.SVG {
 			if a.compact.Get() {
 				return shellIcons["menu"]
@@ -122,20 +121,21 @@ func (a *App) shellToolbar() func() {
 			} else {
 				a.collapsed.Set(!a.collapsed.Get())
 			}
-		})
-		ui.Row().Style(s.Width(26), s.Height(26), s.Radius(6), s.Background(s.Palette.Text), s.Justify(s.Center), s.Align(s.Center)).Children(func() {
-			ui.Icon(shellIcons["brand"]).Style(s.Width(20), s.Height(20), s.TextColor(s.Palette.Background))
-		})
-		ui.Show(func() bool { return !a.compact.Get() || bar.Get().Right == 0 }, func() { ui.Text("devingPanel").Style(s.FontWeight(s.Bold)) })
+		}).Style(s.MarginLeft(func() float32 {
+			if a.compact.Get() {
+				return 8
+			}
+			return 0
+		}))
+		ui.Show(func() bool { return a.compact.Get() && bar.Get().Right == 0 }, func() { ui.Text("devingPanel").Style(s.FontWeight(s.Bold)) })
 		ui.Box().Style(s.Grow(1))
 		ui.Show(func() bool { return !a.compact.Get() }, func() {
-			ui.ButtonBase().Style(ghostStyle).Label(func() string { return a.t("快速跳转", "Quick jump") }).Disabled(a.dockerNavigationDisabled).OnClick(open).Children(func() {
-				ui.Icon(shellIcons["search"])
-				ui.Text(func() string { return a.t("快速跳转…", "Quick jump…") }).Style(muted)
-				ui.Text(ui.ShortcutText(ui.Cmd, ui.KeyK)).Style(s.Background(s.Palette.Surface), s.FontSize(11), s.Padding(2, 4))
+			iconControl(func() *ui.SVG { return shellIcons["search"] }, func() string { return a.t("快速跳转", "Quick jump") }, open).Disabled(a.dockerNavigationDisabled).Tooltip(func() string {
+				return a.t("快速跳转", "Quick jump") + "  " + ui.ShortcutText(ui.Cmd, ui.KeyK)
 			})
 		})
-		ui.ButtonBase().Style(ghostStyle).Label(a.dockerLabel).OnClick(func() { a.navigate(settings); a.settingsSection.Set(settingsEnvironment) }).Children(func() {
+		ui.ButtonBase().Style(ghostStyle).Label(a.dockerLabel).Tooltip(func() string { return a.dockerLabel() + a.t(" · 查看环境", " · View environment") }).OnClick(func() { a.navigate(settings); a.settingsSection.Set(settingsEnvironment) }).Children(func() {
+			ui.Icon(shellIcons["monitor"]).Style(s.Width(16), s.Height(16))
 			ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Background(func() s.Color {
 				if a.docker.Get().checking {
 					return s.Palette.Warning
@@ -145,7 +145,6 @@ func (a *App) shellToolbar() func() {
 				}
 				return s.Palette.Danger
 			}))
-			ui.Show(func() bool { return !a.compact.Get() }, func() { ui.Text(func() string { return a.t("本地 ", "Local ") + a.dockerLabel() }) })
 		})
 		ui.Show(func() bool { return a.screenLock.config.Get().Minutes > 0 }, func() {
 			iconControl(func() *ui.SVG { return shellIcons["lock"] }, func() string { return a.t("立即锁屏", "Lock now") }, a.lockScreen)
@@ -229,7 +228,8 @@ func (a *App) releaseRunningLabel() string {
 }
 
 func (a *App) shellFooter() {
-	ui.Row().Style(s.Height(44), s.Padding(0, 16), s.Gap(12), s.Align(s.Center), s.Background(a.shellSurface), s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border)).Children(func() {
+	ui.Row().Style(s.Height(32), s.Padding(0, 16), s.Gap(12), s.Align(s.Center), s.Background(a.shellSurface), s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border)).Children(func() {
+		ui.Icon(shellIcons["server"]).Style(muted, s.Width(16), s.Height(16), s.MarginRight(18))
 		ui.Text(func() string {
 			return fmt.Sprintf(a.t("在线主机 %d/%d", "Online hosts %d/%d"), a.onlineHosts(), len(a.hosts.entries.Get()))
 		}).Style(muted, s.FontSize(12))

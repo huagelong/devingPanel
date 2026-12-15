@@ -70,17 +70,18 @@ func (a *App) imageProtectionReason(image dockerImage, inventory *containerInven
 
 func (a *App) imageRowActions(host localstate.Host, image dockerImage, inventory *containerInventory) {
 	reason := a.imageProtectionReason(image, inventory)
-	ghost(func() string { return a.t("删除", "Delete") }).
-		Label(func() string { return a.t("删除镜像", "Delete image") + " · " + image.reference() }).
-		Disabled(func() bool { return reason != "" || a.containerBusy.Get() || a.releaseWorkInProgress() }).
+	a.iconAction(ui.ButtonBase().Style(ghostStyle), "delete", func() string { return a.t("删除镜像", "Delete image") + " · " + image.reference() }).
+		Disabled(func() bool {
+			return inventory.updating() || reason != "" || a.containerBusy.Get() || a.releaseWorkInProgress()
+		}).
 		Style(s.AlignSelf(s.Start), s.TextColor(s.Palette.Danger)).OnClick(func() { a.requestImageDeletion(host, image) })
 }
 
-func (a *App) imageSelectionCell(ref string, checked *ui.Signal[bool]) {
+func (a *App) imageSelectionCell(ref string, checked *ui.Signal[bool], inventory *containerInventory) {
 	ui.Row().Style(s.Gap(8), s.Align(s.Center), s.MinWidth(0)).Children(func() {
 		if checked != nil {
 			ui.Checkbox(checked, "").Label(a.t("选择镜像", "Select image") + " · " + ref).
-				Disabled(func() bool { return a.containerBusy.Get() || a.releaseWorkInProgress() })
+				Disabled(func() bool { return inventory.updating() || a.containerBusy.Get() || a.releaseWorkInProgress() })
 		} else {
 			ui.Box().Style(s.Width(16))
 		}
@@ -119,7 +120,7 @@ func (a *App) imageSelectionBar(host localstate.Host, inventory *containerInvent
 	})
 	ui.Row().Style(s.Align(s.Center), s.Gap(12), s.Wrap(true), s.Padding(0, 14, 12)).Children(func() {
 		ui.CheckboxState(all, a.t("全选未使用镜像", "Select all unused images")).
-			Disabled(func() bool { return a.containerBusy.Get() || a.releaseWorkInProgress() }).OnChange(func() {
+			Disabled(func() bool { return inventory.updating() || a.containerBusy.Get() || a.releaseWorkInProgress() }).OnChange(func() {
 			selectAll := all.Get() == ui.CheckOn
 			for _, checked := range selection {
 				if checked != nil {
@@ -127,9 +128,11 @@ func (a *App) imageSelectionBar(host localstate.Host, inventory *containerInvent
 				}
 			}
 		})
-		ui.Button(func() string { return fmt.Sprintf(a.t("批量删除（%d）", "Delete selected (%d)"), count.Get()) }).
+		a.iconAction(ui.Button(""), "delete", func() string { return fmt.Sprintf(a.t("批量删除（%d）", "Delete selected (%d)"), count.Get()) }).
 			Style(s.TextColor(s.Palette.Danger)).
-			Disabled(func() bool { return count.Get() == 0 || a.containerBusy.Get() || a.releaseWorkInProgress() }).OnClick(func() {
+			Disabled(func() bool {
+				return inventory.updating() || count.Get() == 0 || a.containerBusy.Get() || a.releaseWorkInProgress()
+			}).OnClick(func() {
 			var images []dockerImage
 			for i, checked := range selection {
 				if checked != nil && checked.Get() {
@@ -158,7 +161,7 @@ func (a *App) requestImageDeletion(host localstate.Host, image dockerImage) {
 	}
 	store := a.store
 	go func() {
-		reply, err := a.confirmAction(options)
+		reply, err := a.confirmAction(options, "delete")
 		result := ""
 		if err == nil && reply.Button == 1 && a.ctx.Err() == nil {
 			ctx, cancel := context.WithTimeout(a.ctx, 30*time.Second)

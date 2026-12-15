@@ -157,7 +157,7 @@ func (a *App) retentionPanel() {
 				ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
 					ui.TextInput(draft).OnSubmit(func() { a.saveRetention(draft.Peek()) }).
 						Label(a.t("自定义数量", "Custom count")).Disabled(a.retentionLocked).Style(s.MaxWidth(160))
-					ui.Button(func() string { return a.t("应用", "Apply") }).Disabled(a.retentionLocked).
+					a.secondaryIcon("check", "应用", "Apply").Disabled(a.retentionLocked).
 						OnClick(func() { a.saveRetention(draft.Peek()) })
 				})
 			})
@@ -183,7 +183,7 @@ func (a *App) retentionPanel() {
 			ui.Text(a.automaticCleanupTimes).Style(muted)
 		})
 		ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
-			ui.Button(func() string { return a.t("预览可清理的历史镜像", "Preview historical images to clean up") }).
+			a.secondaryIcon("eye", "预览可清理的历史镜像", "Preview historical images to clean up").
 				Disabled(a.retentionLocked).OnClick(a.previewCleanup)
 		})
 		ui.Text(a.retention.message).Style(muted)
@@ -229,14 +229,11 @@ func (a *App) previewCleanup() {
 	}
 	a.release.busy.Set(true)
 	a.retention.message.Set(a.t("正在检查保留版本", "Checking retained versions"))
-	store, hosts, window := a.store, a.hosts.entries.Get(), a.window
-	title := a.t("确认清理历史版本", "Confirm version cleanup")
-	question := a.t("清理以下版本的部署材料？", "Remove the deployment files for these versions?")
-	buttons := []string{a.t("取消", "Cancel"), a.t("确认清理", "Confirm cleanup")}
+	store, hosts := a.store, a.hosts.entries.Get()
 	noTargets := a.t("暂无可清理版本。", "No versions qualify for cleanup.")
 	readFailure := a.t("无法读取保留策略或发布历史。", "Could not load the retention policy or release history.")
 	report := a.t("已清理 %d 个版本，跳过或待核对 %d 个。", "Cleaned %d versions. Skipped or awaiting verification: %d.")
-	previewCount := a.t("本次预览 %d 个版本，已保护或跳过 %d 个。", "%d candidates shown. %d protected or skipped.")
+	cleaning := a.t("正在清理历史版本", "Cleaning up previous versions")
 	go func() {
 		ctx, cancel := context.WithTimeout(a.ctx, 45*time.Second)
 		defer cancel()
@@ -247,7 +244,6 @@ func (a *App) previewCleanup() {
 			return
 		}
 		var candidates []localstate.RetentionVersion
-		var details []string
 		protected := 0
 		for _, version := range versions {
 			if version.Rank <= count || !version.HasMaterials || version.Cleanup != "" {
@@ -259,7 +255,6 @@ func (a *App) previewCleanup() {
 				continue
 			}
 			candidates = append(candidates, version)
-			details = append(details, version.Project+" · "+version.Host+" · "+version.Tag)
 			if len(candidates) == 10 {
 				break
 			}
@@ -268,13 +263,12 @@ func (a *App) previewCleanup() {
 			a.finishCleanupPreview(nil, noTargets)
 			return
 		}
-		details = append(details, fmt.Sprintf(previewCount, len(candidates), protected))
-		reply, err := a.confirmAction(mygo.MessageOptions{Parent: window, Title: title, Message: question, Detail: strings.Join(details, "\n"),
-			Buttons: buttons, DefaultButton: 0, CancelButton: 0, DestructiveButtons: []int{1}})
+		reply, err := a.waitForConfirmation(a.retentionConfirmation(candidates, protected))
 		if err != nil || reply.Button != 1 {
 			a.finishCleanupPreview(nil, "")
 			return
 		}
+		mygo.RunOnMain(func() { a.retention.message.Set(cleaning) })
 		runCtx, stop := context.WithTimeout(a.ctx, 3*time.Minute)
 		defer stop()
 		cleaned := 0

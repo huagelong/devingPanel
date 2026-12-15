@@ -87,7 +87,7 @@ func (a *App) hostCollectionSettings() {
 			ui.Show(func() bool { return selected.Get() == options[len(presets)] }, func() {
 				ui.Row().Style(s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
 					ui.TextInput(custom).OnSubmit(applyCustom).Label(a.t("自定义间隔（秒）", "Custom interval (seconds)")).Disabled(busy)
-					ui.Button(func() string { return a.t("应用", "Apply") }).Disabled(busy).OnClick(applyCustom)
+					a.secondaryIcon("check", "应用", "Apply").Disabled(busy).OnClick(applyCustom)
 				})
 			})
 			ui.Show(func() bool { return message.Get() != "" }, func() { ui.Text(message).Style(muted) })

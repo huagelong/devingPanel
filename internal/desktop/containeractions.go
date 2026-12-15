@@ -38,8 +38,13 @@ func (a *App) containerActionLabel(action containerAction) string {
 }
 
 func (a *App) containerOperationFeedback() {
-	ui.Show(a.containerBusy, func() {
-		ui.Text(func() string { return a.t("正在处理容器操作…", "Processing container operation…") }).Style(muted)
+	ui.Show(delayedBusy(a.containerBusy.Get), func() {
+		a.loadingLine(func() string {
+			if a.containerOperation.Get() != "" {
+				return a.containerOperation.Get()
+			}
+			return a.t("正在处理容器或镜像操作", "Processing container or image operation")
+		})
 	})
 	ui.Show(func() bool { return a.containerFeedback.Get() != "" }, func() {
 		ui.Text(a.containerFeedback).Style(muted)
@@ -82,6 +87,7 @@ func (a *App) requestContainerAction(target containerLogTarget, action container
 					a.containerUpdate.Set(a.containerUpdate.Get() + 1)
 				}
 				a.containerBusy.Set(false)
+				a.containerOperation.Set("")
 				switch result {
 				case "success":
 					if active := a.containerLog.Get(); action == containerDelete && active != nil &&
@@ -98,10 +104,14 @@ func (a *App) requestContainerAction(target containerLogTarget, action container
 				}
 			})
 		}()
-		reply, err := a.confirmAction(options)
+		icon := map[containerAction]string{containerStart: "start", containerStop: "stop", containerRestart: "refresh", containerDelete: "delete"}[action]
+		reply, err := a.confirmAction(options, icon)
 		if err != nil || reply.Button != 1 || a.ctx.Err() != nil {
 			return
 		}
+		mygo.RunOnMain(func() {
+			a.containerOperation.Set(verb + " · " + target.host.Name + " / " + target.container.Names + "…")
+		})
 		ctx, cancel := context.WithTimeout(a.ctx, 30*time.Second)
 		defer cancel()
 		result = "unavailable"
