@@ -133,6 +133,31 @@ func TestHostPaneTracksEmptyGroups(t *testing.T) {
 	}
 }
 
+func TestTrendConnectionsFollowSamplingInterval(t *testing.T) {
+	previous := localstate.HostResourcePoint{Run: "first", Sequence: 6, CollectedAt: time.Unix(0, 0)}
+	for _, test := range []struct {
+		name          string
+		run           string
+		sequence      int64
+		interval, gap time.Duration
+		want          bool
+	}{
+		{"restart", "second", 1, time.Minute, 49600 * time.Millisecond, true},
+		{"manual refresh", "manual", 0, time.Minute, 10 * time.Second, true},
+		{"boundary", "second", 1, time.Minute, 90 * time.Second, true},
+		{"missed sample", "first", 7, time.Minute, 90*time.Second + time.Millisecond, false},
+		{"custom interval", "first", 7, 15 * time.Second, 23 * time.Second, false},
+		{"custom boundary", "first", 7, 15 * time.Second, 22500 * time.Millisecond, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			current := localstate.HostResourcePoint{Run: test.run, Sequence: test.sequence, CollectedAt: previous.CollectedAt.Add(test.gap)}
+			if got := connectTrendPoints(previous, current, test.interval); got != test.want {
+				t.Fatalf("interval %v, gap %v: connected = %t, want %t", test.interval, test.gap, got, test.want)
+			}
+		})
+	}
+}
+
 func TestTrendReadings(t *testing.T) {
 	until := time.Date(2026, 12, 14, 14, 30, 0, 0, time.Local)
 	var points []localstate.HostResourcePoint
@@ -140,6 +165,8 @@ func TestTrendReadings(t *testing.T) {
 		value := float64(index)
 		points = append(points, localstate.HostResourcePoint{Run: "run", Sequence: int64(index), CollectedAt: until.Add(time.Duration(index-10) * time.Minute), Percent: value * 3, Sample: &localstate.HostResourceSample{MemoryPercent: 51 + value, ReceiveBytesPerSecond: value * 1e6, TransmitBytesPerSecond: value * 2e6, Disk: &localstate.DiskRates{Read: value * 3e6, Write: value * 4e6}}})
 	}
+	points[2].Run, points[2].Sequence = "restart", 1
+	points[2].CollectedAt = points[2].CollectedAt.Add(-10 * time.Second)
 	for _, width := range []int{850, 358} {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
 			app := New(t.Context())

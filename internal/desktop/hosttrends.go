@@ -12,6 +12,11 @@ import (
 
 const trendDuration = 10 * time.Minute
 
+func connectTrendPoints(previous, current localstate.HostResourcePoint, interval time.Duration) bool {
+	gap := current.CollectedAt.Sub(previous.CollectedAt)
+	return gap > 0 && gap <= interval+interval/2
+}
+
 type hostTrend struct {
 	name   string
 	labels []string
@@ -140,7 +145,11 @@ func (a *App) drawTrend(chart hostTrend, points []localstate.HostResourcePoint, 
 			}
 		})
 		plot := ui.Box().Style(s.Grow(1), s.MinWidth(0), s.Height(92))
-		ui.Effect(func() { selected.Get(); plot.Repaint() })
+		ui.Effect(func() {
+			selected.Get()
+			a.resourceInterval.Get()
+			plot.Repaint()
+		})
 		plot.OnPointerMove(func(position, _ float32) {
 			ratio := max(0, min(1, (position-3)/max(1, plot.Bounds().W-6)))
 			at := start.Add(time.Duration(float64(ratio) * float64(trendDuration)))
@@ -156,6 +165,7 @@ func (a *App) drawTrend(chart hostTrend, points []localstate.HostResourcePoint, 
 				selected.Set(-1)
 			}
 		}).Draw(func(painter *ui.Painter, bounds ui.Rect) {
+			interval := time.Duration(a.resourceInterval.Peek()) * time.Second
 			left, top, width, height := bounds.X+3, bounds.Y+7, max(0, bounds.W-6), bounds.H-14
 			for _, level := range []float32{0, .5, 1} {
 				painter.Line(left, top+height*level, left+width, top+height*level, 1, s.Palette.Border)
@@ -174,9 +184,10 @@ func (a *App) drawTrend(chart hostTrend, points []localstate.HostResourcePoint, 
 					connected = false
 					continue
 				}
+				join := connected && connectTrendPoints(points[index-1], point, interval)
 				for channel, color := range chart.colors {
 					level := top + height*(1-float32(values[channel]/limit))
-					if connected && point.Run == points[index-1].Run && point.Sequence == points[index-1].Sequence+1 {
+					if join {
 						paths[channel].MoveTo(previousX, previous[channel]).LineTo(position, level)
 					}
 					radius := float32(1.4)
