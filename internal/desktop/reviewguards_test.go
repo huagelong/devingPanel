@@ -15,6 +15,133 @@ import (
 	"github.com/huagelong/devingPanel/internal/projectconfig"
 )
 
+func TestDashboardDismissesCurrentReminders(t *testing.T) {
+	for _, width := range []float32{390, 1200} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			app := New(t.Context())
+			app.compact.Set(width < 768)
+			app.wide.Set(width >= 1100)
+			hosts := []localstate.Host{{ID: 1, Name: "vps1"}, {ID: 2, Name: "vps2"}}
+			checks := map[int64]hostObservation{}
+			for _, host := range hosts {
+				checks[host.ID] = hostObservation{host: host, result: hostcheck.Result{Status: hostcheck.NetworkUnavailable}}
+			}
+			app.hosts.entries.Set(hosts)
+			app.hosts.checks.Set(checks)
+			history := ui.NewSignal(&dashboardHistory{})
+			view := func() { app.dashboardAttention(history) }
+			panel := ui.NewTester(view, width, 360)
+			defer panel.Close()
+			button, found := panel.Find("关闭提醒")
+			if !found || !panel.HasText("需要处理 · 2 项") || button.X < width-70 || button.X+button.W > width || button.Y < 0 || button.Y > 20 {
+				t.Fatalf("missing or misplaced dismiss action: %v %v", button, panel.Texts())
+			}
+			captureDesktopLayout(t, panel, fmt.Sprintf("dashboard-dismiss-%.0f.png", width))
+			if err := panel.Click("关闭提醒"); err != nil || panel.HasText("vps1") || panel.HasText("vps2") || app.hosts.detailID.Get() != 0 {
+				t.Fatalf("dismiss failed or opened a host: %v %v", err, panel.Texts())
+			}
+			history.Set(&dashboardHistory{})
+			panel.Frame()
+			if _, visible := panel.Find("关闭提醒"); visible {
+				t.Fatal("background refresh restored dismissed reminders")
+			}
+			history.Set(&dashboardHistory{latest: []localstate.ReleaseTask{{ID: 3, Project: "shop", Result: "failed"}}})
+			panel.Frame()
+			if !panel.HasText("发布失败 · shop") || panel.HasText("vps1") || panel.Click("关闭提醒") != nil || panel.HasText("发布失败 · shop") {
+				t.Fatalf("new release reminder should be independently dismissible: %v", panel.Texts())
+			}
+			reopened := ui.NewTester(view, width, 360)
+			defer reopened.Close()
+			if _, visible := reopened.Find("关闭提醒"); visible {
+				t.Fatalf("dismissed reminders returned after reopening overview: %v", reopened.Texts())
+			}
+		})
+	}
+}
+
+func TestDashboardDismissalSurvivesRestart(t *testing.T) {
+	ctx, directory := t.Context(), t.TempDir()
+	host := localstate.Host{ID: 1, Name: "vps1"}
+	open := func() *App {
+		t.Helper()
+		store, err := localstate.Open(ctx, directory)
+		if err != nil {
+			t.Fatal(err)
+		}
+		app := New(ctx)
+		app.store = store
+		app.restoreWorkspace(store.Workspace(ctx))
+		app.hosts.entries.Set([]localstate.Host{host})
+		app.hosts.checks.Set(map[int64]hostObservation{host.ID: {host: host, result: hostcheck.Result{Status: hostcheck.NetworkUnavailable}}})
+		return app
+	}
+	task := localstate.ReleaseTask{ID: 3, Project: "shop", Result: "failed"}
+	history := ui.NewSignal(&dashboardHistory{latest: []localstate.ReleaseTask{task}})
+	app := open()
+	panel := ui.NewTester(func() { app.dashboardAttention(history) }, 1200, 360)
+	if err := panel.Click("关闭提醒"); err != nil {
+		t.Fatal(err)
+	}
+	if saved := app.store.Workspace(ctx); len(saved.DismissedReminders) != 2 {
+		t.Fatal("expected both dismissals to be saved before exiting")
+	}
+	panel.Close()
+	app.Close()
+	restarted := open()
+	defer restarted.Close()
+	reopened := ui.NewTester(func() { restarted.dashboardAttention(history) }, 1200, 360)
+	defer reopened.Close()
+	if _, visible := reopened.Find("关闭提醒"); visible {
+		t.Fatalf("dismissed reminders returned after restart: %v", reopened.Texts())
+	}
+	task.ID++
+	history.Set(&dashboardHistory{latest: []localstate.ReleaseTask{task}})
+	reopened.Frame()
+	if !reopened.HasText("发布失败 · shop") || reopened.HasText("vps1") {
+		t.Fatalf("expected only the new release: %v", reopened.Texts())
+	}
+	restarted.hosts.checks.Set(map[int64]hostObservation{host.ID: {host: host, result: hostcheck.Result{Status: hostcheck.DockerMissing}}})
+	reopened.Frame()
+	if !reopened.HasText("需要处理 · 2 项") || !reopened.HasText("vps1") {
+		t.Fatalf("new host issue was hidden: %v", reopened.Texts())
+	}
+}
+
+func TestDashboardDismissalSaveFailure(t *testing.T) {
+	for _, width := range []float32{390, 1200} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			app := New(t.Context())
+			app.compact.Set(width < 768)
+			store, err := localstate.Open(t.Context(), t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			app.store = store
+			if err := store.Close(); err != nil {
+				t.Fatal(err)
+			}
+			history := ui.NewSignal(&dashboardHistory{latestErr: errors.New("read failed")})
+			panel := ui.NewTester(func() {
+				app.operationFeedback()
+				app.dashboardAttention(history)
+			}, width, 480)
+			defer panel.Close()
+			if err := panel.Click("关闭提醒"); err != nil {
+				t.Fatal(err)
+			}
+			panel.Advance(300 * time.Millisecond)
+			message, found := panel.Find("已隐藏提醒，但保存失败。重启后可能再次显示。")
+			if !found || message.X < 0 || message.X+message.W > width || message.Y+message.H/2 < 238 || message.Y+message.H/2 > 242 {
+				t.Fatalf("missing or clipped save failure: %v %v", message, panel.Texts())
+			}
+			captureDesktopLayout(t, panel, fmt.Sprintf("dashboard-save-failure-%.0f.png", width))
+			if err := panel.Click("关闭提示"); err != nil || app.feedback.Get() != nil || panel.HasText("关闭提醒") {
+				t.Fatalf("dismissal failed: %v %v", err, panel.Texts())
+			}
+		})
+	}
+}
+
 func TestDashboardShowsReleaseFailureAndOpensDetails(t *testing.T) {
 	for _, width := range []float32{390, 1200} {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {

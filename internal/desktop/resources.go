@@ -38,13 +38,17 @@ func (a *App) restoreWorkspace(prefs localstate.Workspace) {
 		a.resources.width.Set(prefs.Width)
 	}
 	a.collapsed.Set(prefs.Collapsed)
+	a.dismissedReminders.Set(prefs.DismissedReminders)
 	a.hosts.detailID.Set(prefs.HostID)
 	a.containerHost.Set(prefs.ContainerHostID)
 	a.resources.projectID = prefs.ProjectID
 }
 
 func (a *App) workspace() localstate.Workspace {
-	return localstate.Workspace{Width: a.resources.width.Peek(), Collapsed: a.collapsed.Peek(), HostID: a.hosts.detailID.Peek(), ProjectID: a.resources.projectID, ContainerHostID: a.containerHost.Peek()}
+	return localstate.Workspace{
+		Width: a.resources.width.Peek(), Collapsed: a.collapsed.Peek(), HostID: a.hosts.detailID.Peek(),
+		ProjectID: a.resources.projectID, ContainerHostID: a.containerHost.Peek(), DismissedReminders: a.dismissedReminders.Peek(),
+	}
 }
 
 func (a *App) showResources() {

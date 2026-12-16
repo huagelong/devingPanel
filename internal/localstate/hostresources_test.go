@@ -1,6 +1,7 @@
 package localstate
 
 import (
+	"reflect"
 	"testing"
 	"time"
 )
@@ -34,7 +35,7 @@ func TestResourceHistoryUpgradeAndWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	if got := store.Workspace(ctx); got != prefs {
+	if got := store.Workspace(ctx); !reflect.DeepEqual(got, prefs) {
 		t.Fatalf("workspace after restart: %+v", got)
 	}
 	sample := HostResourceSample{CollectedAt: now, CPUPercent: 22, MemoryPercent: 64, ReceiveBytesPerSecond: 90, TransmitBytesPerSecond: 40, Disk: &DiskRates{Read: 0, Write: 512}}

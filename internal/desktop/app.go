@@ -3,6 +3,7 @@ package desktop
 import (
 	"context"
 	"log"
+	"maps"
 	"path/filepath"
 	"strconv"
 	"time"
@@ -69,6 +70,7 @@ type App struct {
 	confirmingExit          bool
 	containerUpdate         *ui.Signal[int]
 	feedback                *ui.Signal[*operationNotice]
+	dismissedReminders      *ui.Signal[map[string]bool]
 	containerOperation      *ui.Signal[string]
 	hostSnapshots           *ui.Signal[*map[int64]localstate.HostSnapshot]
 	projectStatuses         *ui.Signal[*projectListStatus]
@@ -100,6 +102,7 @@ func New(ctx context.Context) *App {
 		maintenanceBusy:         ui.NewSignal(false),
 		containerUpdate:         ui.NewSignal(0),
 		feedback:                ui.NewSignal[*operationNotice](nil),
+		dismissedReminders:      ui.NewSignalFunc(map[string]bool{}, maps.Equal),
 		containerOperation:      ui.NewSignal(""),
 		resourceScanGeneration:  ui.NewSignal(0),
 		resourceInterval:        ui.NewSignal(localstate.DefaultHostCollectionSeconds),

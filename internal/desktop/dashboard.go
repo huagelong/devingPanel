@@ -2,8 +2,10 @@ package desktop
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -154,10 +156,23 @@ func (a *App) dashboardFailureReason(task localstate.ReleaseTask) string {
 	return a.buildResultLabel(task)
 }
 
+func (a *App) saveDismissedReminders(dismissed map[string]bool) {
+	a.dismissedReminders.Set(dismissed)
+	if a.store == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(a.ctx, 500*time.Millisecond)
+	defer cancel()
+	if err := a.store.SaveWorkspace(ctx, a.workspace()); err != nil {
+		a.notify(a.t("已隐藏提醒，但保存失败。重启后可能再次显示。", "Reminders hidden but not saved. They may reappear after restart."), false)
+	}
+}
+
 func (a *App) dashboardAttention(result *ui.Signal[*dashboardHistory]) {
 	expanded := ui.NewSignal(false)
 	ui.Dynamic(func() {
 		type reminder struct {
+			key      string
 			priority int
 			failed   bool
 			name     string
@@ -169,7 +184,8 @@ func (a *App) dashboardAttention(result *ui.Signal[*dashboardHistory]) {
 			observation := a.currentHostObservation(host)
 			if observation.fingerprint || observation.message != "" ||
 				observation.result.Status != "" && observation.result.Status != "online" && observation.result.Status != hostcheck.Ready {
-				reminders = append(reminders, reminder{0, false, host.Name, func() string {
+				key := fmt.Sprintf("host/%s/%s/%t/%s", hostResourceSource(host), observation.result.Status, observation.fingerprint, observation.message)
+				reminders = append(reminders, reminder{key, 0, false, host.Name, func() string {
 					return a.hostObservationLabel(observation)
 				}, func() { a.openHostDetail(host.ID) }})
 			}
@@ -184,7 +200,8 @@ func (a *App) dashboardAttention(result *ui.Signal[*dashboardHistory]) {
 					if failed {
 						name = a.t("发布失败 · ", "Release failed · ") + task.Project
 					}
-					reminders = append(reminders, reminder{priority, failed, name, func() string {
+					key := fmt.Sprintf("release/%d/%s/%s/%d", task.ID, task.Result, task.Phase, count)
+					reminders = append(reminders, reminder{key, priority, failed, name, func() string {
 						var reason string
 						if failed {
 							reason = a.dashboardFailureReason(task)
@@ -199,16 +216,35 @@ func (a *App) dashboardAttention(result *ui.Signal[*dashboardHistory]) {
 				}
 			}
 		}
-		hasReadError := history != nil && history.latestErr != nil
+		hidden := a.dismissedReminders.Get()
+		reminders = slices.DeleteFunc(reminders, func(item reminder) bool { return hidden[item.key] })
+		readErrorKey := ""
+		if history != nil && history.latestErr != nil {
+			readErrorKey = fmt.Sprintf("read-error/%x", sha256.Sum256([]byte(history.latestErr.Error())))
+		}
+		hasReadError := readErrorKey != "" && !hidden[readErrorKey]
 		slices.SortStableFunc(reminders, func(left, right reminder) int { return right.priority - left.priority })
 		if len(reminders) == 0 && !hasReadError {
 			return
 		}
 		ui.Column().Style(panel, s.BorderColor(func() s.Color { t := a.theme.Get(); return t.Background.Mix(t.Warning, 0.48) }), s.Background(func() s.Color { t := a.theme.Get(); return t.Background.Mix(t.Warning, 0.06) })).Children(func() {
-			if len(reminders) > 1 || len(reminders) == 1 && (!reminders[0].failed || hasReadError) {
+			showTitle := len(reminders) > 1 || len(reminders) == 1 && (!reminders[0].failed || hasReadError)
+			a.toolIcon("close", "关闭提醒", "Dismiss reminders").Style(muted, s.Position(s.Absolute), s.Top(4), s.Right(4)).OnClick(func() {
+				dismissed := make(map[string]bool, len(hidden)+len(reminders)+1)
+				maps.Copy(dismissed, hidden)
+				for _, item := range reminders {
+					dismissed[item.key] = true
+				}
+				if hasReadError {
+					dismissed[readErrorKey] = true
+				}
+				expanded.Set(false)
+				a.saveDismissedReminders(dismissed)
+			})
+			if showTitle {
 				ui.Text(func() string {
 					return fmt.Sprintf(a.t("需要处理 · %d 项", "Needs attention · %d"), len(reminders))
-				}).Style(section)
+				}).Style(section, s.MarginRight(40))
 			}
 			columns := 1
 			if a.wide.Get() {
@@ -219,7 +255,11 @@ func (a *App) dashboardAttention(result *ui.Signal[*dashboardHistory]) {
 				visible = reminders
 			}
 			for i := 0; i < len(visible); i += columns {
-				ui.Row().Style(s.Gap(16), s.Align(s.Start)).Children(func() {
+				row := ui.Row().Style(s.Gap(16), s.Align(s.Start))
+				if !showTitle {
+					row.Style(s.MarginRight(40))
+				}
+				row.Children(func() {
 					for _, item := range visible[i:min(i+columns, len(visible))] {
 						tone := s.Palette.Warning
 						if item.failed {
@@ -243,7 +283,7 @@ func (a *App) dashboardAttention(result *ui.Signal[*dashboardHistory]) {
 			if hasReadError {
 				ui.Text(func() string {
 					return a.t("无法读取发布提醒，重新打开总览后再试。", "Could not read release reminders. Reopen the overview to retry.")
-				}).Style(muted)
+				}).Style(muted, s.MarginRight(40))
 			}
 			if len(reminders) > 4 {
 				ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {

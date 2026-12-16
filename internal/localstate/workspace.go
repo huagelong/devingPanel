@@ -9,6 +9,7 @@ type Workspace struct {
 	Width                              int
 	Collapsed                          bool
 	HostID, ProjectID, ContainerHostID int64
+	DismissedReminders                 map[string]bool `json:",omitempty"`
 }
 
 func (s *Store) Workspace(ctx context.Context) Workspace {
