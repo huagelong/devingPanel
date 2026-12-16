@@ -50,10 +50,15 @@ func TestRemainingCleanupTagsChecksOriginalImageAndReferences(t *testing.T) {
 	const absent, present = "example/qa:removed", "example/qa:remaining"
 	for _, test := range []struct {
 		name, image, containers, issue string
+		protected                      map[string]bool
 	}{
 		{name: "original unreferenced image", image: "sha256:original 1"},
 		{name: "tag points to a different image", image: "sha256:changed 1", issue: "cleanup-protected"},
-		{name: "image acquired another tag", image: "sha256:original 2", issue: "cleanup-protected"},
+		{name: "another tag must not block removal of this obsolete tag", image: "sha256:original 2"},
+		{name: "protected alias", image: "sha256:original 2", protected: map[string]bool{"docker.io/" + present: true}, issue: "cleanup-protected"},
+		{name: "retained sibling", image: "sha256:original 2", protected: map[string]bool{"sha256:original": true, "example/qa:new": true}},
+		{name: "retained sibling missing", image: "sha256:original 2", protected: map[string]bool{"sha256:original": true, "example/qa:missing": true}, issue: "cleanup-protected"},
+		{name: "invalid tag count", image: "sha256:original 0", issue: "cleanup-protected"},
 		{name: "image is referenced by a container", image: "sha256:original 1", containers: "abc\n", issue: "cleanup-protected"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -65,6 +70,8 @@ func TestRemainingCleanupTagsChecksOriginalImageAndReferences(t *testing.T) {
 					return []byte("image\n"), nil
 				case slices.Equal(args, []string{"docker", "image", "inspect", "--format", "{{.Id}} {{len .RepoTags}}", "--", present}):
 					return []byte(test.image + "\n"), nil
+				case slices.Equal(args, []string{"docker", "image", "inspect", "--format", "{{json .RepoTags}}", "--", "sha256:original"}):
+					return []byte(`["example/qa:remaining","example/qa:new"]`), nil
 				case slices.Equal(args, []string{"docker", "ps", "-aq", "--filter", "ancestor=sha256:original"}):
 					return []byte(test.containers), nil
 				default:
@@ -72,10 +79,13 @@ func TestRemainingCleanupTagsChecksOriginalImageAndReferences(t *testing.T) {
 					return nil, nil
 				}
 			}
-			got, issue := remainingCleanupTags([]string{absent, present}, evidence, run)
-			var want []string
+			if test.protected == nil {
+				test.protected = map[string]bool{}
+			}
+			got, issue := remainingCleanupTags([]string{absent, present}, evidence, test.protected, run)
+			var want []dockerImage
 			if test.issue == "" {
-				want = []string{present}
+				want = []dockerImage{{ID: "sha256:original", Repository: "example/qa", Tag: "remaining"}}
 			}
 			if issue != test.issue || !slices.Equal(got, want) {
 				t.Fatalf("got tags %v, issue %q, want %v and %q", got, issue, want, test.issue)

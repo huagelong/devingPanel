@@ -127,7 +127,7 @@ func TestReleaseHistoryDetailSheet(t *testing.T) {
 	for _, width := range []int{1200, 390} {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
 			a := New(t.Context())
-			task := localstate.ReleaseTask{ID: 3, Project: "devinggo", Tag: "release-detail", Host: "vps1", Result: "healthy"}
+			task := localstate.ReleaseTask{ID: 3, Project: "devinggo", Tag: "release-detail", Host: "vps1", Result: "healthy", Cleanup: "untagged"}
 			tester := ui.NewTester(func() {
 				ui.Button("详情").OnClick(func() { a.release.historyDetails.Set(task.ID) })
 				a.releaseHistorySheet(func(id int64) {
@@ -146,7 +146,7 @@ func TestReleaseHistoryDetailSheet(t *testing.T) {
 				t.Fatalf("unexpected opening position: %v", moving)
 			}
 			tester.Advance(220 * time.Millisecond)
-			for _, label := range []string{"发布详情", task.Project, task.Tag, "1/1 台通过健康检查", "目标主机（1 台）", task.Host, "构建日志", "关闭"} {
+			for _, label := range []string{"发布详情", task.Project, task.Tag, "1/1 台通过健康检查", "目标主机（1 台）", task.Host, "镜像标签已删除，无法回滚。", "构建日志", "关闭"} {
 				bounds, found := tester.Find(label)
 				if !found || bounds.X < float32(max(0, width-672)) || bounds.X+bounds.W > float32(width)+1 {
 					t.Fatalf("%s outside the right-side panel: %v", label, bounds)

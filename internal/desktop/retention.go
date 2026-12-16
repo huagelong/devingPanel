@@ -45,13 +45,6 @@ func verifyReleaseCleanup(ctx context.Context, store *localstate.Store, task loc
 	}
 	defer disconnect()
 	if resume {
-		shared, err := store.ReleaseImagesShared(ctx, task.ID, evidence.DockerID)
-		if err != nil {
-			return "database"
-		}
-		if shared {
-			return "cleanup-protected"
-		}
 		if issue := resumeReleaseCleanup(ctx, store, task, evidence, client); issue != "" {
 			return issue
 		}
@@ -126,7 +119,7 @@ func (a *App) retentionPanel() {
 	ui.Column().Style(panel, s.Gap(16), s.Padding(24)).Children(func() {
 		ui.Text(func() string { return a.t("发布保留策略", "Release retention") }).Style(section)
 		ui.Text(func() string {
-			return a.t("按项目和主机保留已完成版本。当前运行版本和可回滚版本受保护。", "Keep completed versions per project and host. Running versions and rollback materials are protected.")
+			return a.t("每个项目在每台主机上分别保留最近的可回滚版本。超出保留数的镜像标签，如无容器引用，可在镜像页删除。", "Keep the latest rollback versions per project and host. In Images, you can delete older tags if no container uses the image.")
 		}).Style(muted, settingsDivider)
 		ui.Dynamic(func() {
 			custom := a.t("自定义", "Custom")
@@ -258,7 +251,7 @@ func (a *App) previewCleanup() {
 		var candidates []localstate.RetentionVersion
 		protected := 0
 		for _, version := range versions {
-			if version.Rank <= count || !version.HasMaterials || version.Cleanup != "" {
+			if !version.CleanupEligible(count) {
 				protected++
 				continue
 			}
@@ -308,7 +301,7 @@ func (a *App) finishCleanupPreview(tasks []localstate.ReleaseTask, message strin
 }
 
 func previewReleaseVersion(ctx context.Context, store *localstate.Store, version localstate.RetentionVersion, hosts []localstate.Host) bool {
-	plan, issue := prepareRollback(ctx, store, version.ReleaseTask, hosts)
+	plan, issue := prepareReleasePlan(ctx, store, version.ReleaseTask, hosts, version.Cleanup == "untagged")
 	if issue != "" {
 		return false
 	}
@@ -317,7 +310,8 @@ func previewReleaseVersion(ctx context.Context, store *localstate.Store, version
 		return false
 	}
 	defer disconnect()
-	return checkCleanupReferences(client, plan)
+	_, ok := checkCleanupReferences(ctx, store, client, plan, version.ReleaseTask)
+	return ok
 }
 
 type cleanupOutcome uint8
@@ -334,22 +328,15 @@ func cleanReleaseVersion(ctx context.Context, store *localstate.Store, version l
 	if err != nil {
 		return cleanupRetry
 	}
-	if count < 1 || version.Rank <= count || version.Cleanup != "" || !version.HasMaterials {
+	if !version.CleanupEligible(count) {
 		return cleanupSkipped
 	}
 	source := version.ReleaseTask
-	plan, issue := prepareRollback(ctx, store, source, hosts)
+	plan, issue := prepareReleasePlan(ctx, store, source, hosts, source.Cleanup == "untagged")
 	if issue != "" {
 		if issue == "database" {
 			return cleanupRetry
 		}
-		return cleanupSkipped
-	}
-	sharedImages, err := store.ReleaseImagesShared(ctx, source.ID, plan.evidence.DockerID)
-	if err != nil {
-		return cleanupRetry
-	}
-	if sharedImages {
 		return cleanupSkipped
 	}
 	client, disconnect, issue := connectReleaseMaterials(ctx, store, &plan, source)
@@ -360,9 +347,6 @@ func cleanReleaseVersion(ctx context.Context, store *localstate.Store, version l
 		return cleanupSkipped
 	}
 	defer disconnect()
-	if !checkCleanupReferences(client, plan) {
-		return cleanupSkipped
-	}
 	files, err := sftp.NewClient(client)
 	if err != nil {
 		return cleanupRetry
@@ -375,13 +359,15 @@ func cleanReleaseVersion(ctx context.Context, store *localstate.Store, version l
 		!strings.HasPrefix(filepath.Base(source.Archive), "release-") || filepath.Ext(source.Archive) != ".tar" {
 		return cleanupSkipped
 	}
+	tags, ok := checkCleanupReferences(ctx, store, client, plan, source)
+	if !ok {
+		return cleanupSkipped
+	}
 	if err := store.BeginCleanup(ctx, source.ID); err != nil {
 		return cleanupRetry
 	}
-	for _, tag := range source.Images {
-		if _, err := remoteCommand(client, "docker", "image", "rm", "--", tag); err != nil {
-			return cleanupPending
-		}
+	if !removeReleaseTags(ctx, store, plan.evidence.DockerID, source.ID, tags, run) {
+		return cleanupPending
 	}
 	for _, name := range paths {
 		if err := files.Remove(name); err != nil {
@@ -408,28 +394,24 @@ func cleanReleaseVersion(ctx context.Context, store *localstate.Store, version l
 	return cleanupComplete
 }
 
-func checkCleanupReferences(client *ssh.Client, plan rollbackPlan) bool {
+func checkCleanupReferences(ctx context.Context, store *localstate.Store, client *ssh.Client, plan rollbackPlan, source localstate.ReleaseTask) ([]dockerImage, bool) {
 	directories, err := remoteCommand(client, "docker", "ps", "-a", "--filter",
 		"label=com.docker.compose.project="+plan.evidence.ProjectKey, "--format", `{{.Label "com.docker.compose.project.working_dir"}}`)
 	if err != nil || len(strings.Fields(string(directories))) == 0 {
-		return false
+		return nil, false
 	}
 	for _, directory := range strings.Split(strings.TrimSpace(string(directories)), "\n") {
 		if strings.TrimSpace(directory) == plan.evidence.Directory {
-			return false
+			return nil, false
 		}
 	}
-	for _, imageID := range plan.evidence.ServiceImages {
-		containers, err := remoteCommand(client, "docker", "ps", "-aq", "--filter", "ancestor="+imageID)
-		if err != nil || len(strings.TrimSpace(string(containers))) != 0 {
-			return false
-		}
-		tags, err := remoteCommand(client, "docker", "image", "inspect", "--format", "{{len .RepoTags}}", "--", imageID)
-		if err != nil || strings.TrimSpace(string(tags)) != "1" {
-			return false
-		}
+	protected, err := store.ProtectedImageReferences(ctx, plan.evidence.DockerID, 0)
+	if err != nil {
+		return nil, false
 	}
-	return true
+	run := func(args ...string) ([]byte, error) { return remoteCommand(client, args...) }
+	tags, issue := remainingCleanupTags(source.Images, plan.evidence, protected, run)
+	return tags, issue == "" && (plan.untagged || len(tags) == len(source.Images))
 }
 
 func remainingCleanupTree(files *sftp.Client, plan rollbackPlan) ([]string, []string, bool, bool) {

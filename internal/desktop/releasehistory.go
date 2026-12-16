@@ -255,6 +255,10 @@ func (a *App) releaseHistoryHost(task localstate.ReleaseTask) {
 			ui.Text(func() string { return a.t("回滚记录", "Rollback") }).Style(muted)
 		}
 		switch task.Cleanup {
+		case "untagged":
+			ui.Text(func() string {
+				return a.t("镜像标签已删除，无法回滚。", "The image tag was deleted. Rollback is unavailable.")
+			}).Style(muted)
 		case "cleaned":
 			ui.Text(func() string { return a.t("版本材料已清理", "Version files cleaned up") }).Style(muted)
 		case "unknown":
@@ -303,11 +307,11 @@ func (a *App) releaseHistoryHost(task localstate.ReleaseTask) {
 					return hostRemoved() || task.Cleanup != "" || !archiveAvailable || a.releaseWorkInProgress()
 				}).
 				OnClick(func() { a.requestRollback(task) })
-			if !task.HasMaterials {
+			if task.Cleanup == "" && !task.HasMaterials {
 				ui.Text(func() string {
 					return a.t("此记录缺少可校验的版本材料。", "This record has no verifiable rollback files.")
 				}).Style(muted)
-			} else if !archiveAvailable {
+			} else if task.Cleanup == "" && !archiveAvailable {
 				ui.Text(func() string {
 					return a.t("本机镜像归档不可用，无法回滚。", "Rollback is unavailable because the local image archive is missing or unreadable.")
 				}).Style(muted)

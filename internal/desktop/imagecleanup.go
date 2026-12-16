@@ -100,6 +100,10 @@ func (a *App) requestImageCleanup(host localstate.Host, inventory *containerInve
 	a.confirmImageCleanup(host, imageCleanupPlan{instance: inventory.instance, dangling: ids}, options)
 }
 
+func (a *App) imageDeletionWarning() string {
+	return a.t("只删除所选标签。对应的发布记录会保留，但无法再回滚。没有其他引用时，Docker 会删除镜像。", "Only selected tags will be removed. Affected releases stay in history but cannot be rolled back. Docker removes the image if no other references remain.")
+}
+
 func (a *App) requestTagCleanup(host localstate.Host, instance string, images []dockerImage) {
 	if len(images) == 0 || a.containerBusy.Get() || a.releaseWorkInProgress() {
 		return
@@ -116,7 +120,7 @@ func (a *App) requestTagCleanup(host localstate.Host, instance string, images []
 	options := mygo.MessageOptions{
 		Title:   a.t("批量删除未使用的镜像？", "Delete selected unused images?"),
 		Message: environmentHostLabel(host) + "\n" + fmt.Sprintf(a.t("待删除标签 · %d 个", "Tags to delete · %d"), len(images)),
-		Detail:  strings.Join(refs, "\n") + "\n\n" + a.t("只删除所选标签。镜像没有其他引用时，Docker 会移除镜像。", "Only selected tags will be removed. Docker removes an image when it has no other references."),
+		Detail:  strings.Join(refs, "\n") + "\n\n" + a.imageDeletionWarning(),
 		Buttons: []string{a.t("取消", "Cancel"), a.t("确认删除", "Confirm deletion")}, DestructiveButtons: []int{1},
 	}
 	a.confirmImageCleanup(host, imageCleanupPlan{instance: instance, tags: images}, options)
@@ -173,19 +177,24 @@ func cleanHostImages(ctx context.Context, store *localstate.Store, host localsta
 	if err != nil || current != plan.instance {
 		return imageCleanupResult{}
 	}
-	references := func() (map[string]bool, error) { return store.ProtectedImageReferences(ctx) }
+	references := func() (map[string]bool, error) { return store.ProtectedImageReferences(ctx, current, 0) }
 	run := func(args ...string) ([]byte, error) { return remoteCommand(client, args...) }
 	if len(plan.tags) > 0 {
-		return removeImageTags(plan.tags, references, run)
+		return removeImageTags(plan.tags, references, run, func(ref string) error {
+			return store.RecordRemovedImageTag(ctx, current, imageTagAliases(ref))
+		})
 	}
 	return removeDanglingImages(plan.dangling, references, run)
 }
 
-func removeImageTags(images []dockerImage, references func() (map[string]bool, error), run func(...string) ([]byte, error)) imageCleanupResult {
+func removeImageTags(images []dockerImage, references func() (map[string]bool, error), run func(...string) ([]byte, error), record func(string) error) imageCleanupResult {
 	var result imageCleanupResult
 	for _, image := range images {
 		switch deleteImageTag(image, references, run) {
 		case "success":
+			if err := record(image.reference()); err != nil {
+				return result
+			}
 			result.removed++
 		case "changed", "protected":
 			result.skipped++

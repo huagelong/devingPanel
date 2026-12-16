@@ -166,13 +166,21 @@ func TestRemoveImageTagsRechecksEachTag(t *testing.T) {
 		}
 		return nil, nil
 	}
-	result := removeImageTags(images, refs, run)
+	var recorded []string
+	record := func(tag string) error {
+		recorded = append(recorded, tag)
+		return nil
+	}
+	result := removeImageTags(images, refs, run, record)
+	if !slices.Equal(recorded, removed) {
+		t.Fatalf("recorded %v but only removed %v", recorded, removed)
+	}
 	if result.removed != 2 || result.skipped != 3 || !slices.Equal(removed, []string{"web:old", "web:other"}) {
 		t.Fatalf("unexpected deletion: %v, %+v", removed, result)
 	}
 	for _, protected := range []map[string]bool{nil, {id: true}} {
 		refs := func() (map[string]bool, error) { return protected, nil }
-		if result := removeImageTags(images[:1], refs, run); result.removed != 0 || len(removed) != 2 {
+		if result := removeImageTags(images[:1], refs, run, record); result.removed != 0 || len(removed) != 2 {
 			t.Fatalf("deleted tag despite missing history or protected image ID: %v", removed)
 		}
 	}
@@ -204,15 +212,36 @@ func disposableDockerImage(t *testing.T) string {
 
 func TestBatchImageTagsDocker(t *testing.T) {
 	id := disposableDockerImage(t)
+	ctx := t.Context()
+	store, err := localstate.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
 	repo := "devingpanel-test/cleanup-" + strings.ToLower(rand.Text())
 	var images []dockerImage
-	for _, tag := range []string{"first", "second", "keep"} {
+	for _, tag := range []string{"first", "second", "third", "keep-1", "keep-2", "keep-3"} {
 		image := dockerImage{ID: id, Repository: repo, Tag: tag}
 		ref := image.reference()
 		if err := exec.CommandContext(t.Context(), "docker", "image", "tag", id, ref).Run(); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { exec.Command("docker", "image", "rm", "--no-prune", "--", ref).Run() })
+		task, err := store.CreateReleaseTask(ctx, localstate.ReleaseTask{
+			ProjectID: 1, HostID: 1, Tag: tag, Images: []string{"docker.io/" + ref}, Result: "healthy",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.SetReleaseRemote(ctx, task.ID, localstate.Host{ID: 1}, "qa", "/release/"+tag); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.SaveReleaseEvidence(ctx, task.ID, "test-engine", map[string]string{"web": id}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.SaveReleaseMaterials(ctx, task.ID, localstate.ReleaseMaterials{ArchiveDigest: "test"}); err != nil {
+			t.Fatal(err)
+		}
 		images = append(images, image)
 	}
 	run := func(args ...string) ([]byte, error) {
@@ -221,13 +250,35 @@ func TestBatchImageTagsDocker(t *testing.T) {
 		}
 		return exec.CommandContext(t.Context(), args[0], args[1:]...).Output()
 	}
-	refs := func() (map[string]bool, error) { return map[string]bool{}, nil }
-	if got := removeImageTags(images[:2], refs, run); got.removed != 2 {
+	refs := func() (map[string]bool, error) {
+		return store.ProtectedImageReferences(ctx, "test-engine", 0)
+	}
+	versions, err := store.RetentionVersions(ctx)
+	if err != nil || len(versions) != 6 || !versions[3].CleanupEligible(3) || versions[2].CleanupEligible(3) {
+		t.Fatalf("wrong release selection: %v, %v", versions, err)
+	}
+	if err := store.BeginCleanup(ctx, versions[3].ID); err != nil {
+		t.Fatal(err)
+	}
+	if !removeReleaseTags(ctx, store, "test-engine", versions[3].ID, images[2:3], run) {
+		t.Fatal("release cleanup could not remove expired tag")
+	}
+	if err := store.FinishCleanup(ctx, versions[3].ID); err != nil {
+		t.Fatal(err)
+	}
+	record := func(ref string) error { return store.RecordRemovedImageTag(ctx, "test-engine", imageTagAliases(ref)) }
+	if got := removeImageTags([]dockerImage{images[0], images[1], images[3]}, refs, run, record); got.removed != 2 || got.skipped != 1 {
 		t.Fatalf("batch tag deletion failed: %+v", got)
 	}
-	out, err := run("docker", "image", "inspect", "--format", "{{.Id}} {{len .RepoTags}}", "--", images[2].reference())
-	if err != nil || strings.TrimSpace(string(out)) != id+" 1" {
-		t.Fatalf("unselected tag must remain as the only tag: %s, %v", out, err)
+	for _, image := range images[3:] {
+		out, err := run("docker", "image", "inspect", "--format", "{{.Id}} {{len .RepoTags}}", "--", image.reference())
+		if err != nil || strings.TrimSpace(string(out)) != id+" 3" {
+			t.Fatalf("only the latest three tags should remain: %s, %v", out, err)
+		}
+	}
+	history, err := store.ReadReleaseTasks(ctx)
+	if err != nil || len(history) != 6 || history[3].Cleanup != "cleaned" || history[4].Cleanup != "untagged" || history[5].Cleanup != "untagged" {
+		t.Fatalf("wrong release cleanup history: %v, %v", history, err)
 	}
 }
 
@@ -259,7 +310,7 @@ func TestDanglingImageDocker(t *testing.T) {
 	if err := store.SaveReleaseEvidence(ctx, task.ID, "engine-1", map[string]string{"web": id}); err != nil {
 		t.Fatal(err)
 	}
-	refs := func() (map[string]bool, error) { return store.ProtectedImageReferences(ctx) }
+	refs := func() (map[string]bool, error) { return store.ProtectedImageReferences(ctx, "engine-1", 0) }
 	if removeDanglingImages([]string{id}, refs, run).skipped != 1 {
 		t.Fatal("release protection did not skip test image")
 	}

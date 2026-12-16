@@ -40,6 +40,10 @@ func (s *Store) PendingCleanupMaterials(ctx context.Context, taskID int64) (Rele
 	return s.releaseMaterials(ctx, taskID, "unknown")
 }
 
+func (s *Store) UntaggedReleaseMaterials(ctx context.Context, taskID int64) (ReleaseMaterials, error) {
+	return s.releaseMaterials(ctx, taskID, "untagged")
+}
+
 func (s *Store) releaseMaterials(ctx context.Context, taskID int64, cleanup string) (ReleaseMaterials, error) {
 	rows, err := s.db.Query(ctx, `SELECT files,archive_digest FROM release_materials
 		LEFT JOIN release_cleanup USING (task_id) WHERE task_id=? AND coalesce(state,'')=?`, taskID, cleanup)

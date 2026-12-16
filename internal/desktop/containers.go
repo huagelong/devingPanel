@@ -36,6 +36,7 @@ type containerInventory struct {
 	instance           string
 	cleanupUnavailable bool
 	imageProtection    map[string]bool
+	retainedTagIDs     map[string]bool
 	usedImages         map[string]bool
 	usage              map[string]dockerContainerUsage
 	status             hostcheck.Status
@@ -75,11 +76,13 @@ func readContainerInventory(ctx context.Context, store *localstate.Store, host l
 		if err != nil || !decodeDockerRows(images, &inventory.images) {
 			return containerInventory{err: "images"}
 		}
-		inventory.imageProtection, _ = store.ProtectedImageReferences(ctx)
 		inventory.usedImages = readUsedImages(client, inventory.containers)
 		inventory.cleanupUnavailable = !inventory.addDanglingImages(func(args ...string) ([]byte, error) { return remoteCommand(client, args...) })
 		if len(inventory.images) > 0 {
 			inventory.instance, _ = dockerCleanupInstance(client)
+			inventory.imageProtection, _ = store.ProtectedImageReferences(ctx, inventory.instance, 0)
+		} else {
+			inventory.imageProtection = map[string]bool{}
 		}
 		return inventory
 	}
@@ -228,7 +231,9 @@ func (a *App) containerInventoryView(selectedHost func() localstate.Host, result
 					ui.Row().Style(s.Gap(12), s.Wrap(true), s.Padding(16), s.Align(s.Center)).Children(func() {
 						ui.Column().Style(s.Grow(1), s.Basis(320), s.MinWidth(0), s.Gap(6)).Children(func() {
 							ui.Text(a.t("镜像", "Images")).Style(section)
-							ui.Text(a.t("勾选未使用的镜像可批量删除标签。没有标签的镜像可用「清理悬空镜像」处理。", "Select unused images to delete their tags. Use Prune dangling images for untagged images.")).Style(muted)
+							ui.Text(func() string {
+								return fmt.Sprintf(a.t("每个项目在此主机保留最近 %s 个可回滚版本。勾选未使用的标签可批量删除。", "Each project keeps its latest %s rollback versions on this host. Select unused tags to delete them."), a.retention.count.Get())
+							}).Style(muted)
 						})
 						a.toolIcon("clean", "清理悬空镜像", "Prune dangling images").
 							Disabled(func() bool { return inventory.updating() || a.containerBusy.Get() || a.releaseWorkInProgress() }).
@@ -246,6 +251,12 @@ func (a *App) containerInventoryView(selectedHost func() localstate.Host, result
 }
 
 func (a *App) filteredImageList(inventory *containerInventory, host localstate.Host, query *ui.Signal[string], filter *ui.Signal[int]) {
+	inventory.retainedTagIDs = make(map[string]bool)
+	for _, image := range inventory.images {
+		if !image.untagged() && protectedImageTag(inventory.imageProtection, image.reference()) {
+			inventory.retainedTagIDs[image.ID] = true
+		}
+	}
 	ui.Column().Style(s.Padding(0, 16, 12), s.Gap(8)).Children(func() {
 		a.inventorySearch(query, func() string { return a.t("搜索镜像名、标签或 ID", "Search image name, tag or ID") })
 		labels := []string{a.t("全部", "All"), a.t("已引用", "Referenced"), a.t("未使用", "Unused"), a.t("悬空", "Dangling"), a.t("其他", "Other")}
@@ -255,7 +266,7 @@ func (a *App) filteredImageList(inventory *containerInventory, host localstate.H
 		for index, image := range inventory.images {
 			category := 4
 			switch {
-			case inventory.usedImages[image.ID] || protectedImageID(inventory.imageProtection, image.ID) || inventory.imageProtection[image.reference()]:
+			case inventory.usedImages[image.ID] || inventory.releaseProtects(image):
 				category = 1
 			case image.untagged():
 				category = 3
@@ -433,7 +444,7 @@ func (a *App) containerInventoryRows(inventory *containerInventory, images bool,
 	var rows [][]string
 	var selection []*ui.Signal[bool]
 	if images {
-		labels = []string{a.t("仓库名与标签", "Repository and tag"), a.t("大小", "Size"), a.t("创建时间", "Created"), a.t("未使用标记", "Usage")}
+		labels = []string{a.t("仓库名与标签", "Repository and tag"), a.t("大小", "Size"), a.t("创建时间", "Created"), a.t("使用状态", "Usage")}
 		selection = make([]*ui.Signal[bool], len(inventory.images))
 		for i, image := range inventory.images {
 			reason := a.imageProtectionReason(image, inventory)

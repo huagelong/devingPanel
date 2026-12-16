@@ -9,6 +9,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -44,10 +45,6 @@ func resumeReleaseCleanup(ctx context.Context, store *localstate.Store, task loc
 	if issue := checkCleanupDocker(evidence, nil, run); issue != "" {
 		return issue
 	}
-	tags, issue := remainingCleanupTags(task.Images, evidence, run)
-	if issue != "" {
-		return issue
-	}
 	files, err := sftp.NewClient(client)
 	if err != nil {
 		return "cleanup-unknown"
@@ -61,10 +58,16 @@ func resumeReleaseCleanup(ctx context.Context, store *localstate.Store, task loc
 	if issue != "" {
 		return issue
 	}
-	for _, tag := range tags {
-		if _, err := run("docker", "image", "rm", "--", tag); err != nil {
-			return "cleanup-unknown"
-		}
+	protected, err := store.ProtectedImageReferences(ctx, evidence.DockerID, task.ID)
+	if err != nil {
+		return "database"
+	}
+	tags, issue := remainingCleanupTags(task.Images, evidence, protected, run)
+	if issue != "" {
+		return issue
+	}
+	if !removeReleaseTags(ctx, store, evidence.DockerID, task.ID, tags, run) {
+		return "cleanup-unknown"
 	}
 	for _, target := range targets {
 		if err := files.Remove(target); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -84,9 +87,22 @@ func resumeReleaseCleanup(ctx context.Context, store *localstate.Store, task loc
 	return ""
 }
 
-func remainingCleanupTags(tags []string, evidence localstate.ReleaseEvidence, run func(...string) ([]byte, error)) ([]string, string) {
+func removeReleaseTags(ctx context.Context, store *localstate.Store, dockerID string, taskID int64, tags []dockerImage, run func(...string) ([]byte, error)) bool {
+	references := func() (map[string]bool, error) { return store.ProtectedImageReferences(ctx, dockerID, taskID) }
+	for _, image := range tags {
+		if deleteImageTag(image, references, run) != "success" {
+			return false
+		}
+		if err := store.RecordRemovedImageTag(ctx, dockerID, imageTagAliases(image.reference())); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func remainingCleanupTags(tags []string, evidence localstate.ReleaseEvidence, protected map[string]bool, run func(...string) ([]byte, error)) ([]dockerImage, string) {
 	imageIDs := slices.Collect(maps.Values(evidence.ServiceImages))
-	var remaining []string
+	var remaining []dockerImage
 	for _, tag := range tags {
 		matches, err := run("docker", "image", "ls", "-q", "--filter", "reference="+tag)
 		if err != nil {
@@ -100,7 +116,16 @@ func remainingCleanupTags(tags []string, evidence localstate.ReleaseEvidence, ru
 			return nil, "cleanup-unknown"
 		}
 		id, tagCount, valid := strings.Cut(strings.TrimSpace(string(identity)), " ")
-		if !valid || tagCount != "1" || !slices.Contains(imageIDs, id) {
+		count, err := strconv.Atoi(tagCount)
+		separator := strings.LastIndexByte(tag, ':')
+		if !valid || err != nil || count < 1 || !slices.Contains(imageIDs, id) || separator <= strings.LastIndexByte(tag, '/') || separator == len(tag)-1 {
+			return nil, "cleanup-protected"
+		}
+		allowed, err := canRemoveImageTag(protected, id, tag, run)
+		if err != nil {
+			return nil, "cleanup-unknown"
+		}
+		if !allowed {
 			return nil, "cleanup-protected"
 		}
 		containers, err := run("docker", "ps", "-aq", "--filter", "ancestor="+id)
@@ -110,7 +135,7 @@ func remainingCleanupTags(tags []string, evidence localstate.ReleaseEvidence, ru
 		if strings.TrimSpace(string(containers)) != "" {
 			return nil, "cleanup-protected"
 		}
-		remaining = append(remaining, tag)
+		remaining = append(remaining, dockerImage{ID: id, Repository: tag[:separator], Tag: tag[separator+1:]})
 	}
 	return remaining, ""
 }

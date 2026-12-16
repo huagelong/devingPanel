@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -49,15 +50,68 @@ func (image dockerImage) reference() string {
 	return image.Repository + ":" + image.Tag
 }
 
+func imageTagAliases(ref string) []string {
+	canonical := canonicalArchiveTag(ref)
+	name, ok := strings.CutPrefix(canonical, "docker.io/")
+	if !ok {
+		return []string{ref}
+	}
+	aliases := []string{canonical, "index.docker.io/" + name}
+	if canonicalArchiveTag(name) == canonical {
+		aliases = append(aliases, name)
+	}
+	if short, ok := strings.CutPrefix(name, "library/"); ok && !strings.Contains(short, "/") {
+		aliases = append(aliases, short, "docker.io/"+short, "index.docker.io/"+short)
+	}
+	return aliases
+}
+
+func protectedImageTag(protected map[string]bool, ref string) bool {
+	for _, alias := range imageTagAliases(ref) {
+		if protected[alias] {
+			return true
+		}
+	}
+	return false
+}
+
+func (inventory *containerInventory) releaseProtects(image dockerImage) bool {
+	return protectedImageTag(inventory.imageProtection, image.reference()) ||
+		protectedImageID(inventory.imageProtection, image.ID) && (image.untagged() || !inventory.retainedTagIDs[image.ID])
+}
+
+func canRemoveImageTag(protected map[string]bool, id, ref string, run func(...string) ([]byte, error)) (bool, error) {
+	if protected == nil || protectedImageTag(protected, ref) {
+		return false, nil
+	}
+	if !protectedImageID(protected, id) {
+		return true, nil
+	}
+	data, err := run("docker", "image", "inspect", "--format", "{{json .RepoTags}}", "--", id)
+	if err != nil {
+		return false, err
+	}
+	var tags []string
+	if err := json.Unmarshal(data, &tags); err != nil {
+		return false, err
+	}
+	for _, tag := range tags {
+		if protectedImageTag(protected, tag) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (a *App) imageProtectionReason(image dockerImage, inventory *containerInventory) string {
 	reason := ""
 	switch {
 	case inventory.imageProtection == nil || inventory.usedImages == nil:
 		reason = a.t("无法确认镜像引用", "Image references could not be checked")
-	case protectedImageID(inventory.imageProtection, image.ID) || inventory.imageProtection[image.reference()]:
-		reason = a.t("发布记录引用", "Referenced by a release")
 	case inventory.usedImages[image.ID]:
 		reason = a.t("容器正在引用", "Referenced by a container")
+	case inventory.releaseProtects(image):
+		reason = a.t("发布保护中", "Protected by a release")
 	case image.untagged():
 		reason = a.t("悬空镜像", "Dangling image")
 	case image.Repository == "<none>" || image.Tag == "<none>" || image.Repository == "" || image.Tag == "":
@@ -156,7 +210,7 @@ func (a *App) requestImageDeletion(host localstate.Host, instance string, image 
 	options := mygo.MessageOptions{
 		Parent: a.window, Title: a.t("删除镜像？", "Delete image?"),
 		Message: environmentHostLabel(host) + "\n" + ref,
-		Detail:  a.t("将移除这个镜像标签。镜像没有其他引用时，Docker 会移除镜像。", "This removes this image tag. Docker removes the image when it has no other references."),
+		Detail:  a.imageDeletionWarning(),
 		Buttons: []string{a.t("取消", "Cancel"), a.t("删除", "Delete")}, DefaultButton: 0, CancelButton: 0,
 		DestructiveButtons: []int{1},
 	}
@@ -172,7 +226,11 @@ func deleteImageTag(image dockerImage, references func() (map[string]bool, error
 	if err != nil || protected == nil {
 		return "failed"
 	}
-	if protectedImageID(protected, image.ID) || protected[ref] {
+	allowed, err := canRemoveImageTag(protected, image.ID, ref, run)
+	if err != nil {
+		return "failed"
+	}
+	if !allowed {
 		return "protected"
 	}
 	containers, err := run("docker", "container", "ls", "--all", "--quiet", "--filter", "ancestor="+image.ID)

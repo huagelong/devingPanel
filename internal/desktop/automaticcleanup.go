@@ -78,7 +78,7 @@ func runAutomaticCleanup(ctx context.Context, store *localstate.Store, hosts []l
 		if ctx.Err() != nil {
 			return count, cleaned, pending, true
 		}
-		if version.Rank <= count || !version.HasMaterials || version.Cleanup != "" {
+		if !version.CleanupEligible(count) {
 			continue
 		}
 		switch cleanReleaseVersion(ctx, store, version, hosts) {

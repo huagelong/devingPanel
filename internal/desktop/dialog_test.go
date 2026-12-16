@@ -144,7 +144,7 @@ func TestImageCleanupKeepsWarningVisible(t *testing.T) {
 	app.requestTagCleanup(localstate.Host{Name: "web-1", Address: "192.0.2.1", Port: 22}, "test", images)
 	tester.Frame()
 	tester.Advance(300 * time.Millisecond)
-	warning := "只删除所选标签。镜像没有其他引用时，Docker 会移除镜像。"
+	warning := "只删除所选标签。对应的发布记录会保留，但无法再回滚。没有其他引用时，Docker 会删除镜像。"
 	before, found := tester.Find(warning)
 	button, hasButton := tester.Find("确认删除")
 	if !found || !hasButton || before.Y < 0 || before.Y+before.H > button.Y || button.Y+button.H > 560 {

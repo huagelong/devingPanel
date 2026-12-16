@@ -163,6 +163,11 @@ func Open(ctx context.Context, directory string) (*Store, error) {
 				INSERT INTO release_events(task_id,recorded_at,phase,result)
 				VALUES(NEW.task_id,strftime('%Y-%m-%d %H:%M:%S','now','localtime'),'cleanup','unknown');
 			END`},
+		{SQL: `CREATE TRIGGER IF NOT EXISTS release_cleanup_after_untagging
+			AFTER UPDATE OF state ON release_cleanup WHEN OLD.state='untagged' AND NEW.state='unknown' BEGIN
+				INSERT INTO release_events(task_id,recorded_at,phase,result)
+				VALUES(NEW.task_id,strftime('%Y-%m-%d %H:%M:%S','now','localtime'),'cleanup','unknown');
+			END`},
 		{SQL: `CREATE TRIGGER IF NOT EXISTS release_cleanup_finished
 			AFTER UPDATE OF state ON release_cleanup WHEN OLD.state='unknown' AND NEW.state='cleaned' BEGIN
 				INSERT INTO release_events(task_id,recorded_at,phase,result)

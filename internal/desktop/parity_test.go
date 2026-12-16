@@ -196,11 +196,11 @@ func TestBatchImageSelection(t *testing.T) {
 			host := localstate.Host{Name: "web-1", Address: "203.0.113.10", Port: 22}
 			shared := "sha256:" + strings.Repeat("a", 64)
 			inventory := &containerInventory{
-				instance: "engine", imageProtection: map[string]bool{"web:v1": true}, usedImages: map[string]bool{"used": true},
+				instance: "engine", imageProtection: map[string]bool{"docker.io/library/web:v1": true, shared: true}, usedImages: map[string]bool{"used": true},
 				images: []dockerImage{
 					{ID: shared, Repository: "worker", Tag: "old", Size: "96 MB", CreatedAt: "7 天前"},
 					{ID: shared, Repository: "worker", Tag: "previous", Size: "96 MB", CreatedAt: "7 天前"},
-					{ID: "protected", Repository: "web", Tag: "v1"},
+					{ID: shared, Repository: "web", Tag: "v1"},
 					{ID: "used", Repository: "db", Tag: "live"},
 					{ID: "sha256:" + strings.Repeat("b", 64), Repository: "<none>", Tag: "<none>"},
 				},
@@ -232,7 +232,7 @@ func TestBatchImageSelection(t *testing.T) {
 			captureDesktopLayout(t, tester, fmt.Sprintf("image-batch-%d.png", width))
 			click("批量删除（2）")
 			review := a.confirmation.Get()
-			if review == nil || !strings.Contains(review.options.Message, "web-1 · 203.0.113.10:22") || !strings.HasPrefix(review.options.Detail, "worker:old\nworker:previous\n\n") {
+			if review == nil || !strings.Contains(review.options.Message, "web-1 · 203.0.113.10:22") || !strings.HasPrefix(review.options.Detail, "worker:old\nworker:previous\n\n") || !strings.Contains(review.options.Detail, "无法再回滚") {
 				t.Fatalf("wrong batch selection: %v", tester.Texts())
 			}
 			tester.Advance(300 * time.Millisecond)
@@ -273,7 +273,7 @@ func TestImageUsageAndCleanup(t *testing.T) {
 			a.confirmationDialog()
 		}, float32(width), 840)
 		tester.Frame()
-		for _, label := range []string{"清理悬空镜像", "发布记录引用", "容器正在引用", "未使用"} {
+		for _, label := range []string{"清理悬空镜像", "发布保护中", "容器正在引用", "未使用"} {
 			if !tester.HasText(label) {
 				t.Fatalf("missing %s: %v", label, tester.Texts())
 			}

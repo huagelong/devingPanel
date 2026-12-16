@@ -10,6 +10,22 @@ import (
 	"github.com/huagelong/devingPanel/internal/localstate"
 )
 
+func TestRetentionPanelExplainsPerHostPolicy(t *testing.T) {
+	for _, width := range []int{1200, 390} {
+		app := New(t.Context())
+		tester := ui.NewTester(app.retentionPanel, float32(width), 660)
+		tester.Frame()
+		for _, label := range []string{"每个项目在每台主机上分别保留最近的可回滚版本。超出保留数的镜像标签，如无容器引用，可在镜像页删除。", "预览可清理的历史镜像"} {
+			bounds, ok := tester.Find(label)
+			if !ok || bounds.X < 0 || bounds.X+bounds.W > float32(width)+1 || bounds.Y+bounds.H > 660 {
+				t.Fatalf("clipped retention setting %s at %d: %v", label, width, bounds)
+			}
+		}
+		captureDesktopLayout(t, tester, fmt.Sprintf("retention-panel-%d.png", width))
+		tester.Close()
+	}
+}
+
 func TestRetentionConfirmation(t *testing.T) {
 	for _, sample := range []struct {
 		width, height, count int

@@ -50,6 +50,7 @@ func archiveDigest(archive string) (string, error) {
 }
 
 type rollbackPlan struct {
+	untagged  bool
 	redactor  *strings.Replacer
 	host      localstate.Host
 	evidence  localstate.ReleaseEvidence
@@ -58,11 +59,19 @@ type rollbackPlan struct {
 }
 
 func prepareRollback(ctx context.Context, store *localstate.Store, source localstate.ReleaseTask, hosts []localstate.Host) (rollbackPlan, string) {
+	return prepareReleasePlan(ctx, store, source, hosts, false)
+}
+
+func prepareReleasePlan(ctx context.Context, store *localstate.Store, source localstate.ReleaseTask, hosts []localstate.Host, untagged bool) (rollbackPlan, string) {
 	evidence, err := store.ReleaseEvidence(ctx, source.ID)
 	if err != nil {
 		return rollbackPlan{}, "rollback-materials"
 	}
-	materials, err := store.ReleaseMaterials(ctx, source.ID)
+	loadMaterials := store.ReleaseMaterials
+	if untagged {
+		loadMaterials = store.UntaggedReleaseMaterials
+	}
+	materials, err := loadMaterials(ctx, source.ID)
 	if err != nil || len(materials.Files) < 2 {
 		return rollbackPlan{}, "rollback-materials"
 	}
@@ -83,7 +92,7 @@ func prepareRollback(ctx context.Context, store *localstate.Store, source locals
 	if pending {
 		return rollbackPlan{}, "rollback-pending"
 	}
-	return rollbackPlan{host: hosts[index], evidence: evidence, materials: materials}, ""
+	return rollbackPlan{host: hosts[index], evidence: evidence, materials: materials, untagged: untagged}, ""
 }
 
 func connectRollback(ctx context.Context, store *localstate.Store, plan *rollbackPlan, source localstate.ReleaseTask) (*ssh.Client, func(), string) {
@@ -155,6 +164,15 @@ func validateRollbackRemote(client *ssh.Client, plan *rollbackPlan, source local
 		image := model.Services[service].Image
 		if !slices.Contains(source.Images, image) {
 			return errors.New("release Compose image changed")
+		}
+		if plan.untagged {
+			matches, err := remoteCommand(client, append([]string{"docker"}, imageTagQuery(image)...)...)
+			if err != nil {
+				return err
+			}
+			if len(strings.Fields(string(matches))) == 0 {
+				continue
+			}
 		}
 		actual, err := remoteCommand(client, "docker", "image", "inspect", "--format", "{{.Id}}", "--", image)
 		if err != nil || strings.TrimSpace(string(actual)) != id {

@@ -57,6 +57,66 @@ func TestBeginReleaseUploadCommitsPhaseAndEvidenceTogether(t *testing.T) {
 	}
 }
 
+func TestImageProtectionExpiresAfterThreeVersionsPerHost(t *testing.T) {
+	ctx := t.Context()
+	store, err := Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	create := func(hostID int64, tag, result string) ReleaseTask {
+		t.Helper()
+		task, err := store.CreateReleaseTask(ctx, ReleaseTask{ProjectID: 3, HostID: hostID, Images: []string{"web:" + tag}, Tag: tag, Result: result, Phase: "verifying"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.SetReleaseRemote(ctx, task.ID, Host{ID: hostID}, "shop", "/release/"+tag); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.SaveReleaseEvidence(ctx, task.ID, "engine-a", map[string]string{"web": "sha256:" + tag}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.SaveReleaseMaterials(ctx, task.ID, ReleaseMaterials{ArchiveDigest: "digest"}); err != nil {
+			t.Fatal(err)
+		}
+		return task
+	}
+	create(2, "peer", "healthy")
+	old := create(1, "old", "healthy")
+	for _, tag := range []string{"one", "two", "three"} {
+		create(1, tag, "healthy")
+	}
+	for _, result := range []string{"running", "pending", "unknown"} {
+		create(1, result, result)
+	}
+	refs, err := store.ProtectedImageReferences(ctx, "engine-a", 0)
+	if err != nil || refs["web:old"] || refs["sha256:old"] {
+		t.Fatalf("old version still locked: %v, %v", refs, err)
+	}
+	for _, tag := range []string{"peer", "one", "two", "three", "running", "pending", "unknown"} {
+		if !refs["web:"+tag] || !refs["sha256:"+tag] {
+			t.Fatalf("missing protection for %s: %v", tag, refs)
+		}
+	}
+	if err := store.SaveRetentionPolicy(ctx, 4, CleanupSchedule{}); err != nil {
+		t.Fatal(err)
+	}
+	refs, err = store.ProtectedImageReferences(ctx, "engine-a", 0)
+	if err != nil || !refs["web:old"] {
+		t.Fatalf("increased retention ignored: %v, %v", refs, err)
+	}
+	if err := store.BeginCleanup(ctx, old.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveRetentionPolicy(ctx, 1, CleanupSchedule{}); err != nil {
+		t.Fatal(err)
+	}
+	refs, err = store.ProtectedImageReferences(ctx, "engine-a", 0)
+	if err != nil || !refs["web:old"] || refs["web:two"] || !refs["web:three"] {
+		t.Fatalf("pending cleanup or reduced retention ignored: %v, %v", refs, err)
+	}
+}
+
 func TestReleaseImagesSharedOnSameDockerEngine(t *testing.T) {
 	ctx := t.Context()
 	store, err := Open(ctx, t.TempDir())
@@ -79,12 +139,12 @@ func TestReleaseImagesSharedOnSameDockerEngine(t *testing.T) {
 	original := create(1, "engine-a", same)
 	create(2, "engine-b", same)
 	create(1, "engine-a", "example/web:other")
-	if shared, err := store.ReleaseImagesShared(ctx, original.ID, "engine-a"); shared || err != nil {
-		t.Fatalf("different tag or engine matched: shared=%v, err=%v", shared, err)
+	if refs, err := store.ProtectedImageReferences(ctx, "engine-a", original.ID); refs[same] || err != nil {
+		t.Fatalf("different tag or engine matched: refs=%v, err=%v", refs, err)
 	}
 	create(3, "engine-a", same)
-	if shared, err := store.ReleaseImagesShared(ctx, original.ID, "engine-a"); !shared || err != nil {
-		t.Fatalf("shared tag on the same engine not protected: shared=%v, err=%v", shared, err)
+	if refs, err := store.ProtectedImageReferences(ctx, "engine-a", original.ID); !refs[same] || err != nil {
+		t.Fatalf("shared tag on the same engine not protected: refs=%v, err=%v", refs, err)
 	}
 }
 
