@@ -161,7 +161,67 @@ func projectRowButton(icon *ui.SVG, label func() string) ui.Element {
 	return ui.ButtonBase().Label(label).Tooltip(label).Style(ghostStyle, s.Width(36), s.Height(36), s.Padding(0)).Children(func() { ui.Icon(icon).Style(s.Width(16), s.Height(16)) })
 }
 
+const projectContentWidth = 1120
+
 func (a *App) projectDetails(editor *projectEditor) {
+	content := ui.Column().Style(s.Width(s.Fill), s.MaxWidth(projectContentWidth), s.AlignSelf(s.Center), s.Gap(24))
+	size := content.Size()
+	content.Children(func() {
+		a.projectHeader(editor)
+		a.projectTabs(editor, func() bool {
+			return size.Get().Width < 600 || (a.english.Get() && size.Get().Width < 820)
+		})
+		ui.DynamicOn(editor.tab.Get, func(tab string) {
+			if tab == "history" {
+				if editor.record.ID == 0 {
+					a.emptyProjectHistory()
+				} else {
+					a.projectReleaseHistory(editor.record.ID)
+				}
+				return
+			}
+			a.projectLoading()
+			split := func() bool { return size.Get().Width >= 800 }
+			ui.Column().Style(pageMotion, s.Gap(16)).Children(func() {
+				ui.Show(func() bool { return !split() }, func() {
+					label := func() string { return a.t("配置摘要", "Configuration summary") }
+					ui.ButtonBase().Label(label).Style(ghostStyle, s.Height(44), s.Background(a.shellSurface), s.Padding(0, 12)).OnClick(func() {
+						a.projectSummaryVisible.Set(!a.projectSummaryVisible.Peek())
+					}).Children(func() {
+						ui.Icon(actionIcon("layers")).Style(s.Width(16), s.Height(16))
+						ui.Text(label).Style(s.Grow(1))
+						ui.Icon(func() *ui.SVG {
+							if a.projectSummaryVisible.Get() {
+								return projectUp
+							}
+							return projectDown
+						}).Style(s.Width(16), s.Height(16))
+					})
+					ui.Show(a.projectSummaryVisible, func() { a.projectSidebar(editor, false) })
+				})
+				ui.Row().Style(s.Align(s.Start), s.Gap(40)).Children(func() {
+					ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
+						switch tab {
+						case "build":
+							a.projectBuildForm(editor)
+						case "compose":
+							a.projectComposeForm(editor)
+						case "environment":
+							a.projectEnvironmentForm(editor)
+						case "targets":
+							a.projectTargetForm(editor)
+						default:
+							a.projectGeneral(editor)
+						}
+					})
+					ui.Show(split, func() { a.projectSidebar(editor, true) })
+				})
+			})
+		})
+	})
+}
+
+func (a *App) projectHeader(editor *projectEditor) {
 	name := func() string {
 		if editor.record.ID == 0 {
 			return editor.name.Get()
@@ -177,27 +237,33 @@ func (a *App) projectDetails(editor *projectEditor) {
 		}
 		return a.projectIssue(dashboardProject{entry: projectSummary{Project: editor.record}, targets: len(editor.targets.Get()), valid: editor.baseline != nil, needsReview: editor.needsReview.Get()})
 	}
-	ui.Row().Style(s.Dynamic(func() s.Attr {
-		if a.compact.Get() {
-			return s.Of(s.Direction(s.Vertical), s.Align(s.Start))
-		}
-		return s.Align(s.Center)
-	}), s.Gap(12)).Children(func() {
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
-			ui.Text(name).Style(title, s.FontSize(26))
-			ui.Row().Style(s.Wrap(true), s.Gap(8)).Children(func() {
-				if editor.record.Directory != "" {
-					ui.Text(editor.record.Directory).Style(muted)
-				}
-				ui.Badge(func() string {
-					if reason := issue(); reason != "" {
-						return reason
-					}
-					return a.t("就绪", "Ready")
+	ui.Row().Style(s.Align(s.Center), s.Gap(12)).Children(func() {
+		ui.Box().Style(s.Width(48), s.Height(48), s.NoShrink(true), s.Background(s.Palette.Surface), s.Radius(8), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+			ui.Icon(actionIcon("box")).Style(s.Width(24), s.Height(24))
+		})
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Gap(12)).Children(func() {
+				ui.Text(name).Style(title, s.MinWidth(0))
+				ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+					ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.NoShrink(true), s.Background(func() s.Color {
+						if issue() != "" {
+							return s.Palette.Warning
+						}
+						return s.Palette.Success
+					}))
+					ui.Text(func() string {
+						if reason := issue(); reason != "" {
+							return reason
+						}
+						return a.t("就绪", "Ready")
+					}).Style(s.FontSize(13), s.MinWidth(0))
 				})
 			})
+			if editor.record.Directory != "" {
+				ui.Text(editor.record.Directory).Style(muted, s.FontSize(13))
+			}
 		})
-		a.primaryIcon("rocket", "发布", "Release").Disabled(func() bool {
+		a.namedAction(ui.PrimaryButton(""), "rocket", func() string { return a.t("发布", "Release") }).Style(s.NoShrink(true), s.Padding(8, 16)).Disabled(func() bool {
 			return issue() != "" || a.projects.busy.Get() || a.releaseSelectionLocked()
 		}).OnClick(func() {
 			a.release.history.Set(false)
@@ -207,20 +273,32 @@ func (a *App) projectDetails(editor *projectEditor) {
 		})
 	})
 	ui.Show(editor.needsReview, func() { a.restoredProjectReview(editor) })
+}
+
+func (a *App) projectTabs(editor *projectEditor, narrow func() bool) {
 	tabs := [][3]string{{"general", "基本信息", "General"}, {"build", "构建配置", "Build configuration"}, {"compose", "Compose", "Compose"}, {"environment", "环境变量", "Environment variables"}, {"targets", "目标主机", "Target hosts"}, {"history", "发布历史", "Release history"}}
-	ui.DynamicOn(a.compact.Get, func(compact bool) {
+	ui.DynamicOn(narrow, func(compact bool) {
 		columns := len(tabs)
 		if compact {
 			columns = 3
 		}
 		ui.Column().Style(s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border)).Children(func() {
 			for i := 0; i < len(tabs); i += columns {
-				ui.Row().Style(s.Gap(8)).Children(func() {
+				gap := float32(20)
+				if compact {
+					gap = 4
+				}
+				ui.Row().Style(s.Gap(gap)).Children(func() {
 					for _, tab := range tabs[i : i+columns] {
 						label := func() string { return a.t(tab[1], tab[2]) }
 						button := ui.ButtonBase().Label(label).Style(pressMotion, s.NoShrink(true), s.Padding(8, 4, 10, 4), s.MinWidth(44), s.Radius(0)).OnClick(func() { editor.tab.Set(tab[0]) }).Children(func() {
 							tabIndicator(func() bool { return editor.tab.Get() == tab[0] })
-							ui.Text(label).Style(controlMotion, s.TextColor(func() s.Color {
+							ui.Text(label).Style(controlMotion, s.Dynamic(func() s.Attr {
+								if editor.tab.Get() == tab[0] {
+									return s.FontWeight(s.Semibold)
+								}
+								return s.Of()
+							}), s.TextColor(func() s.Color {
 								if editor.tab.Get() == tab[0] {
 									return s.Palette.Text
 								}
@@ -228,53 +306,31 @@ func (a *App) projectDetails(editor *projectEditor) {
 							}))
 						})
 						if compact {
-							button.Style(s.Basis(0), s.Grow(1), s.Height(44))
+							button.Style(s.Basis(0), s.Grow(1), s.MinHeight(44), s.Padding(4))
 						}
 					}
 				})
 			}
 		})
 	})
-	ui.DynamicOn(editor.tab.Get, func(tab string) {
-		if tab == "history" {
-			if editor.record.ID == 0 {
-				a.emptyProjectHistory()
-			} else {
-				a.projectReleaseHistory(editor.record.ID)
-			}
-			return
-		}
-		a.projectLoading()
-		ui.Column().Style(pageMotion, s.Gap(12)).Children(func() {
-			a.toolIcon("info", "配置摘要", "Configuration summary").Style(s.AlignSelf(s.Start)).OnClick(func() { a.projectSummaryVisible.Set(!a.projectSummaryVisible.Peek()) })
-			ui.Show(a.projectSummaryVisible, func() { a.projectSidebar(editor) })
-			ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-				ui.Column().Style(s.Width(s.Fill), s.MaxWidth(760), s.Gap(16)).Children(func() {
-					switch tab {
-					case "build":
-						a.projectBuildForm(editor)
-					case "compose":
-						a.projectComposeForm(editor)
-					case "environment":
-						a.projectEnvironmentForm(editor)
-					case "targets":
-						a.projectTargetForm(editor)
-
-					default:
-						a.projectGeneral(editor)
-					}
-				})
-			})
-		})
-	})
 }
 
-func (a *App) projectSidebar(e *projectEditor) {
-	ui.Column().Style(panel, s.Gap(8), s.MaxWidth(760), s.Width(s.Fill), s.Background(a.shellSurface)).Children(func() {
+func (a *App) projectSidebar(e *projectEditor, side bool) {
+	summary := ui.Column().Style(panel, s.Gap(16), s.Padding(20), s.Background(a.shellSurface))
+	if side {
+		summary.Style(s.Width(s.Percent(30)), s.MaxWidth(320), s.NoShrink(true))
+	}
+	summary.Children(func() {
+		if side {
+			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Icon(actionIcon("layers")).Style(s.Width(18), s.Height(18))
+				ui.Text(func() string { return a.t("配置摘要", "Configuration summary") }).Style(section, s.FontSize(16))
+			})
+		}
 		row := func(zh, en string, value func() string) {
-			ui.Row().Style(s.Gap(8), s.Padding(0, 0, 10, 0), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border)).Children(func() {
-				ui.Text(func() string { return a.t(zh, en) }).Style(muted, s.FontSize(12), s.Grow(1))
-				ui.Text(value)
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Text(func() string { return a.t(zh, en) }).Style(muted, s.Grow(1))
+				ui.Text(value).Style(s.FontWeight(s.Semibold))
 			})
 		}
 		row("项目文件", "Project file", func() string {
@@ -289,20 +345,34 @@ func (a *App) projectSidebar(e *projectEditor) {
 		row("构建服务", "Build services", func() string { return strconv.Itoa(len(e.builds.Get())) })
 		row("Compose 文件", "Compose files", func() string { return strconv.Itoa(len(e.composeFiles())) })
 		row("目标主机", "Target hosts", func() string { return strconv.Itoa(len(e.targetDraft.Get())) })
-		ui.Text(func() string {
-			return a.t("发布前请保存配置并核对目标主机。", "Save the configuration and review the target hosts before release.")
-		}).Style(muted, s.FontSize(12))
-		a.toolIcon("verify", "核对目标绑定", "Review target bindings").Style(s.AlignSelf(s.Start)).OnClick(func() { e.tab.Set("targets") })
+		ui.Box().Style(s.Height(1), s.Background(s.Palette.Border))
+		if e.tab.Get() == "targets" {
+			ui.Text(func() string {
+				return a.t("发布前请保存配置并核对目标主机。", "Save the configuration and review the target hosts before release.")
+			}).Style(muted)
+		} else {
+			a.namedAction(ui.ButtonBase().Style(ghostStyle), "server", func() string { return a.t("查看目标主机", "View target hosts") }).Style(s.AlignSelf(s.Start)).OnClick(func() {
+				a.projectSummaryVisible.Set(false)
+				e.tab.Set("targets")
+			})
+		}
 	})
 }
+
 func (a *App) projectSaveAllControls(editor *projectEditor, blockLeaving func() bool) {
 	ui.Row().Style(s.Dynamic(func() s.Attr {
-		if a.compact.Get() {
+		if !a.wide.Get() {
 			return s.Of(s.Direction(s.Vertical), s.Align(s.Stretch))
 		}
 		return s.Of(s.Direction(s.Horizontal), s.Align(s.Center))
-	}), s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border), s.Padding(12, 0), s.Gap(8), s.Wrap(true)).Children(func() {
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(8)).Children(func() {
+	}), s.Padding(12, 0), s.Gap(12)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
+			ui.Show(editor.dirty, func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+					ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(s.Palette.Warning))
+					ui.Text(func() string { return a.t("有未保存的修改", "Unsaved changes") }).Style(s.FontWeight(s.Semibold))
+				})
+			})
 			if editor.tab.Get() == "environment" && editor.record.Directory == "" {
 				ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 					ui.Text(func() string { return a.t("保存 YAML 前请授权目录。", "Select a folder before saving YAML.") }).Style(muted, s.FontSize(12))
@@ -316,10 +386,21 @@ func (a *App) projectSaveAllControls(editor *projectEditor, blockLeaving func() 
 				if editor.record.ID == 0 {
 					return a.t("首次保存会创建项目配置。全部保存也会保存本机目标绑定。", "The first save creates the project configuration. Save all also saves local target bindings.")
 				}
-				return a.t("全部保存包含 YAML 和本机绑定。环境变量请在对应页单独保存。", "Save all includes YAML and local targets. Save environment variables on their own tab.")
+				return a.t("「全部保存」写入项目配置和本机绑定。环境变量需单独保存。", "Save all writes project settings and local targets. Save environment variables separately.")
 			}).Style(muted, s.FontSize(12))
 		})
-		ui.Row().Style(s.Gap(8), s.Wrap(true), s.Align(s.Center), s.AlignSelf(s.Stretch)).Children(func() {
+		ui.Row().Style(s.Gap(8), s.Wrap(true), s.Align(s.Center), s.Justify(s.End), s.NoShrink(true)).Children(func() {
+			if editor.tab.Get() == "general" && editor.record.ID != 0 {
+				a.namedAction(ui.ButtonBase().Style(ghostStyle), "refresh", func() string { return a.t("重新读取", "Reload") }).
+					Disabled(blockLeaving).OnClick(func() { a.openProject(editor.record) })
+			}
+			a.actionButton(ui.Button(""), "saveAll", func() string { return a.t("全部保存", "Save all") }, func() string { return a.t("正在保存项目", "Saving project") }, a.projects.busy, func() { a.saveAllProject(editor) }).
+				Disabled(func() bool {
+					if editor.record.ID == 0 {
+						return a.projectChangesBlocked() || editor.record.Directory == ""
+					}
+					return a.projectChangesBlocked() || (!editor.yamlDirty() && slices.Equal(editor.targets.Get(), editor.targetDraft.Get()))
+				})
 			switch editor.tab.Get() {
 			case "environment":
 				validate := func() {
@@ -337,7 +418,7 @@ func (a *App) projectSaveAllControls(editor *projectEditor, blockLeaving func() 
 						validate()
 					}
 				})
-				a.primaryIcon("verify", "校验变量", "Validate variable").Disabled(a.projectChangesBlocked).OnClick(validate)
+				a.namedAction(ui.PrimaryButton(""), "verify", func() string { return a.t("校验变量", "Validate variable") }).Disabled(a.projectChangesBlocked).OnClick(validate)
 			case "build":
 				a.projectBuildActionsBar(editor)
 			case "compose":
@@ -345,16 +426,8 @@ func (a *App) projectSaveAllControls(editor *projectEditor, blockLeaving func() 
 			case "targets":
 				a.projectTargetActionsBar(editor)
 			case "general":
-				a.projectGeneralActions(editor, blockLeaving)
+				a.projectGeneralActions(editor)
 			}
-			a.actionButton(ui.Button(""), "saveAll", func() string { return a.t("全部保存", "Save all") }, func() string { return a.t("正在保存项目", "Saving project") }, a.projects.busy, func() { a.saveAllProject(editor) }).
-				Disabled(func() bool {
-					if editor.record.ID == 0 {
-						return a.projectChangesBlocked() || editor.record.Directory == ""
-					}
-					return a.projectChangesBlocked() || (!editor.yamlDirty() && slices.Equal(editor.targets.Get(), editor.targetDraft.Get()))
-				})
-
 		})
 	})
 }
@@ -370,26 +443,39 @@ func (e *projectEditor) yamlDirty() bool {
 }
 
 func (a *App) projectGeneral(editor *projectEditor) {
-	ui.Column().Style(s.Gap(10), s.MaxWidth(760)).Children(func() {
-		ui.Text(func() string { return a.t("基本信息", "General") }).Style(section)
-		ui.Text(func() string { return a.t("项目名", "Project name") })
-		ui.TextInput(editor.name).Style(a.projectFieldStyle()).Label(func() string { return a.t("项目名", "Project name") }).
-			Disabled(a.projectChangesBlocked).Style(s.Width(s.Fill), s.MaxWidth(360))
-		ui.Text(func() string { return a.t("本地代码目录", "Local code directory") })
-		ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-			ui.Text(editor.record.Directory).Style(s.Grow(1), s.MinWidth(0), s.Padding(8), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6), muted)
-			if editor.record.ID == 0 {
-				a.secondaryIcon("folder", "选择目录", "Select folder").
-					Disabled(a.projectChangesBlocked).Style(s.AlignSelf(s.Start)).OnClick(func() { a.pickProjectDirectory(editor) })
-			}
+	ui.Column().Style(s.Gap(24)).Children(func() {
+		ui.Column().Style(s.Gap(6)).Children(func() {
+			ui.Text(func() string { return a.t("项目设置", "Project settings") }).Style(section)
+			ui.Text(func() string {
+				return a.t("项目名称保存在本地代码目录的 devingpanel.yaml 中。", "The project name is stored in devingpanel.yaml in the local code directory.")
+			}).Style(muted)
 		})
-		if editor.record.ID == 0 {
-			if editor.record.Directory != "" && editor.baseline == nil {
+		ui.Column().Style(s.Gap(8)).Children(func() {
+			label := func() string { return a.t("项目名", "Project name") }
+			ui.Text(label).Style(s.FontWeight(s.Medium))
+			ui.TextInput(editor.name).Style(a.projectFieldStyle()).Label(label).
+				Disabled(a.projectChangesBlocked).Style(s.Width(s.Fill), s.MaxWidth(360))
+		})
+		ui.Column().Style(s.Gap(8)).Children(func() {
+			ui.Text(func() string { return a.t("本地代码目录", "Local code directory") }).Style(s.FontWeight(s.Medium))
+			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(8), s.MinHeight(36), s.Padding(8, 12), s.Background(a.shellSurface), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6), muted).Children(func() {
+					ui.Icon(actionIcon("folder")).Style(s.Width(16), s.Height(16), s.NoShrink(true))
+					ui.Text(editor.record.Directory).Style(s.Grow(1), s.MinWidth(0))
+					if editor.record.ID != 0 {
+						ui.Icon(actionIcon("lock")).Style(s.Width(16), s.Height(16), s.NoShrink(true))
+					}
+				})
+				if editor.record.ID == 0 {
+					a.secondaryIcon("folder", "选择目录", "Select folder").Disabled(a.projectChangesBlocked).OnClick(func() { a.pickProjectDirectory(editor) })
+				}
+			})
+			if editor.record.ID == 0 && editor.record.Directory != "" && editor.baseline == nil {
 				ui.Text(func() string {
 					return a.t("目录中尚无 devingpanel.yaml，保存时创建", "No devingpanel.yaml in this folder. Saving will create it.")
 				}).Style(muted)
 			}
-		}
+		})
 	})
 }
 
@@ -398,17 +484,13 @@ func (a *App) projectSaveButton(editor *projectEditor, save func()) {
 		Disabled(func() bool { return a.projectChangesBlocked() || editor.record.Directory == "" })
 }
 
-func (a *App) projectGeneralActions(editor *projectEditor, blockLeaving func() bool) {
+func (a *App) projectGeneralActions(editor *projectEditor) {
 	unchanged := func() bool { return a.projectChangesBlocked() || editor.name.Get() == editor.manifest.Name }
-	a.projectSaveButton(editor, func() { a.saveProjectName(editor) })
 	ui.Show(func() bool { return editor.name.Get() != editor.manifest.Name }, func() {
 		a.secondaryIcon("undo", "放弃修改", "Discard changes").
 			Disabled(unchanged).OnClick(func() { editor.name.Set(editor.manifest.Name) })
 	})
-	if editor.record.ID != 0 {
-		a.secondaryIcon("refresh", "重新读取", "Reload").
-			Disabled(blockLeaving).OnClick(func() { a.openProject(editor.record) })
-	}
+	a.projectSaveButton(editor, func() { a.saveProjectName(editor) })
 }
 
 func (a *App) projectLoading() {

@@ -116,7 +116,7 @@ func (a *App) projectEnvironmentForm(editor *projectEditor) {
 		}
 		options = append(options, unbound...)
 		ui.Column().Style(s.Gap(12)).Children(func() {
-			ui.Text(func() string { return a.t("环境变量", "Environment variables") }).Style(section, s.FontSize(16))
+			ui.Text(func() string { return a.t("环境变量", "Environment variables") }).Style(section)
 			ui.Text(func() string {
 				return a.t("主机专属值覆盖项目通用值。", "Host-specific values override project-wide values.")
 			}).Style(muted)
@@ -130,7 +130,7 @@ func (a *App) projectEnvironmentForm(editor *projectEditor) {
 			ui.Show(form.expanded.Get, func() {
 				ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
 					ui.TextInput(form.name).Placeholder("KEY").Label(func() string { return a.t("变量名", "Variable name") }).
-						Disabled(func() bool { return a.projectChangesBlocked() || form.editing.Get() }).Style(s.Grow(1), s.MinWidth(120))
+						Disabled(func() bool { return a.projectChangesBlocked() || form.editing.Get() }).Style(a.projectFieldStyle(), s.Grow(1), s.MinWidth(120))
 
 					ui.TextInput(form.value).Password(func() bool { return !form.showValue.Get() }).Placeholder("VALUE").
 						Label(func() string { return a.t("变量值", "Variable value") }).Style(a.projectFieldStyle()).Disabled(a.projectChangesBlocked).Style(s.Grow(1))
@@ -176,9 +176,9 @@ func (a *App) projectEnvironmentForm(editor *projectEditor) {
 				})
 			})
 			ui.Show(func() bool { return bound && !form.expanded.Get() }, func() {
-				a.toolIcon("plus", "添加变量", "Add variable").Style(s.AlignSelf(s.Start)).Disabled(a.projectChangesBlocked).OnClick(func() { form.message.Set(""); form.expanded.Set(true) })
+				a.namedAction(ui.Button(""), "plus", func() string { return a.t("添加变量", "Add variable") }).Style(s.AlignSelf(s.Start)).Disabled(a.projectChangesBlocked).OnClick(func() { form.message.Set(""); form.expanded.Set(true) })
 			})
-			ui.Column().Style(s.Width(s.Fill), s.MaxWidth(440), s.Padding(12, 16), s.Radius(6), s.Background(s.Palette.Surface)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(12, 16), s.Radius(6), s.Background(s.Palette.Surface)).Children(func() {
 				ui.Text(func() string {
 					return a.t("发布流程会自动填写保留键 DEVINGPANEL_IMAGE_服务名。桌面端在目标主机的发布版本目录生成 .env，权限为 600，仅文件所有者可读写。", "Deployment sets DEVINGPANEL_IMAGE_<service> and writes .env in the release directory on each host with owner-only read and write permissions (600).")
 				}).Style(muted, s.FontSize(12))

@@ -357,8 +357,10 @@ func (a *App) workspaceView() {
 				if a.compact.Get() {
 					padding = 16
 				}
-				ui.Column().Style(s.Width(s.Fill), s.MaxWidth(1280), s.AlignSelf(s.Center), s.Padding(0, padding)).Children(func() {
-					a.projectSaveAllControls(editor, func() bool { return a.projects.busy.Get() || (editor.record.ID != 0 && editor.dirty()) })
+				ui.Column().Style(s.Width(s.Fill), s.Padding(0, padding), s.Background(a.shellSurface), s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.MaxWidth(projectContentWidth), s.AlignSelf(s.Center)).Children(func() {
+						a.projectSaveAllControls(editor, func() bool { return a.projects.busy.Get() || (editor.record.ID != 0 && editor.dirty()) })
+					})
 				})
 			})
 		})

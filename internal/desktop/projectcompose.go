@@ -42,10 +42,12 @@ func (a *App) projectComposeForm(editor *projectEditor) {
 					ui.Text(number + ".")
 					ui.TextInput(field).Style(a.projectFieldStyle()).Label(func() string { return a.t("Compose 文件 ", "Compose file ") + number }).
 						Disabled(a.projectChangesBlocked).Style(s.Grow(1), s.MinWidth(160))
-					controls := ui.Row().Style(s.Gap(8), s.Justify(s.End))
-					if a.compact.Get() {
-						controls.Style(s.Width(s.Fill))
-					}
+					controls := ui.Row().Style(s.Gap(8), s.Justify(s.End), s.Dynamic(func() s.Attr {
+						if a.compact.Get() {
+							return s.Width(s.Fill)
+						}
+						return s.Of()
+					}))
 					controls.Children(func() {
 						projectRowButton(projectUp, func() string { return a.t("上移", "Move up") }).
 							Disabled(func() bool { return index == 0 || a.projectChangesBlocked() }).
@@ -60,7 +62,7 @@ func (a *App) projectComposeForm(editor *projectEditor) {
 				})
 			}
 		})
-		a.secondaryIcon("plus", "添加 Compose 文件", "Add Compose files").
+		a.namedAction(ui.Button(""), "plus", func() string { return a.t("添加 Compose 文件", "Add Compose files") }).
 			Disabled(func() bool { return editor.record.Directory == "" || a.projectChangesBlocked() }).
 			Style(s.AlignSelf(s.Start)).OnClick(func() { a.pickComposeFiles(editor) })
 		ui.Text(func() string {

@@ -112,7 +112,7 @@ func (a *App) projectBuildForm(editor *projectEditor) {
 					a.projectBuildArgs(build)
 				})
 			}
-			a.secondaryIcon("plus", "添加构建", "Add build").
+			a.namedAction(ui.Button(""), "plus", func() string { return a.t("添加构建", "Add build") }).
 				Disabled(func() bool { return len(builds) >= 30 || a.projectChangesBlocked() }).
 				Style(s.AlignSelf(s.Start)).OnClick(func() {
 				draft := newBuildInput(projectconfig.Build{Dockerfile: "Dockerfile", Platform: "auto"})
@@ -189,7 +189,7 @@ func (a *App) projectBuildArgs(build *buildInput) {
 					OnClick(func() { build.args.Set(slices.Delete(slices.Clone(args), index, index+1)) })
 			})
 		}
-		a.secondaryIcon("plus", "添加参数", "Add argument").Disabled(a.projectChangesBlocked).
+		a.namedAction(ui.Button(""), "plus", func() string { return a.t("添加参数", "Add argument") }).Disabled(a.projectChangesBlocked).
 			Style(s.AlignSelf(s.Start)).OnClick(func() {
 			build.args.Set(append(slices.Clone(args), buildArgInput{ui.NewSignal(""), ui.NewSignal("")}))
 		})

@@ -189,7 +189,7 @@ func (a *App) projectTargetForm(editor *projectEditor) {
 			if len(hosts) > hostPickerThreshold {
 				return
 			}
-			a.secondaryIcon("plus", "添加目标", "Add target").Style(s.AlignSelf(s.Start)).Disabled(func() bool { return a.projectChangesBlocked() || len(available) == 0 }).PopoverMenuButton(func(menu *ui.Menu) {
+			a.namedAction(ui.Button(""), "plus", func() string { return a.t("添加目标", "Add target") }).Style(s.AlignSelf(s.Start)).Disabled(func() bool { return a.projectChangesBlocked() || len(available) == 0 }).PopoverMenuButton(func(menu *ui.Menu) {
 				for _, host := range available {
 					menu.Item(a.hostGroupLabel(host.Group) + " · " + environmentHostLabel(host)).OnClick(func() { editor.targetDraft.Set(append(slices.Clone(draft), host.ID)) })
 				}

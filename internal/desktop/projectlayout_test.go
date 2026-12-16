@@ -67,7 +67,7 @@ func TestProjectResultCenteredInWindow(t *testing.T) {
 }
 
 func TestProjectEditorLayout(t *testing.T) {
-	for _, width := range []int{1876, 390} {
+	for _, width := range []int{1876, 1200, 390} {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
 			a := New(context.Background())
 			a.page.Set(projects)
@@ -78,11 +78,20 @@ func TestProjectEditorLayout(t *testing.T) {
 			a.projects.editor.Set(e)
 			tt := ui.NewTester(a.View, float32(width), 850)
 			defer tt.Close()
-			if err := tt.Click("配置摘要"); err != nil || !tt.HasText("项目文件") {
-				t.Fatalf("could not expand project summary: %v", err)
-			}
-			if err := tt.Click("配置摘要"); err != nil || tt.HasText("项目文件") {
-				t.Fatalf("could not collapse project summary: %v", err)
+			tt.Frame()
+			if width == 390 {
+				if tt.HasText("项目文件") || tt.Click("配置摘要") != nil || !tt.HasText("项目文件") {
+					t.Fatal("could not expand project summary")
+				}
+				if err := tt.Click("配置摘要"); err != nil || tt.HasText("项目文件") {
+					t.Fatalf("could not collapse project summary: %v", err)
+				}
+			} else {
+				field, found := tt.Find("选择目录")
+				summary, visible := tt.Find("项目文件")
+				if !found || !visible || summary.X <= field.X+field.W {
+					t.Fatalf("summary should be beside the form: %v %v", field, summary)
+				}
 			}
 			for _, label := range []string{"选择目录", "全部保存", "Compose"} {
 				r, ok := tt.Find(label)
@@ -95,6 +104,7 @@ func TestProjectEditorLayout(t *testing.T) {
 				if dir == "" {
 					return
 				}
+				tt.Advance(250 * time.Millisecond)
 				f, err := os.Create(filepath.Join(dir, fmt.Sprintf("project-%s-%d.png", tab, width)))
 				if err != nil {
 					t.Fatal(err)
@@ -106,6 +116,12 @@ func TestProjectEditorLayout(t *testing.T) {
 				}
 			}
 			capture("general")
+			if width == 390 && tt.Click("配置摘要") != nil {
+				t.Fatal("could not reopen summary")
+			}
+			if err := tt.Click("查看目标主机"); err != nil || e.tab.Get() != "targets" || a.projectSummaryVisible.Get() {
+				t.Fatalf("cannot open targets from summary: %v", err)
+			}
 			if err := tt.Click("Compose"); err != nil || e.tab.Get() != "compose" {
 				t.Fatal("cannot switch to Compose")
 			}
@@ -122,6 +138,9 @@ func TestProjectEditorLayout(t *testing.T) {
 				}
 				tt.Frame()
 				capture(tab.key)
+				if tab.key == "history" && (tt.HasText("配置摘要") || tt.HasText("全部保存")) {
+					t.Fatal("release history must not show editing controls")
+				}
 				if tab.key == "environment" {
 					if _, ok := tt.Find("变量名"); ok {
 						t.Fatal("variable editor visible on entry")
@@ -144,5 +163,43 @@ func TestProjectEditorLayout(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestProjectDraftAcrossLayouts(t *testing.T) {
+	app := New(t.Context())
+	app.page.Set(projects)
+	app.dataStatus.Set("ready")
+	editor := makeProjectEditor(localstate.Project{ID: 1, Directory: `D:\code\store`}, projectconfig.Manifest{Name: "store"}, []byte("test"), []int64{1})
+	app.projects.editor.Set(editor)
+	tester := ui.NewTester(app.View, 1876, 850)
+	defer tester.Close()
+	for _, width := range []float32{1876, 1200, 390} {
+		tester.Resize(width, 850)
+		editor.name.Set("store-app")
+		tester.Frame()
+		tester.Advance(250 * time.Millisecond)
+		if !tester.HasText("有未保存的修改") || !tester.HasText("请先保存项目修改") {
+			t.Fatal("missing dirty state", tester.Texts())
+		}
+		for _, label := range []string{"重新读取", "全部保存", "放弃修改", "保存"} {
+			bounds, found := tester.Find(label)
+			if !found || bounds.X < 0 || bounds.X+bounds.W > width+1 || bounds.Y+bounds.H > 850 {
+				t.Fatalf("%s outside %v window: %v", label, width, bounds)
+			}
+		}
+		if err := tester.Click("放弃修改"); err != nil || editor.name.Get() != "store" || tester.HasText("有未保存的修改") {
+			t.Fatalf("discard at width %v: %v %v", width, err, tester.Texts())
+		}
+	}
+	if err := tester.Click("环境变量"); err != nil || tester.Click("添加变量") != nil {
+		t.Fatal("cannot open variable editor")
+	}
+	editor.environment.name.Set("PORT")
+	editor.environment.value.Set("8080")
+	tester.Resize(1876, 850)
+	tester.Frame()
+	if !tester.HasText("项目文件") || editor.environment.value.Get() != "8080" || !tester.HasText("有未保存的修改") {
+		t.Fatal("switching layouts lost the variable draft", tester.Texts())
 	}
 }
