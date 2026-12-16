@@ -26,9 +26,9 @@ func TestShellThemeAndAlignment(t *testing.T) {
 		app.theme.Set(desktopTheme(dark))
 		tester.Frame()
 		tester.Advance(300 * time.Millisecond)
-		brand, named := tester.Find("devingPanel")
+		brand, found := tester.Find("切换侧栏")
 		status, visible := tester.Find("在线主机 0/1")
-		if !named || !visible || brand.X != status.X || brand.X < 48 {
+		if tester.HasText("devingPanel") || !found || brand.X+brand.W/2 != 24 || !visible || status.X < 48 {
 			t.Fatalf("misaligned toolbar and status: %v %v", brand, status)
 		}
 		image := tester.Image()

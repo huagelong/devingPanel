@@ -25,14 +25,13 @@ var shellIcons = map[string]*ui.SVG{
 	"plus":      svg(`<path d="M12 5v14M5 12h14"/>`),
 	"edit":      svg(`<path d="M15 5l4 4M4 20l5-1L21 7l-4-4L5 15Z"/>`),
 	"eye":       svg(`<path d="M2 12q10-16 20 0q-10 16-20 0Z"/><circle cx="12" cy="12" r="3"/>`),
-	"brand":     svg(`<rect x="2" y="4" width="8" height="16" rx="1.5"/><path d="M4 8h4M4 11h4M4 14h3M12 12h3"/><rect x="17" y="3" width="5" height="18" rx="1.5"/><path d="M18 7h3"/>`),
+	"brandMark": svg(`<rect x="2" y="4" width="8" height="16" rx="1.5"/><path d="M4 8h4M4 11h4M4 14h3M12 12h3"/><rect x="17" y="3" width="5" height="18" rx="1.5"/><path d="M18 7h3"/>`),
 	"grid":      svg(`<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>`),
 	"server":    svg(`<rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.01M7 17.5h.01M11 6.5h6M11 17.5h6"/>`),
 	"folder":    svg(`<path d="M3 7V5a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/>`),
 	"rocket":    svg(`<path d="M12 16 8 12c2-6 7-9 13-9 0 6-3 11-9 13ZM8 12H3l4-6h5M12 16v5l6-4v-5M5 16l-2 5 5-2"/><circle cx="16" cy="8" r="1.5"/>`),
 	"box":       svg(`<path d="m12 3 9 5v9l-9 5-9-5V8l9-5ZM3 8l9 5 9-5M12 13v9M7.5 5.5l9 5"/>`),
 	"settings":  svg(`<path d="m9 3-1 3-3 1-2 3 2 2-1 3 2 3 3-1 2 3h3l1-3 3-1 2-3-2-2 1-3-2-3-3 1-2-3H9Z"/><circle cx="11.5" cy="11.5" r="3"/>`),
-	"panelLeft": svg(`<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>`),
 	"search":    svg(`<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>`),
 	"sun":       svg(`<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1 1M18 18l1 1M5 19l1-1M18 6l1-1"/>`),
 	"moon":      svg(`<path d="M20.9 13A9 9 0 0 1 11 3.1 9 9 0 1 0 20.9 13Z"/>`),
@@ -100,32 +99,22 @@ func (a *App) shellToolbar() func() {
 		insets := bar.Get()
 		return s.Of(s.Height(max(44, insets.Height)), s.Padding(0, 12+insets.Right, 0, insets.Left))
 	}), s.Background(a.shellSurface), s.Gap(8), s.Align(s.Center), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border)).Children(func() {
-		ui.Show(func() bool { return !a.compact.Get() }, func() {
-			ui.Row().Style(s.Width(48), s.Justify(s.Center), s.Align(s.Center)).Children(func() {
-				ui.Row().Style(s.Width(26), s.Height(26), s.Radius(6), s.Background(s.Palette.Text), s.Justify(s.Center), s.Align(s.Center)).Children(func() {
-					ui.Icon(shellIcons["brand"]).Style(s.Width(20), s.Height(20), s.TextColor(s.Palette.Background))
-				})
-			})
-			ui.Text("devingPanel").Style(s.FontWeight(s.Bold), s.MarginLeft(6))
-		})
-		iconControl(func() *ui.SVG {
-			if a.compact.Get() {
-				return shellIcons["menu"]
-			}
-			return shellIcons["panelLeft"]
-		}, func() string { return a.t("切换侧栏", "Toggle sidebar") }, func() {
+		sidebarLabel := func() string { return a.t("切换侧栏", "Toggle sidebar") }
+		ui.ButtonBase().Style(ghostStyle, s.Width(32), s.MarginLeft(8), s.Padding(0), s.Justify(s.Center), s.Align(s.Center)).Label(sidebarLabel).Tooltip(sidebarLabel).OnClick(func() {
 			if a.resources.temporary.Get() {
 				a.menuOpen.Set(!a.menuOpen.Get())
 			} else {
 				a.collapsed.Set(!a.collapsed.Get())
 			}
-		}).Style(s.MarginLeft(func() float32 {
-			if a.compact.Get() {
-				return 8
-			}
-			return 0
-		}))
-		ui.Show(func() bool { return a.compact.Get() && bar.Get().Right == 0 }, func() { ui.Text("devingPanel").Style(s.FontWeight(s.Bold)) })
+		}).Children(func() {
+			ui.Show(a.compact, func() {
+				ui.Icon(shellIcons["menu"]).Style(s.Width(16), s.Height(16))
+			}, func() {
+				ui.Row().Style(s.Width(26), s.Height(26), s.Radius(6), s.Background(s.Palette.Text), s.Justify(s.Center), s.Align(s.Center)).Children(func() {
+					ui.Icon(shellIcons["brandMark"]).Style(s.Width(20), s.Height(20), s.TextColor(s.Palette.Background))
+				})
+			})
+		})
 		ui.Box().Style(s.Grow(1))
 		ui.Show(func() bool { return !a.compact.Get() }, func() {
 			iconControl(func() *ui.SVG { return shellIcons["search"] }, func() string { return a.t("快速跳转", "Quick jump") }, open).Tooltip(func() string {

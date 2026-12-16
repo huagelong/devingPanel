@@ -67,6 +67,9 @@ func TestDashboardLayout(t *testing.T) {
 			a.dataStatus.Set("ready")
 			tt := ui.NewTester(a.View, float32(width), 850)
 			defer tt.Close()
+			if toggle, ok := tt.Find("切换侧栏"); tt.HasText("devingPanel") || !ok || toggle.X+toggle.W > 48 {
+				t.Fatalf("expected only the logo or menu on the left of the title bar, got %v", toggle)
+			}
 			host, ok := tt.Find("主机概览")
 			recent, found := tt.Find("最近发布")
 			if !ok || !found {
