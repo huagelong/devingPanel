@@ -1,0 +1,449 @@
+package desktop
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/pkg/sftp"
+	"golang.org/x/crypto/ssh"
+
+	"github.com/huagelong/devingPanel/internal/localstate"
+)
+
+func verifyReleaseCleanup(ctx context.Context, store *localstate.Store, task localstate.ReleaseTask, hosts []localstate.Host, resume bool) string {
+	evidence, err := store.ReleaseEvidence(ctx, task.ID)
+	if err != nil || evidence.DockerID == "" || !path.IsAbs(evidence.Directory) || len(task.Images) == 0 {
+		return "missing"
+	}
+	index := slices.IndexFunc(hosts, func(host localstate.Host) bool {
+		return host.ID == evidence.HostID && host.Fingerprint == evidence.Fingerprint
+	})
+	if index < 0 {
+		return "connection"
+	}
+	host := hosts[index]
+	auth, err := hostAuth(host, "", hostKey{})
+	if err != nil {
+		return "connection"
+	}
+	client, disconnect, _, err := connectSSHHost(ctx, store, host, evidence.Fingerprint, auth)
+	if err != nil || client == nil {
+		return "connection"
+	}
+	defer disconnect()
+	if resume {
+		if issue := resumeReleaseCleanup(ctx, store, task, evidence, client); issue != "" {
+			return issue
+		}
+	}
+	if issue := checkCleanupDocker(evidence, task.Images, func(args ...string) ([]byte, error) {
+		return remoteCommand(client, args...)
+	}); issue != "" {
+		return issue
+	}
+	files, err := sftp.NewClient(client)
+	if err != nil {
+		return "cleanup-unknown"
+	}
+	defer files.Close()
+	if _, err := files.Lstat(evidence.Directory); err == nil {
+		return "cleanup-incomplete"
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return "cleanup-unknown"
+	}
+	if task.Archive != "" {
+		shared, err := store.ArchiveUsedByAnotherRelease(ctx, task.Archive, task.ID)
+		if err != nil {
+			return "database"
+		}
+		if !shared {
+			if _, err := os.Lstat(task.Archive); err == nil {
+				return "cleanup-incomplete"
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				return "cleanup-unknown"
+			}
+		}
+	}
+	if err := store.FinishCleanup(ctx, task.ID); err != nil {
+		return "database"
+	}
+	return "cleaned"
+}
+
+func checkCleanupDocker(evidence localstate.ReleaseEvidence, tags []string, run func(...string) ([]byte, error)) string {
+	identity, err := run("docker", "info", "--format", "{{.ID}}")
+	if err != nil || strings.TrimSpace(string(identity)) != evidence.DockerID {
+		return "cleanup-unknown"
+	}
+	containers, err := run("docker", "ps", "-aq", "--filter",
+		"label=com.docker.compose.project.working_dir="+evidence.Directory)
+	if err != nil {
+		return "cleanup-unknown"
+	}
+	if strings.TrimSpace(string(containers)) != "" {
+		return "cleanup-unknown"
+	}
+	for _, tag := range tags {
+		matches, err := run("docker", "image", "ls", "-q", "--filter", "reference="+tag)
+		if err != nil {
+			return "cleanup-unknown"
+		}
+		if strings.TrimSpace(string(matches)) != "" {
+			return "cleanup-incomplete"
+		}
+	}
+	return ""
+}
+
+type retentionState struct {
+	count     *ui.Signal[string]
+	message   *ui.Signal[string]
+	automatic *ui.Signal[bool]
+	schedule  *ui.Signal[localstate.CleanupSchedule]
+}
+
+func (a *App) retentionPanel() {
+	ui.Column().Style(panel, s.Gap(16), s.Padding(24)).Children(func() {
+		ui.Text(func() string { return a.t("发布保留策略", "Release retention") }).Style(section)
+		ui.Text(func() string {
+			return a.t("每个项目在每台主机上分别保留最近的可回滚版本。超出保留数的镜像标签，如无容器引用，可在镜像页删除。", "Keep the latest rollback versions per project and host. In Images, you can delete older tags if no container uses the image.")
+		}).Style(muted, settingsDivider)
+		ui.Dynamic(func() {
+			custom := a.t("自定义", "Custom")
+			options := []string{"1", "2", "3", "5", "10", custom}
+			configured := a.retention.count.Get()
+			choice := custom
+			draft := ui.NewSignal(configured)
+			if slices.Contains(options[:len(options)-1], configured) {
+				choice = configured
+			}
+			selected := ui.NewSignal(choice)
+			label := a.t("已完成版本保留数", "Completed versions to retain")
+			ui.Text(label)
+			ui.Select(selected, options).Label(label).Disabled(a.retentionLocked).Style(s.MaxWidth(340)).
+				OnChange(func() {
+					if value := selected.Peek(); value != custom {
+						a.saveRetention(value, func() {
+							previous := a.retention.count.Peek()
+							if slices.Contains(options[:len(options)-1], previous) {
+								selected.Set(previous)
+							} else {
+								selected.Set(custom)
+							}
+						})
+					}
+				})
+			ui.Show(func() bool { return selected.Get() == custom }, func() {
+				ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
+					ui.TextInput(draft).OnSubmit(func() { a.saveRetention(draft.Peek(), nil) }).
+						Label(a.t("自定义数量", "Custom count")).Disabled(a.retentionLocked).Style(s.MaxWidth(160))
+					a.secondaryIcon("check", "应用", "Apply").Disabled(a.retentionLocked).
+						OnClick(func() { a.saveRetention(draft.Peek(), nil) })
+				})
+			})
+		})
+		ui.Show(func() bool { return strings.TrimSpace(a.retention.count.Get()) == "1" }, func() {
+			ui.Text(func() string {
+				return a.t("仅保留一个版本时，上一版可能无法回滚。", "Keeping one version can make the previous version unavailable for rollback.")
+			})
+		})
+		ui.Dynamic(func() {
+			ui.Box().Style(s.Height(1), s.Background(s.Palette.Border))
+			ui.Checkbox(a.retention.automatic, a.t("自动清理", "Automatic cleanup")).Disabled(a.retentionLocked).
+				OnChange(func() {
+					a.saveRetention(a.retention.count.Peek(), func() {
+						a.retention.automatic.Set(a.retention.schedule.Peek().Enabled)
+					})
+				})
+		})
+		ui.Text(func() string {
+			return a.t("客户端运行时按日检查可清理的版本。", "Checks for eligible versions daily while the app is running.")
+		}).Style(muted)
+		ui.Show(func() bool { return a.retention.schedule.Get().Enabled }, func() {
+			ui.Text(a.automaticCleanupTimes).Style(muted)
+		})
+		ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
+			a.secondaryIcon("eye", "预览可清理的历史镜像", "Preview historical images to clean up").
+				Disabled(a.retentionLocked).OnClick(a.previewCleanup)
+		})
+		ui.Text(a.retention.message).Style(muted)
+	})
+}
+
+func (a *App) retentionLocked() bool {
+	return a.releaseWorkInProgress() || a.dataStatus.Get() == "loading" || a.dataStatus.Get() == "error"
+}
+
+func (a *App) saveRetention(value string, rollback func()) {
+	if a.retentionLocked() {
+		return
+	}
+	count, err := strconv.Atoi(strings.TrimSpace(value))
+	if err != nil || count < 1 {
+		a.retention.message.Set(a.t("请输入大于等于 1 的整数。", "Enter a whole number of at least 1."))
+		return
+	}
+	schedule := a.retention.schedule.Get()
+	if enabled := a.retention.automatic.Get(); enabled != schedule.Enabled {
+		schedule.Enabled = enabled
+		schedule.Next = time.Time{}
+		if enabled {
+			schedule.Next = time.Now().Add(24 * time.Hour)
+		}
+	}
+	a.maintenanceBusy.Set(true)
+	a.retention.message.Set(a.t("正在保存保留策略", "Saving retention policy"))
+	store := a.store
+	go func() {
+		ctx, cancel := context.WithTimeout(a.ctx, 3*time.Second)
+		defer cancel()
+		err := store.SaveRetentionPolicy(ctx, count, schedule)
+		mygo.RunOnMain(func() {
+			a.maintenanceBusy.Set(false)
+			a.retention.message.Set("")
+			if err != nil {
+				if rollback != nil {
+					rollback()
+				}
+				a.notify(a.t("保留策略保存失败。", "Could not save the retention policy."), false)
+				return
+			}
+			a.retention.schedule.Set(schedule)
+			a.retention.count.Set(strconv.Itoa(count))
+			a.notify(a.t("保留策略已保存。", "Retention policy saved."), true)
+		})
+	}()
+}
+
+func (a *App) previewCleanup() {
+	if a.retentionLocked() || a.projects.busy.Get() {
+		return
+	}
+	a.maintenanceBusy.Set(true)
+	a.retention.message.Set(a.t("正在检查保留版本", "Checking retained versions"))
+	store, hosts := a.store, a.hosts.entries.Get()
+	noTargets := a.t("暂无可清理版本。", "No versions qualify for cleanup.")
+	readFailure := a.t("无法读取保留策略或发布历史。", "Could not load the retention policy or release history.")
+	report := a.t("已清理 %d 个版本，跳过或待核对 %d 个。", "Cleaned %d versions. Skipped or awaiting verification: %d.")
+	cleaning := a.t("正在清理历史版本", "Cleaning up previous versions")
+	go func() {
+		ctx, cancel := context.WithTimeout(a.ctx, 45*time.Second)
+		defer cancel()
+		count, err := store.RetentionCount(ctx)
+		versions, versionsErr := store.RetentionVersions(ctx)
+		if err != nil || versionsErr != nil || count < 1 {
+			a.finishCleanupPreview(nil, readFailure, false)
+			return
+		}
+		var candidates []localstate.RetentionVersion
+		protected := 0
+		for _, version := range versions {
+			if !version.CleanupEligible(count) {
+				protected++
+				continue
+			}
+			if !previewReleaseVersion(ctx, store, version, hosts) {
+				protected++
+				continue
+			}
+			candidates = append(candidates, version)
+			if len(candidates) == 10 {
+				break
+			}
+		}
+		if len(candidates) == 0 {
+			a.finishCleanupPreview(nil, noTargets, true)
+			return
+		}
+		reply, err := a.waitForConfirmation(a.retentionConfirmation(candidates, protected))
+		if err != nil || reply.Button != 1 {
+			a.finishCleanupPreview(nil, "", false)
+			return
+		}
+		mygo.RunOnMain(func() { a.retention.message.Set(cleaning) })
+		runCtx, stop := context.WithTimeout(a.ctx, 3*time.Minute)
+		defer stop()
+		cleaned := 0
+		for _, version := range candidates {
+			if cleanReleaseVersion(runCtx, store, version, hosts) == cleanupComplete {
+				cleaned++
+			}
+		}
+		tasks, _ := store.ReadReleaseTasks(runCtx)
+		a.finishCleanupPreview(tasks, fmt.Sprintf(report, cleaned, len(candidates)-cleaned), cleaned == len(candidates))
+	}()
+}
+
+func (a *App) finishCleanupPreview(tasks []localstate.ReleaseTask, message string, success bool) {
+	mygo.RunOnMain(func() {
+		if tasks != nil {
+			for _, task := range tasks {
+				a.replaceReleaseTask(task)
+			}
+		}
+		a.retention.message.Set("")
+		a.notify(message, success)
+		a.maintenanceBusy.Set(false)
+	})
+}
+
+func previewReleaseVersion(ctx context.Context, store *localstate.Store, version localstate.RetentionVersion, hosts []localstate.Host) bool {
+	plan, issue := prepareReleasePlan(ctx, store, version.ReleaseTask, hosts, version.Cleanup == "untagged")
+	if issue != "" {
+		return false
+	}
+	client, disconnect, issue := connectReleaseMaterials(ctx, store, &plan, version.ReleaseTask)
+	if issue != "" {
+		return false
+	}
+	defer disconnect()
+	_, ok := checkCleanupReferences(ctx, store, client, plan, version.ReleaseTask)
+	return ok
+}
+
+type cleanupOutcome uint8
+
+const (
+	cleanupSkipped cleanupOutcome = iota
+	cleanupRetry
+	cleanupPending
+	cleanupComplete
+)
+
+func cleanReleaseVersion(ctx context.Context, store *localstate.Store, version localstate.RetentionVersion, hosts []localstate.Host) cleanupOutcome {
+	count, err := store.RetentionCount(ctx)
+	if err != nil {
+		return cleanupRetry
+	}
+	if !version.CleanupEligible(count) {
+		return cleanupSkipped
+	}
+	source := version.ReleaseTask
+	plan, issue := prepareReleasePlan(ctx, store, source, hosts, source.Cleanup == "untagged")
+	if issue != "" {
+		if issue == "database" {
+			return cleanupRetry
+		}
+		return cleanupSkipped
+	}
+	client, disconnect, issue := connectReleaseMaterials(ctx, store, &plan, source)
+	if issue != "" {
+		if issue == "credentials" || issue == "fingerprint" || ctx.Err() != nil {
+			return cleanupRetry
+		}
+		return cleanupSkipped
+	}
+	defer disconnect()
+	files, err := sftp.NewClient(client)
+	if err != nil {
+		return cleanupRetry
+	}
+	defer files.Close()
+	run := func(args ...string) ([]byte, error) { return remoteCommand(client, args...) }
+	paths, dirs, issue := inspectCleanupTree(files, plan.evidence, plan.materials, true, run)
+	dataDirectory, dirErr := mygo.App.Path(mygo.PathUserData)
+	if issue != "" || dirErr != nil || filepath.Dir(source.Archive) != dataDirectory ||
+		!strings.HasPrefix(filepath.Base(source.Archive), "release-") || filepath.Ext(source.Archive) != ".tar" {
+		return cleanupSkipped
+	}
+	tags, ok := checkCleanupReferences(ctx, store, client, plan, source)
+	if !ok {
+		return cleanupSkipped
+	}
+	if err := store.BeginCleanup(ctx, source.ID); err != nil {
+		return cleanupRetry
+	}
+	if !removeReleaseTags(ctx, store, plan.evidence.DockerID, source.ID, tags, run) {
+		return cleanupPending
+	}
+	for _, name := range paths {
+		if err := files.Remove(name); err != nil {
+			return cleanupPending
+		}
+	}
+	for _, name := range dirs {
+		if err := files.RemoveDirectory(name); err != nil {
+			return cleanupPending
+		}
+	}
+	shared, err := store.ArchiveUsedByAnotherRelease(ctx, source.Archive, source.ID)
+	if err != nil {
+		return cleanupPending
+	}
+	if !shared {
+		if err := os.Remove(source.Archive); err != nil {
+			return cleanupPending
+		}
+	}
+	if err := store.FinishCleanup(ctx, source.ID); err != nil {
+		return cleanupPending
+	}
+	return cleanupComplete
+}
+
+func checkCleanupReferences(ctx context.Context, store *localstate.Store, client *ssh.Client, plan rollbackPlan, source localstate.ReleaseTask) ([]dockerImage, bool) {
+	directories, err := remoteCommand(client, "docker", "ps", "-a", "--filter",
+		"label=com.docker.compose.project="+plan.evidence.ProjectKey, "--format", `{{.Label "com.docker.compose.project.working_dir"}}`)
+	if err != nil || len(strings.Fields(string(directories))) == 0 {
+		return nil, false
+	}
+	for _, directory := range strings.Split(strings.TrimSpace(string(directories)), "\n") {
+		if strings.TrimSpace(directory) == plan.evidence.Directory {
+			return nil, false
+		}
+	}
+	protected, err := store.ProtectedImageReferences(ctx, plan.evidence.DockerID, 0)
+	if err != nil {
+		return nil, false
+	}
+	run := func(args ...string) ([]byte, error) { return remoteCommand(client, args...) }
+	tags, issue := remainingCleanupTags(source.Images, plan.evidence, protected, run)
+	return tags, issue == "" && (plan.untagged || len(tags) == len(source.Images))
+}
+
+func remainingCleanupTree(files *sftp.Client, plan rollbackPlan) ([]string, []string, bool, bool) {
+	root := plan.evidence.Directory
+	expectedFiles := map[string]bool{path.Join(root, "images.tar"): true}
+	expectedDirs := map[string]bool{root: true}
+	for _, file := range plan.materials.Files {
+		if !fs.ValidPath(file.Name) || file.Name == "." {
+			return nil, nil, false, false
+		}
+		name := path.Join(root, file.Name)
+		expectedFiles[name] = true
+		for parent := path.Dir(name); strings.HasPrefix(parent, root+"/"); parent = path.Dir(parent) {
+			expectedDirs[parent] = true
+		}
+	}
+	var targets, dirs []string
+	walker := files.Walk(root)
+	for walker.Step() {
+		if walker.Err() != nil {
+			return nil, nil, false, walker.Path() == root && errors.Is(walker.Err(), fs.ErrNotExist)
+		}
+		name, info := walker.Path(), walker.Stat()
+		switch {
+		case info.IsDir() && expectedDirs[name]:
+			dirs = append(dirs, name)
+		case info.Mode().IsRegular() && expectedFiles[name]:
+			targets = append(targets, name)
+		default:
+			return nil, nil, false, false
+		}
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(dirs)))
+	return targets, dirs, len(targets) == len(expectedFiles) && len(dirs) == len(expectedDirs), true
+}
