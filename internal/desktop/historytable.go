@@ -127,6 +127,12 @@ func (a *App) releaseHistoryTable(records [][]localstate.ReleaseTask, showProjec
 								return a.releaseWorkInProgress() || len(eligible()) == 0
 							}).OnClick(func() {
 								available := eligible()
+								// 混合任务需先选择组件，避免误把整次发布的回滚理解为仅回滚 Compose。
+								if slices.ContainsFunc(available, func(t localstate.ReleaseTask) bool { return len(t.Components) > 0 }) {
+									a.release.rollbackMessage.Set("")
+									a.release.historyDetails.Set(task.ID)
+									return
+								}
 								switch len(available) {
 								case 0:
 									return
@@ -159,8 +165,26 @@ func (a *App) releaseHistoryTable(records [][]localstate.ReleaseTask, showProjec
 	})
 }
 
+func composeRollbackEligible(task localstate.ReleaseTask) bool {
+	if task.RollbackOf != 0 {
+		return false
+	}
+	if len(task.Components) == 0 {
+		return task.Result == "healthy" || task.Result == "started"
+	}
+	return len(task.Images) > 0 && (task.Result == "healthy" ||
+		(task.Result == "failed" || task.Result == "skipped") && slices.ContainsFunc(task.Components, func(v localstate.ComponentVersion) bool {
+			return v.Kind == "compose" && v.State == "healthy"
+		}))
+}
+
 func (a *App) rollbackAvailable(task localstate.ReleaseTask) bool {
-	if !task.HasMaterials || task.Cleanup != "" || task.RollbackOf != 0 || (task.Result != "healthy" && task.Result != "started") {
+	if task.RollbackOf == 0 && (task.Result == "healthy" || task.Result == "failed" || task.Result == "skipped") &&
+		slices.ContainsFunc(task.Components, func(v localstate.ComponentVersion) bool { return v.Kind != "compose" && v.State == "healthy" }) &&
+		a.applicationHostAvailable(task) {
+		return true
+	}
+	if !task.HasMaterials || task.Cleanup != "" || !composeRollbackEligible(task) {
 		return false
 	}
 	if !slices.ContainsFunc(a.hosts.entries.Get(), func(host localstate.Host) bool { return host.ID == task.HostID }) {

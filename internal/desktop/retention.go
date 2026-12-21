@@ -119,7 +119,7 @@ func (a *App) retentionPanel() {
 	ui.Column().Style(panel, s.Gap(16), s.Padding(24)).Children(func() {
 		ui.Text(func() string { return a.t("发布保留策略", "Release retention") }).Style(section)
 		ui.Text(func() string {
-			return a.t("每个项目在每台主机上分别保留最近的可回滚版本。超出保留数的镜像标签，如无容器引用，可在镜像页删除。", "Keep the latest rollback versions per project and host. In Images, you can delete older tags if no container uses the image.")
+			return a.t("按项目、主机和组件分别保留最近的可回滚版本。始终保留当前使用的目录。", "Keep the latest versions per project, host and component. Always keep the active directory.")
 		}).Style(muted, settingsDivider)
 		ui.Dynamic(func() {
 			custom := a.t("自定义", "Custom")
@@ -176,7 +176,7 @@ func (a *App) retentionPanel() {
 			ui.Text(a.automaticCleanupTimes).Style(muted)
 		})
 		ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
-			a.secondaryIcon("eye", "预览可清理的历史镜像", "Preview historical images to clean up").
+			a.secondaryIcon("eye", "预览可清理的历史版本", "Preview versions to clean up").
 				Disabled(a.retentionLocked).OnClick(a.previewCleanup)
 		})
 		ui.Text(a.retention.message).Style(muted)
@@ -301,6 +301,9 @@ func (a *App) finishCleanupPreview(tasks []localstate.ReleaseTask, message strin
 }
 
 func previewReleaseVersion(ctx context.Context, store *localstate.Store, version localstate.RetentionVersion, hosts []localstate.Host) bool {
+	if version.Component != nil {
+		return cleanupApplication(ctx, store, version, hosts, false) == cleanupComplete
+	}
 	plan, issue := prepareReleasePlan(ctx, store, version.ReleaseTask, hosts, version.Cleanup == "untagged")
 	if issue != "" {
 		return false
@@ -330,6 +333,9 @@ func cleanReleaseVersion(ctx context.Context, store *localstate.Store, version l
 	}
 	if !version.CleanupEligible(count) {
 		return cleanupSkipped
+	}
+	if version.Component != nil {
+		return cleanupApplication(ctx, store, version, hosts, true)
 	}
 	source := version.ReleaseTask
 	plan, issue := prepareReleasePlan(ctx, store, source, hosts, source.Cleanup == "untagged")

@@ -9,10 +9,12 @@ import (
 	"testing"
 )
 
-const exampleManifest = `version: 2
+const exampleManifest = `version: 1
 name: 测试项目
 tag: "{timestamp}"
-builds:
+` + dockerConfig
+
+const dockerConfig = `builds:
   - service: web
     dockerfile: Dockerfile
     image: example/web
@@ -83,19 +85,61 @@ func TestSaveCreatesMissingComposeFiles(t *testing.T) {
 	checkImage(args, "example/web:release-test")
 }
 
+func TestManifestRequiresIntegerVersionOne(t *testing.T) {
+	for _, source := range []string{exampleManifest, nativeManifest, nativeManifest + dockerConfig} {
+		for _, line := range []string{"", "version: 0", "version: 2", "version: 3", "version: 1.0", `version: "1"`, "version: null", "version: true"} {
+			if _, err := Parse([]byte(strings.Replace(source, "version: 1", line, 1))); !errors.Is(err, ErrVersionField) {
+				t.Errorf("version line %q: expected ErrVersionField, got %v", line, err)
+			}
+		}
+	}
+}
+
+func TestSaveRejectsUnsupportedVersionWithoutOverwriting(t *testing.T) {
+	m, err := Parse([]byte(nativeManifest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	original, err := Save(dir, nil, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range []int{0, 2, 3} {
+		m.Version = version
+		if _, err := Save(dir, original, m); !errors.Is(err, ErrVersionField) {
+			t.Fatalf("version %d: expected ErrVersionField, got %v", version, err)
+		}
+	}
+	loaded, data, err := Load(dir)
+	if err != nil || loaded.Version != 1 || string(data) != string(original) {
+		t.Fatalf("invalid save modified original file: %v, %s", err, data)
+	}
+}
+
 func TestParseRejectsInvalidManifest(t *testing.T) {
 	for name, source := range map[string]string{
-		"unknown key":     strings.Replace(exampleManifest, "name:", "Name:", 1),
-		"duplicate field": exampleManifest + "version: 2\n",
-		"extra document":  exampleManifest + "---\n{}\n",
-		"unquoted arg":    strings.Replace(exampleManifest, `"true"`, "true", 1),
-		"null arg":        strings.Replace(exampleManifest, `"true"`, "null", 1),
-		"outside project": strings.Replace(exampleManifest, "Dockerfile", "../Dockerfile", 1),
-		"invalid UTF-8":   exampleManifest + "\xff",
-		"oversize":        exampleManifest + strings.Repeat(" ", 64*1024),
+		"unknown key":             strings.Replace(exampleManifest, "name:", "Name:", 1),
+		"duplicate field":         exampleManifest + "name: duplicate\n",
+		"duplicate version":       "version: 1\n" + exampleManifest,
+		"wrong version case":      strings.Replace(exampleManifest, "version:", "Version:", 1),
+		"no content":              "version: 1\nname: demo\ntag: latest\n",
+		"no builds":               nativeManifest + "deploy: {compose: {files: [compose.yaml]}}\n",
+		"no compose":              strings.Split(exampleManifest, "deploy:")[0],
+		"position without builds": nativeManifest + "docker_index: 1\n",
+		"null builds":             nativeManifest + "builds: null\n",
+		"null components":         exampleManifest + "components: null\n",
+		"wrong case":              strings.Replace(nativeManifest, "components:", "Components:", 1),
+		"extra document":          exampleManifest + "---\n{}\n",
+		"unquoted arg":            strings.Replace(exampleManifest, `"true"`, "true", 1),
+		"null arg":                strings.Replace(exampleManifest, `"true"`, "null", 1),
+		"outside project":         strings.Replace(exampleManifest, "Dockerfile", "../Dockerfile", 1),
+		"invalid UTF-8":           exampleManifest + "\xff",
+		"oversize":                exampleManifest + strings.Repeat(" ", 64*1024),
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := Parse([]byte(source)); err == nil {
+			_, err := Parse([]byte(source))
+			if err == nil {
 				t.Fatal("invalid manifest accepted")
 			}
 		})

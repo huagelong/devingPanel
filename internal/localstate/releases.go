@@ -15,6 +15,8 @@ import (
 var ErrBatchTargetCanceled = errors.New("batch target was canceled")
 
 type ReleaseTask struct {
+	Components                        []ComponentVersion
+	ComponentHostKey                  string
 	ID, ProjectID                     int64
 	HostID                            int64
 	RollbackOf                        int64
@@ -399,9 +401,9 @@ func (s *Store) readReleaseTasks(ctx context.Context, prefix, suffix string, arg
 		release_tasks.result='pending' AND release_tasks.id IN (`+resumableBatchTargets+`), release_tasks.omitted_hosts, release_tasks.registry_ref,
 		CASE WHEN release_tasks.result IN ('failed','unknown') THEN coalesce((
 			SELECT CASE WHEN event.phase='compose-failure' THEN event.result ELSE '' END
-			FROM release_events event WHERE event.task_id=release_tasks.id AND event.phase<>'cleanup'
-			ORDER BY event.id DESC LIMIT 1 OFFSET 1), '') ELSE '' END
-		FROM release_tasks LEFT JOIN release_rollbacks ON release_tasks.id=release_rollbacks.task_id
+			FROM release_events event WHERE event.task_id=release_tasks.id AND event.phase NOT IN ('cleanup','docker-build')
+			ORDER BY event.id DESC LIMIT 1 OFFSET 1), '') ELSE '' END,coalesce(rc.snapshot,'[]'),coalesce(rc.fingerprint,'')
+		FROM release_tasks LEFT JOIN release_components rc ON release_tasks.id=rc.task_id LEFT JOIN release_rollbacks ON release_tasks.id=release_rollbacks.task_id
 		LEFT JOIN release_materials ON release_tasks.id=release_materials.task_id
 		LEFT JOIN release_cleanup ON release_tasks.id=release_cleanup.task_id
 		LEFT JOIN release_batch_targets ON release_tasks.id=release_batch_targets.task_id
@@ -427,6 +429,10 @@ func (s *Store) readReleaseTasks(ctx context.Context, prefix, suffix string, arg
 			CanResumeBatch: row[21].(int64) != 0, RegistryRef: row[23].(string),
 			ComposeFailure: row[24].(string),
 		}
+		task.ComponentHostKey = row[26].(string)
+		if err := json.Unmarshal([]byte(row[25].(string)), &task.Components); err != nil {
+			return nil, err
+		}
 		if err := json.Unmarshal([]byte(row[6].(string)), &task.Images); err != nil {
 			return nil, fmt.Errorf("decode images for release task %d: %w", task.ID, err)
 		}
@@ -450,7 +456,7 @@ func (s *Store) CreateRollbackTask(ctx context.Context, task ReleaseTask, eviden
 		return task, err
 	}
 	// 子表使用任务 ID 作为整数主键，后续插入沿用同一个 rowid。
-	results, err := s.db.Transaction(ctx, []sqlite.Statement{
+	statements := []sqlite.Statement{
 		insert,
 		{SQL: "INSERT INTO release_rollbacks (task_id,source_id) VALUES (last_insert_rowid(),?)",
 			Args: []any{task.RollbackOf}},
@@ -458,7 +464,23 @@ func (s *Store) CreateRollbackTask(ctx context.Context, task ReleaseTask, eviden
 			Args: []any{evidence.HostID, evidence.Fingerprint, evidence.ProjectKey, evidence.Directory}},
 		{SQL: "INSERT INTO release_evidence (task_id,docker_id,images) VALUES (last_insert_rowid(),?,?)",
 			Args: []any{evidence.DockerID, string(images)}},
-	})
+	}
+	// 单组件回滚没有 Docker 证据。任务和组件快照必须同时落库，重启后才能核实。
+	if len(task.Components) > 0 {
+		if evidence.Fingerprint == "" || len(task.Components) != 1 || evidence.DockerID != "" {
+			return task, errors.New("invalid component rollback evidence")
+		}
+		task.ComponentHostKey = evidence.Fingerprint
+		snapshot, err := json.Marshal(task.Components)
+		if err != nil {
+			return task, err
+		}
+		statements = append(statements, sqlite.Statement{
+			SQL:  "INSERT INTO release_components(task_id,fingerprint,snapshot) VALUES(last_insert_rowid(),?,?)",
+			Args: []any{task.ComponentHostKey, string(snapshot)},
+		})
+	}
+	results, err := s.db.Transaction(ctx, statements)
 	if err != nil {
 		return task, err
 	}

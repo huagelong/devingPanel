@@ -55,17 +55,19 @@ func runPreflightStage(ctx context.Context, batch []batchTarget, stage string, i
 }
 
 type releaseCheck struct {
-	phase       string
-	status      hostcheck.Status
-	composeAPI  hostcheck.ComposeAPI
-	platform    string
-	images      []string
-	reused      map[string]string
-	services    []string
-	sources     []projectconfig.ComposeSource
-	dockerID    string
-	environment map[string]string
-	jumpHosts   []localstate.Host
+	beforeCompose func(*localstate.ReleaseTask) string
+	problem       string
+	phase         string
+	status        hostcheck.Status
+	composeAPI    hostcheck.ComposeAPI
+	platform      string
+	images        []string
+	reused        map[string]string
+	services      []string
+	sources       []projectconfig.ComposeSource
+	dockerID      string
+	environment   map[string]string
+	jumpHosts     []localstate.Host
 }
 
 func sameConnection(previous, current localstate.Host) bool {
@@ -88,6 +90,9 @@ func checkReleaseTags(ctx context.Context, store *localstate.Store, host localst
 	}
 	if !check.targetMatches(ctx, store, host) {
 		return "host-changed"
+	}
+	if len(check.images) == 0 {
+		return "ready"
 	}
 	auth, err := hostAuth(host, "", hostKey{})
 	if err != nil {
@@ -133,6 +138,18 @@ func checkReleaseTags(ctx context.Context, store *localstate.Store, host localst
 }
 
 func checkRelease(ctx context.Context, store *localstate.Store, project localstate.Project, manifest projectconfig.Manifest, host localstate.Host, tag string, mixed bool) releaseCheck {
+	if len(manifest.Components) > 0 {
+		return checkApplications(ctx, store, project, manifest, host, tag, mixed)
+	}
+	if pending, err := store.PendingMixedCompose(ctx, project.ID, host.ID); err != nil {
+		return releaseCheck{phase: "database"}
+	} else if pending {
+		return releaseCheck{phase: "component-pending"}
+	}
+	return checkDockerRelease(ctx, store, project, manifest, host, tag, mixed)
+}
+
+func checkDockerRelease(ctx context.Context, store *localstate.Store, project localstate.Project, manifest projectconfig.Manifest, host localstate.Host, tag string, mixed bool) releaseCheck {
 	if detectDocker(ctx).version == "" {
 		return releaseCheck{phase: "docker"}
 	}
@@ -178,6 +195,9 @@ func checkRelease(ctx context.Context, store *localstate.Store, project localsta
 		return releaseCheck{phase: "environment", platform: platform}
 	}
 	images, services, err := inspectCompose(ctx, manifest, sources, tag, environment)
+	if errors.Is(err, errDisabledComposeHealth) {
+		return releaseCheck{phase: "compose", platform: platform, problem: "Compose healthcheck"}
+	}
 	if err != nil {
 		return releaseCheck{phase: "compose", platform: platform}
 	}
@@ -278,11 +298,17 @@ func inspectCompose(ctx context.Context, manifest projectconfig.Manifest, source
 	return images, services, nil
 }
 
+var errDisabledComposeHealth = errors.New("mixed release requires Compose health checks")
+
 func checkComposeModel(data []byte, manifest projectconfig.Manifest, images []string) ([]string, error) {
 	var model struct {
 		Services map[string]struct {
-			Image   string
-			Build   json.RawMessage
+			Image       string
+			Build       json.RawMessage
+			Healthcheck struct {
+				Disable bool
+				Test    []string
+			}
 			Volumes []struct {
 				Type   string
 				Source string
@@ -293,6 +319,11 @@ func checkComposeModel(data []byte, manifest projectconfig.Manifest, images []st
 		return nil, fmt.Errorf("invalid Compose model")
 	}
 	for _, service := range model.Services {
+		// Compose 可覆盖镜像中的 HEALTHCHECK，按合并后的配置检查所有服务。
+		health := service.Healthcheck
+		if len(manifest.Components) > 0 && (health.Disable || len(health.Test) > 0 && health.Test[0] == "NONE") {
+			return nil, errDisabledComposeHealth
+		}
 		if len(service.Build) != 0 {
 			return nil, fmt.Errorf("Compose includes a remote build")
 		}

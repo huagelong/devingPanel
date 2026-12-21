@@ -197,6 +197,9 @@ func (a *App) requestRollback(source localstate.ReleaseTask) {
 		Buttons:       []string{a.t("取消", "Cancel"), a.t("确认回滚", "Roll back")},
 		DefaultButton: 0, CancelButton: 0, DestructiveButtons: []int{1},
 	}
+	if len(source.Components) > 0 {
+		options.Detail = a.t("只回滚 Docker Compose，其他组件保持当前版本。", "Roll back Docker Compose only. Other components keep their current versions.")
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(a.ctx, 30*time.Second)
 		plan, issue := prepareRollback(ctx, store, source, hosts)

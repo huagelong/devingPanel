@@ -81,7 +81,7 @@ func TestReleaseRejectsInvalidatedProjectConfiguration(t *testing.T) {
 	const compose = "services: {web: {image: '${DEVINGPANEL_IMAGE_WEB}'}}\n"
 	write("compose.yaml", compose)
 	manifest := projectconfig.Manifest{
-		Version: 2, Name: "QA", Tag: "{timestamp}",
+		Version: 1, Name: "QA", Tag: "{timestamp}",
 		Builds: []projectconfig.Build{{Service: "web", Dockerfile: "Dockerfile", Image: "example/web", Platform: "auto"}},
 		Deploy: projectconfig.Deploy{Compose: projectconfig.Compose{Files: []string{"compose.yaml"}}},
 	}

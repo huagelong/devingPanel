@@ -58,6 +58,8 @@ type projectEditor struct {
 	baseline    []byte
 	name        *ui.Signal[string]
 	tag         *ui.Signal[string]
+	components  *ui.Signal[[]*componentInput]
+	dockerIndex *ui.Signal[int]
 	builds      *ui.Signal[[]*buildInput]
 	compose     *ui.Signal[[]*ui.Signal[string]]
 	targets     *ui.Signal[[]int64]
@@ -169,7 +171,7 @@ func (a *App) projectDetails(editor *projectEditor) {
 	content.Children(func() {
 		a.projectHeader(editor)
 		a.projectTabs(editor, func() bool {
-			return size.Get().Width < 600 || (a.english.Get() && size.Get().Width < 820)
+			return a.compact.Get() || size.Get().Width < 600 || (a.english.Get() && size.Get().Width < 820)
 		})
 		ui.DynamicOn(editor.tab.Get, func(tab string) {
 			if tab == "history" {
@@ -181,7 +183,7 @@ func (a *App) projectDetails(editor *projectEditor) {
 				return
 			}
 			a.projectLoading()
-			split := func() bool { return size.Get().Width >= 800 }
+			split := func() bool { return !a.compact.Get() && size.Get().Width >= 800 }
 			ui.Column().Style(pageMotion, s.Gap(16)).Children(func() {
 				ui.Show(func() bool { return !split() }, func() {
 					label := func() string { return a.t("配置摘要", "Configuration summary") }
@@ -277,7 +279,12 @@ func (a *App) projectHeader(editor *projectEditor) {
 
 func (a *App) projectTabs(editor *projectEditor, narrow func() bool) {
 	tabs := [][3]string{{"general", "基本信息", "General"}, {"build", "构建配置", "Build configuration"}, {"compose", "Compose", "Compose"}, {"environment", "环境变量", "Environment variables"}, {"targets", "目标主机", "Target hosts"}, {"history", "发布历史", "Release history"}}
-	ui.DynamicOn(narrow, func(compact bool) {
+	ui.DynamicOn(func() [2]bool { return [2]bool{narrow(), len(editor.builds.Get()) == 0} }, func(layout [2]bool) {
+		compact := layout[0]
+		tabs := tabs
+		if layout[1] {
+			tabs = slices.Delete(slices.Clone(tabs), 2, 3)
+		}
 		columns := len(tabs)
 		if compact {
 			columns = 3
@@ -289,7 +296,7 @@ func (a *App) projectTabs(editor *projectEditor, narrow func() bool) {
 					gap = 4
 				}
 				ui.Row().Style(s.Gap(gap)).Children(func() {
-					for _, tab := range tabs[i : i+columns] {
+					for _, tab := range tabs[i:min(i+columns, len(tabs))] {
 						label := func() string { return a.t(tab[1], tab[2]) }
 						button := ui.ButtonBase().Label(label).Style(pressMotion, s.NoShrink(true), s.Padding(8, 4, 10, 4), s.MinWidth(44), s.Radius(0)).OnClick(func() { editor.tab.Set(tab[0]) }).Children(func() {
 							tabIndicator(func() bool { return editor.tab.Get() == tab[0] })
@@ -342,8 +349,10 @@ func (a *App) projectSidebar(e *projectEditor, side bool) {
 			}
 			return a.t("已读取", "Loaded")
 		})
-		row("构建服务", "Build services", func() string { return strconv.Itoa(len(e.builds.Get())) })
-		row("Compose 文件", "Compose files", func() string { return strconv.Itoa(len(e.composeFiles())) })
+		row("构建服务", "Build services", func() string { return strconv.Itoa(len(e.builds.Get()) + len(e.components.Get())) })
+		ui.Show(func() bool { return len(e.builds.Get()) > 0 }, func() {
+			row("Compose 文件", "Compose files", func() string { return strconv.Itoa(len(e.composeFiles())) })
+		})
 		row("目标主机", "Target hosts", func() string { return strconv.Itoa(len(e.targetDraft.Get())) })
 		ui.Box().Style(s.Height(1), s.Background(s.Palette.Border))
 		if e.tab.Get() == "targets" {
@@ -760,6 +769,8 @@ func makeProjectEditor(record localstate.Project, manifest projectconfig.Manifes
 		record: record, manifest: manifest, baseline: baseline,
 		name:        ui.NewSignal(manifest.Name),
 		tag:         ui.NewSignal(manifest.Tag),
+		components:  ui.NewSignalFunc(componentInputs(manifest.Components), slices.Equal),
+		dockerIndex: ui.NewSignal(manifest.DockerIndex),
 		builds:      ui.NewSignalFunc(buildInputs(manifest.Builds), slices.Equal),
 		compose:     ui.NewSignalFunc(composeInputs(manifest.Deploy.Compose.Files), slices.Equal),
 		targets:     ui.NewSignalFunc(targets, slices.Equal),

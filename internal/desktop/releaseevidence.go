@@ -287,6 +287,9 @@ func (a *App) verifyReleaseTask(task localstate.ReleaseTask, resume bool) {
 }
 
 func verifySavedRelease(ctx context.Context, store *localstate.Store, task *localstate.ReleaseTask, hosts []localstate.Host) string {
+	if len(task.Components) > 0 {
+		return verifyApplications(ctx, store, task, hosts)
+	}
 	evidence, err := store.ReleaseEvidence(ctx, task.ID)
 	if err != nil {
 		return "missing"

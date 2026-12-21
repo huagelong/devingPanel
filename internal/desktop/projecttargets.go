@@ -303,6 +303,7 @@ func (a *App) saveProjectDraft(editor *projectEditor, bindTargets bool) {
 	manifest := editor.manifest
 	manifest.Name, manifest.Tag, manifest.Builds = editor.name.Get(), editor.tag.Get(), builds
 	manifest.Deploy.Compose.Files = editor.composeFiles()
+	editor.applyComponents(&manifest)
 	a.saveProjectSettings(editor, &manifest, bindTargets)
 }
 

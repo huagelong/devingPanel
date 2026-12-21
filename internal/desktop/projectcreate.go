@@ -31,7 +31,7 @@ func (a *App) startProjectDraft(name string) {
 		return
 	}
 	manifest := projectconfig.Manifest{
-		Version: 2, Name: name, Tag: "{timestamp}",
+		Version: projectconfig.CurrentVersion, Name: name, Tag: "{timestamp}",
 		Builds: []projectconfig.Build{{Service: "web", Dockerfile: "Dockerfile", Platform: "auto"}},
 		Deploy: projectconfig.Deploy{Compose: projectconfig.Compose{Files: []string{"compose.yaml"}}},
 	}
@@ -61,11 +61,23 @@ func (editor *projectEditor) adoptProjectDraft(draft *projectEditor) {
 	if draft.tag.Get() != draft.manifest.Tag {
 		editor.tag.Set(draft.tag.Get())
 	}
-	if draft.buildItemsDirty() {
-		editor.builds = draft.builds
+	// 新建草稿只包含新增项。自动移除的空镜像行不能清掉目录中已有的 Docker 配置。
+	if rows := draft.components.Get(); len(rows) > 0 {
+		editor.components.Set(append(slices.Clone(editor.components.Get()), rows...))
 	}
-	if !slices.Equal(draft.composeFiles(), draft.manifest.Deploy.Compose.Files) {
-		editor.compose = draft.compose
+	composeChanged := !slices.Equal(draft.composeFiles(), draft.manifest.Deploy.Compose.Files)
+	if rows := draft.builds.Get(); len(rows) > 0 {
+		firstDocker := len(editor.manifest.Builds) == 0
+		addBuilds := draft.dockerBuildsDirty() || (firstDocker && composeChanged)
+		if addBuilds {
+			editor.builds.Set(append(slices.Clone(editor.builds.Get()), rows...))
+			if draft.dockerIndex.Get() > 0 {
+				editor.dockerIndex.Set(len(editor.manifest.Components) + draft.dockerIndex.Get())
+			}
+		}
+		if composeChanged || (firstDocker && addBuilds) {
+			editor.compose = draft.compose
+		}
 	}
 	if !slices.Equal(draft.targets.Get(), draft.targetDraft.Get()) {
 		editor.targetDraft = draft.targetDraft

@@ -17,15 +17,18 @@ import (
 )
 
 const Filename = "devingpanel.yaml"
+const CurrentVersion = 1
 
 const maxManifestSize = 64 * 1024
 
 type Manifest struct {
-	Version int     `yaml:"version" json:"version"`
-	Name    string  `yaml:"name" json:"name"`
-	Tag     string  `yaml:"tag" json:"tag"`
-	Builds  []Build `yaml:"builds" json:"builds"`
-	Deploy  Deploy  `yaml:"deploy" json:"deploy"`
+	Version     int         `yaml:"version" json:"version"`
+	Name        string      `yaml:"name" json:"name"`
+	Tag         string      `yaml:"tag" json:"tag"`
+	Components  []Component `yaml:"components,omitempty" json:"components"`
+	DockerIndex int         `yaml:"docker_index,omitempty" json:"docker_index"`
+	Builds      []Build     `yaml:"builds,omitempty" json:"builds"`
+	Deploy      Deploy      `yaml:"deploy,omitempty" json:"deploy"`
 }
 
 type Build struct {
@@ -49,8 +52,9 @@ var (
 	variableName      = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	windowsDeviceName = regexp.MustCompile(`(?i)^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:[ .]|$)`)
 
-	ErrFormat = errors.New("devingpanel.yaml 须为不超过 64 KiB 的 UTF-8 单文档")
-	ErrFields = errors.New("devingpanel.yaml 的字段或类型无效，请检查 v2 配置")
+	ErrFormat       = errors.New("devingpanel.yaml 须为不超过 64 KiB 的 UTF-8 单文档")
+	ErrFields       = errors.New("devingpanel.yaml 的字段或类型无效")
+	ErrVersionField = fmt.Errorf("请在 devingpanel.yaml 顶层设置 version: %d（整数）", CurrentVersion)
 )
 
 func ImageVariable(service string) string {
@@ -89,10 +93,30 @@ func Parse(source []byte) (Manifest, error) {
 
 // JSON matches keys case-insensitively, so check the YAML spelling before decoding.
 func checkFieldNames(document map[string]any) error {
-	if !onlyFields(document, "version", "name", "tag", "builds", "deploy") {
+	// 在转成 JSON 前区分 YAML 整数 1 和浮点数 1.0。
+	if document["version"] != CurrentVersion {
+		return ErrVersionField
+	}
+	if !onlyFields(document, "version", "name", "tag", "builds", "deploy", "components", "docker_index") {
 		return ErrFields
 	}
-	if builds, ok := document["builds"].([]any); ok {
+	if raw, present := document["components"]; present {
+		items, ok := raw.([]any)
+		if !ok {
+			return ErrFields
+		}
+		for _, item := range items {
+			row, ok := item.(map[string]any)
+			if !ok || !onlyFields(row, "name", "kind", "workdir", "command", "output", "directory", "unit", "user", "runtime", "entry", "options", "args", "environment", "health", "timeout") {
+				return ErrFields
+			}
+		}
+	}
+	if raw, present := document["builds"]; present {
+		builds, ok := raw.([]any)
+		if !ok {
+			return ErrFields
+		}
 		for _, item := range builds {
 			build, ok := item.(map[string]any)
 			if !ok || !onlyFields(build, "service", "dockerfile", "image", "platform", "args") {
@@ -111,6 +135,9 @@ func checkFieldNames(document map[string]any) error {
 				}
 			}
 		}
+	}
+	if _, present := document["deploy"]; !present {
+		return nil
 	}
 	deploy, ok := document["deploy"].(map[string]any)
 	if !ok || !onlyFields(deploy, "compose") {
@@ -140,13 +167,25 @@ func onlyFields(object map[string]any, allowed ...string) bool {
 }
 
 func (m Manifest) Validate() error {
-	if m.Version != 2 {
-		return errors.New("devingpanel.yaml 仅支持 version: 2")
+	if m.Version != CurrentVersion {
+		return ErrVersionField
 	}
 	if !validText(m.Name) || !validText(m.Tag) {
 		return errors.New("项目名和 Tag 规则不能为空")
 	}
-	if len(m.Builds) < 1 || len(m.Builds) > 30 {
+	if err := m.validateComponents(); err != nil {
+		return err
+	}
+	if len(m.Builds) == 0 {
+		if len(m.Components) == 0 {
+			return errors.New("请至少配置一个镜像构建服务或应用组件")
+		}
+		if len(m.Deploy.Compose.Files) > 0 || m.DockerIndex != 0 {
+			return errors.New("未配置镜像时请移除 Compose 文件和顺序设置")
+		}
+		return nil
+	}
+	if len(m.Builds) > 30 {
 		return errors.New("请配置 1–30 个构建服务")
 	}
 	variables := make(map[string]bool, len(m.Builds))
@@ -216,6 +255,12 @@ func validProjectPath(name string) bool {
 }
 
 func (m Manifest) validateFiles(root *os.Root) error {
+	for _, c := range m.Components {
+		info, err := root.Stat(c.Workdir)
+		if err != nil || !info.IsDir() {
+			return fmt.Errorf("组件 %s 的工作目录不可用", c.Name)
+		}
+	}
 	for _, build := range m.Builds {
 		file, err := openRegular(root, build.Dockerfile)
 		if err != nil {

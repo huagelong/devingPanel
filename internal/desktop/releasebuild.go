@@ -22,7 +22,7 @@ import (
 func (a *App) startLocalBuild() {
 	review := a.release.review.Get()
 	project := a.release.project.Get()
-	if a.releaseWorkInProgress() || !a.dockerReady() || !releaseApproved(review) {
+	if a.releaseWorkInProgress() || !releaseApproved(review) {
 		return
 	}
 	if a.releaseProjectDirty(project.ID) {
@@ -40,6 +40,10 @@ func (a *App) startLocalBuild() {
 	a.release.starting.Set(true)
 	a.release.message.Set("")
 	store := a.store
+	if len(review.components) > 0 {
+		go a.runApplications(store, project.Project, review, review.autoRollback.Get())
+		return
+	}
 	if len(review.batch) > 1 {
 		go a.runBatch(store, project.Project, review)
 		return
@@ -123,7 +127,7 @@ func refreshBuildInputs(parent context.Context, store *localstate.Store, project
 	ctx, cancel := context.WithTimeout(parent, 40*time.Second)
 	defer cancel()
 	registry, err := store.RegistrySettings(ctx)
-	if err != nil || (registry.Enabled && registry != review.registry) || (!registry.Enabled && review.registry.Enabled) {
+	if len(review.components) == 0 && (err != nil || (registry.Enabled && registry != review.registry) || (!registry.Enabled && review.registry.Enabled)) {
 		return projectconfig.Manifest{}, "registry-settings"
 	}
 	if needsReview, err := store.ProjectNeedsReview(ctx, project.ID); err != nil || needsReview {
@@ -137,6 +141,7 @@ func refreshBuildInputs(parent context.Context, store *localstate.Store, project
 	if err != nil || !bytes.Equal(source, review.source) {
 		return projectconfig.Manifest{}, "manifest-changed"
 	}
+	manifest = manifest.Selected(review.skip)
 	if review.commit != "" {
 		commit, err := projectconfig.GitHead(project.Directory)
 		if err != nil || commit != review.commit {

@@ -163,6 +163,13 @@ func (a *App) deployArchive(ctx context.Context, store *localstate.Store, task l
 	if !a.deployPhase(ctx, store, &task, finish, "deploying") {
 		return
 	}
+	// 混合发布必须等全部归档和 Compose 材料就绪后才切换第一项。
+	if check.beforeCompose != nil {
+		if result := check.beforeCompose(&task); result != "" {
+			complete(task, "deploying", result)
+			return
+		}
+	}
 	ps := append(slices.Clone(compose), "ps", "--all", "--format", "json")
 	up := append(slices.Clone(compose), "up", "-d", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "60")
 	if len(check.reused) > 0 {
@@ -197,6 +204,10 @@ func (a *App) deployArchive(ctx context.Context, store *localstate.Store, task l
 	}
 	if result == "healthy" || result == "started" {
 		phase, result = deploymentResult(phase, checkDeploymentEvidence(client, evidence))
+	}
+	// 已核对当前容器和镜像，但容器没有健康检查时，混合发布不能继续切换。
+	if len(manifest.Components) > 0 && result == "started" {
+		phase, result = "batch-health", "failed"
 	}
 	if result == "failed" || result == "unknown" {
 		report.Step = "verify"
@@ -456,6 +467,9 @@ func verifyServices(data []byte, manifest projectconfig.Manifest, images []strin
 }
 
 func remoteOutcome(ctx context.Context, err error) string {
+	if errors.Is(err, errComponentChanged) {
+		return "failed"
+	}
 	var exit *ssh.ExitError
 	if ctx.Err() != nil || !errors.As(err, &exit) {
 		return "unknown"

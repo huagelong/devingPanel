@@ -112,6 +112,10 @@ func Open(ctx context.Context, directory string) (*Store, error) {
 			result TEXT NOT NULL,
 			archive TEXT NOT NULL DEFAULT ''
 		)`},
+		{SQL: `CREATE TABLE IF NOT EXISTS release_components (
+ task_id INTEGER PRIMARY KEY REFERENCES release_tasks(id) ON DELETE CASCADE,
+ fingerprint TEXT NOT NULL, snapshot TEXT NOT NULL
+ )`},
 		{SQL: `CREATE TABLE IF NOT EXISTS release_remote (
 			task_id INTEGER PRIMARY KEY REFERENCES release_tasks(id),
 			host_id INTEGER NOT NULL,

@@ -28,12 +28,25 @@ func (e *projectEditor) composeFiles() []string {
 	return paths
 }
 
+// 首次添加镜像时使用默认文件，重新添加时保留已保存的文件顺序。
+func (e *projectEditor) initialComposeFiles() []string {
+	if len(e.manifest.Deploy.Compose.Files) > 0 {
+		return e.manifest.Deploy.Compose.Files
+	}
+	return []string{"compose.yaml"}
+}
+
 func (a *App) projectComposeForm(editor *projectEditor) {
 	ui.Column().Style(s.Gap(16), s.MinWidth(0)).Children(func() {
 		ui.Text("Compose").Style(section)
 		ui.Text(func() string {
 			return a.t("按列表顺序合并。首个文件必须位于项目根目录。", "Files are merged in list order. The first file must be in the project root.")
 		}).Style(muted)
+		if len(editor.manifest.Builds) == 0 {
+			ui.Text(func() string {
+				return a.t("首次添加 Docker 时，点「保存」会同时保存「构建配置」页的修改。", "When adding Docker for the first time, Save also saves changes on the Build configuration tab.")
+			}).Style(muted)
+		}
 		ui.Dynamic(func() {
 			fields := editor.compose.Get()
 			for index, field := range fields {
@@ -72,17 +85,21 @@ func (a *App) projectComposeForm(editor *projectEditor) {
 }
 
 func (a *App) projectComposeActionsBar(editor *projectEditor) {
-	unchanged := func() bool {
-		return a.projectChangesBlocked() || slices.Equal(editor.composeFiles(), editor.manifest.Deploy.Compose.Files)
-	}
+	files := editor.initialComposeFiles()
+	changed := func() bool { return !slices.Equal(editor.composeFiles(), files) }
 	a.projectSaveButton(editor, func() {
+		// 首次添加 Docker 时，镜像构建和 Compose 文件必须一起保存。
+		if len(editor.manifest.Builds) == 0 {
+			a.saveProjectBuilds(editor)
+			return
+		}
 		manifest := editor.manifest
 		manifest.Deploy.Compose.Files = editor.composeFiles()
 		a.saveProjectManifest(editor, manifest)
 	})
-	ui.Show(func() bool { return !slices.Equal(editor.composeFiles(), editor.manifest.Deploy.Compose.Files) }, func() {
-		a.secondaryIcon("undo", "放弃修改", "Discard changes").Disabled(unchanged).OnClick(func() {
-			editor.compose.Set(composeInputs(editor.manifest.Deploy.Compose.Files))
+	ui.Show(changed, func() {
+		a.secondaryIcon("undo", "放弃修改", "Discard changes").Disabled(a.projectChangesBlocked).OnClick(func() {
+			editor.compose.Set(composeInputs(files))
 			a.projects.message.Set(projectNoMessage)
 		})
 	})

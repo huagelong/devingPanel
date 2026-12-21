@@ -99,6 +99,17 @@ func (a *App) releaseResult() {
 			a.releaseScopeNotice(count, active.OmittedHosts)
 		})
 		a.releaseResultTable(targets)
+		ui.Dynamic(func() {
+			all := targets()
+			for _, task := range all {
+				if len(task.Components) > 0 {
+					if len(all) > 1 {
+						ui.Text(task.Host).Style(muted, s.BreakAll(true))
+					}
+					a.componentRows(task, false)
+				}
+			}
+		})
 		a.releaseResultIssues(id, targets)
 		a.releaseResultLog(id, targets)
 		ui.Show(func() bool { return !a.release.busy.Get() }, func() {
@@ -159,6 +170,9 @@ func releaseStage(phase string) int {
 
 func (a *App) releaseStages(tasks []localstate.ReleaseTask) {
 	stages := [][2]string{{"预检", "Check"}, {"镜像", "Image"}, {"传输", "Transfer"}, {"部署", "Deploy"}, {"健康检查", "Health"}}
+	if len(tasks) > 0 && len(tasks[0].Components) > 0 {
+		stages[1] = [2]string{"构建", "Build"}
+	}
 	active := make([]bool, len(stages))
 	first := len(stages)
 	for _, task := range tasks {

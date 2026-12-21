@@ -22,7 +22,7 @@ func TestReleaseEntryLayout(t *testing.T) {
 		t.Fatal(err)
 	}
 	manifest := projectconfig.Manifest{
-		Version: 2, Name: "myapp", Tag: "a1b2c3d",
+		Version: 1, Name: "myapp", Tag: "a1b2c3d",
 		Builds: []projectconfig.Build{{Service: "web", Dockerfile: "Dockerfile", Image: "example/web", Platform: "auto"}},
 		Deploy: projectconfig.Deploy{Compose: projectconfig.Compose{Files: []string{"compose.yaml"}}},
 	}

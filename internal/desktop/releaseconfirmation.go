@@ -255,6 +255,12 @@ func (a *App) releaseConfirmationSummary() {
 
 		a.releaseVersionFacts(review, services, images, reused)
 		a.releaseTargetFacts(targets, review)
+		if len(review.components) > 0 {
+			a.componentPreview(review)
+			if len(images) == 0 {
+				return
+			}
+		}
 		ui.Text(func() string {
 			return a.t("发布会更新远端服务。启动前保留目标主机最近 7 个历史 Compose 项目，清理符合条件的旧网络、容器及其可写层。镜像和卷会保留。",
 				"Releasing updates remote services. Before startup, the app keeps the 7 newest legacy Compose projects on each target and removes eligible older networks, containers, and their writable layers. Images and volumes are kept.")
@@ -264,6 +270,9 @@ func (a *App) releaseConfirmationSummary() {
 
 func releaseApproved(review *releaseReview) bool {
 	if !reviewReady(review) {
+		return false
+	}
+	if len(review.components) > 0 && (review.approveCommands == nil || !review.approveCommands.Get()) {
 		return false
 	}
 	needsConsent := len(review.check.reused) != 0 || slices.ContainsFunc(review.batch, func(target batchTarget) bool { return len(target.Check.reused) != 0 })
@@ -299,6 +308,9 @@ func (a *App) releaseVersionFacts(review *releaseReview, services, images []stri
 			a.releaseReviewFact("传输方式", "Transfer method", method)
 			a.releaseReviewFact("并行度", "Parallelism", strconv.Itoa(max(1, review.parallelism)))
 		})
+		if len(images) == 0 && len(review.components) > 0 {
+			return
+		}
 		ui.Column().Style(s.Gap(4)).Children(func() {
 			ui.Text(func() string { return a.t("镜像", "Images") }).Style(muted, s.FontSize(12))
 			if len(images) == 0 {
@@ -407,6 +419,9 @@ func (a *App) releaseReviewFact(zh, en, value string) {
 }
 
 func (a *App) releaseTargetReason(check releaseCheck) string {
+	if check.problem != "" {
+		return check.problem + " · " + a.releaseError(check.phase)
+	}
 	switch check.phase {
 	case "ready":
 		return ""

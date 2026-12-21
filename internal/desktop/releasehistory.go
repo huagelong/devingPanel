@@ -268,6 +268,7 @@ func (a *App) releaseHistoryHost(task localstate.ReleaseTask) {
 			ui.Text(func() string { return a.buildResultLabel(task) })
 			a.releaseFailureSummary(task)
 		}
+		a.componentRows(task, true)
 		if task.CanResumeBatch {
 			ui.Show(func() bool { return !a.release.busy.Get() }, func() {
 				a.secondaryIcon("start", "继续批次", "Resume batch").
@@ -295,13 +296,18 @@ func (a *App) releaseHistoryHost(task localstate.ReleaseTask) {
 			}
 			ui.Text(a.t("耗时", "Elapsed") + " · " + releaseElapsed([]localstate.ReleaseTask{task})).Style(muted)
 		})
-		if task.RollbackOf == 0 && (task.Result == "healthy" || task.Result == "started") {
+		if composeRollbackEligible(task) {
 			archiveAvailable := false
 			if task.HasMaterials {
 				info, err := os.Stat(task.Archive)
 				archiveAvailable = err == nil && info.Mode().IsRegular() && info.Size() > 0
 			}
-			a.namedAction(ui.Button(""), "undo", func() string { return a.t("回滚到此版本", "Roll back to this version") }).
+			a.namedAction(ui.Button(""), "undo", func() string {
+				if len(task.Components) > 0 {
+					return a.t("回滚 Docker Compose", "Roll back Docker Compose")
+				}
+				return a.t("回滚到此版本", "Roll back to this version")
+			}).
 				Style(s.AlignSelf(s.Start)).
 				Disabled(func() bool {
 					return hostRemoved() || task.Cleanup != "" || !archiveAvailable || a.releaseWorkInProgress()
@@ -384,6 +390,33 @@ func (a *App) verifyFeedbackLabel() string {
 }
 
 func (a *App) buildResultLabel(task localstate.ReleaseTask) string {
+	if len(task.Components) > 0 {
+		if task.Result == "healthy" {
+			return a.t("组件检查通过。", "Components verified.")
+		}
+		if task.Result == "failed" {
+			switch task.Phase {
+			case "batch-health":
+				return a.t("混合发布要求 Docker 镜像包含健康检查。", "Mixed releases require health checks in the Docker images.")
+			case "component-tools", "component-runtime", "component-local", "component-conflict", "environment-changed", "manifest-changed", "git-head-changed", "local-image-changed", "platform", "environment", "fingerprint":
+				return a.releaseError(task.Phase)
+			case "building":
+				return a.t("组件构建失败，请查看日志。", "Component build failed. Check the log.")
+			case "deploying", "verifying", "health-check", "rollback":
+				return a.t("组件切换或健康检查失败，请核对各组件状态。", "Check component activation and health results.")
+			case "verified-upload", "verified-load":
+				return a.t("传输中断，未切换版本。", "Transfer interrupted before activation.")
+			}
+		}
+		if task.Result == "running" {
+			switch task.Phase {
+			case "building":
+				return a.t("正在本机构建组件", "Building locally")
+			case "deploying", "verifying", "rollback":
+				return a.t("正在切换版本并检查组件", "Activating and verifying components")
+			}
+		}
+	}
 	switch task.Phase {
 	case "registry-push", "registry-pull":
 		if task.Result != "running" {

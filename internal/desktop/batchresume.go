@@ -75,6 +75,11 @@ func prepareBatchResume(ctx context.Context, store *localstate.Store, key []byte
 	if err != nil {
 		return project, manifest, nil, "batch-inputs-changed"
 	}
+	// 可续传归档只来自单独发布的 Compose，恢复时跳过未选中的应用。
+	if len(manifest.Builds) == 0 {
+		return project, manifest, nil, "batch-inputs-changed"
+	}
+	manifest.Components, manifest.DockerIndex = nil, 0
 	hosts, err := store.Hosts(ctx)
 	if err != nil {
 		return project, manifest, nil, "database"

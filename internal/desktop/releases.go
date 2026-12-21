@@ -24,6 +24,7 @@ const (
 )
 
 type releasePageState struct {
+	componentPlan    *ui.Signal[*componentSelection]
 	cancelPreflight  context.CancelFunc
 	step             *ui.Signal[int]
 	project          *ui.Signal[projectSummary]
@@ -58,24 +59,30 @@ type releasePageState struct {
 }
 
 type releaseReview struct {
-	reuseConfirmed *ui.Signal[bool]
-	freshTag       bool
-	projectName    string
-	tag            string
-	commit         string
-	host           localstate.Host
-	check          releaseCheck
-	source         []byte
-	batch          []batchTarget
-	parallelism    int
-	mixed          bool
-	boundIDs       []int64
-	omittedHosts   []string
-	registry       localstate.RegistrySettings
+	components      []projectconfig.Component
+	skip            []string
+	dockerIndex     int
+	approveCommands *ui.Signal[bool]
+	autoRollback    *ui.Signal[bool]
+	reuseConfirmed  *ui.Signal[bool]
+	freshTag        bool
+	projectName     string
+	tag             string
+	commit          string
+	host            localstate.Host
+	check           releaseCheck
+	source          []byte
+	batch           []batchTarget
+	parallelism     int
+	mixed           bool
+	boundIDs        []int64
+	omittedHosts    []string
+	registry        localstate.RegistrySettings
 }
 
 func newReleasePageState() releasePageState {
 	return releasePageState{
+		componentPlan:    ui.NewSignal[*componentSelection](nil),
 		step:             ui.NewSignal(releaseProjectStep),
 		project:          ui.NewSignal(projectSummary{}),
 		targets:          ui.NewSignalFunc([]localstate.Host{}, slices.Equal),
@@ -169,7 +176,9 @@ func (a *App) releasePage() {
 
 func (a *App) releaseExecution() {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(20)).Children(func() {
-		ui.Show(func() bool { return !a.dockerReady() && a.release.step.Get() != releaseResultStep }, a.dockerSetup)
+		ui.Show(func() bool {
+			return !a.dockerReady() && a.release.step.Get() == releaseConfirmStep && a.release.review.Get() != nil && a.release.review.Get().check.phase == "docker"
+		}, a.dockerSetup)
 		ui.Show(func() bool { return a.containerBusy.Get() || a.maintenanceBusy.Get() }, func() {
 			a.notice("其他操作尚未结束，请稍后发布。", "Wait for the current operation to finish before releasing.")
 		})
@@ -256,6 +265,9 @@ func (a *App) releaseProjects() {
 			})
 			ui.Column().Style(reviewSection).Children(func() {
 				ui.Text(a.t("部署服务", "Deployment services")).Style(section)
+				for _, c := range manifest.Components {
+					ui.Text(c.Name + " · " + c.Kind).Style(s.BreakAll(true))
+				}
 				for _, build := range manifest.Builds {
 					ui.Row().Style(s.Gap(12), s.Align(s.Center), s.Wrap(true)).Children(func() {
 						ui.Icon(actionIcon("box")).Style(muted, s.Width(16), s.Height(16))
@@ -274,17 +286,21 @@ func (a *App) releaseProjects() {
 					return a.t("正在读取目标主机", "Loading targets")
 				}
 				return a.t("开始预检", "Run preflight")
-			}).Disabled(func() bool { return a.releaseSelectionLocked() || !a.dockerReady() }).OnClick(func() { a.selectReleaseProject(project()) })
+			}).Disabled(func() bool { return a.releaseSelectionLocked() }).OnClick(func() { a.selectReleaseProject(project()) })
 		})
 	})
 }
 
 func (a *App) selectReleaseProject(project projectSummary) {
+	a.selectForRelease(project, "", 0)
+}
+
+func (a *App) selectForRelease(project projectSummary, only string, hostID int64) {
 	if a.releaseSelectionLocked() {
 		return
 	}
 	a.chooseRelease(project)
-	if !a.dockerReady() || a.store == nil {
+	if a.store == nil {
 		return
 	}
 	if a.releaseProjectDirty(project.ID) {
@@ -301,6 +317,7 @@ func (a *App) selectReleaseProject(project projectSummary) {
 		defer cancel()
 		ids, err := store.ProjectTargets(ctx, project.ID)
 		targets := orderedTargets(ids, hosts)
+		manifest, source, _ := projectconfig.Load(project.Directory)
 		mygo.RunOnMain(func() {
 			a.release.readingTargets.Set(false)
 			a.release.busy.Set(false)
@@ -309,6 +326,28 @@ func (a *App) selectReleaseProject(project projectSummary) {
 				return
 			}
 			a.prepareReleaseTargets(project, targets)
+			a.release.componentPlan.Set(nil)
+			if len(manifest.Components) > 0 {
+				plan := selectComponents(manifest, source)
+				if only != "" {
+					for i, name := range plan.names {
+						plan.checks[i].Set(name == only)
+					}
+					a.setReleaseBatchTargets(slices.DeleteFunc(slices.Clone(targets), func(h localstate.Host) bool { return h.ID != hostID }))
+				}
+				a.release.componentPlan.Set(plan)
+				a.release.review.Set(nil)
+				a.release.step.Set(releaseConfirmStep)
+				a.release.adjustingTargets.Set(true)
+				if only != "" && !plan.any() {
+					a.release.message.Set("manifest-changed")
+				}
+				return
+			}
+			if only != "" {
+				a.release.message.Set("manifest-changed")
+				return
+			}
 			a.reviewRelease()
 		})
 	}()
@@ -395,6 +434,7 @@ func (a *App) prepareReleaseTargets(project projectSummary, targets []localstate
 }
 
 func (a *App) releaseTargets() {
+	a.componentPicker()
 	ui.Dynamic(func() {
 		targets := a.release.targets.Get()
 		if len(targets) == 0 {
@@ -490,7 +530,7 @@ func (a *App) reviewRelease() {
 }
 
 func (a *App) reviewReleaseVersion(fresh bool) {
-	if a.releaseWorkInProgress() || !a.dockerReady() {
+	if a.releaseWorkInProgress() {
 		return
 	}
 	a.release.review.Set(nil)
@@ -500,6 +540,8 @@ func (a *App) reviewReleaseVersion(fresh bool) {
 		a.release.message.Set("draft")
 		return
 	}
+	plan := a.release.componentPlan.Get()
+	skip := plan.omitted()
 	hostID := a.release.host.Get().ID
 	if hostID == 0 {
 		if len(a.release.targets.Get()) == 0 {
@@ -556,6 +598,15 @@ func (a *App) reviewReleaseVersion(fresh bool) {
 			a.finishReleaseReview(nil, "manifest")
 			return
 		}
+		if plan != nil && string(source) != plan.source || plan == nil && len(manifest.Components) > 0 {
+			a.finishReleaseReview(nil, "manifest-changed")
+			return
+		}
+		manifest = manifest.Selected(skip)
+		if len(manifest.Components) == 0 && len(manifest.Builds) == 0 {
+			a.finishReleaseReview(nil, "components")
+			return
+		}
 		tag, commit, err := manifest.ReleaseTag(project.Directory, time.Now())
 		if err != nil {
 			reason := "tag"
@@ -569,15 +620,21 @@ func (a *App) reviewReleaseVersion(fresh bool) {
 		if fresh {
 			tag = tag[:min(104, len(tag))] + "-new-" + rand.Text()[:10]
 		}
-		registry, err := store.RegistrySettings(ctx)
-		if err != nil {
-			a.finishReleaseReview(nil, "registry-settings")
-			return
-		}
-		if !registry.Enabled {
-			registry = localstate.RegistrySettings{}
+		var registry localstate.RegistrySettings
+		if len(manifest.Components) == 0 {
+			settings, err := store.RegistrySettings(ctx)
+			if err != nil {
+				a.finishReleaseReview(nil, "registry-settings")
+				return
+			}
+			if settings.Enabled {
+				registry = settings
+			}
 		}
 		review := &releaseReview{projectName: manifest.Name, tag: tag, commit: commit, host: host, source: source, parallelism: parallelism, registry: registry, freshTag: fresh}
+		review.skip = skip
+		review.components = manifest.Components
+		review.dockerIndex = manifest.DockerIndex
 		review.boundIDs = targets
 		review.omittedHosts = omittedReleaseHosts(targets, hosts, host, selectedBatch)
 		batch := make([]batchTarget, len(selectedBatch))
@@ -650,6 +707,8 @@ func (a *App) finishReleaseReview(review *releaseReview, message string) {
 			a.release.cancelPreflight = nil
 		}
 		if review != nil {
+			review.approveCommands = ui.NewSignal(false)
+			review.autoRollback = ui.NewSignal(true)
 			review.reuseConfirmed = ui.NewSignal(false)
 		}
 		a.release.review.Set(review)
@@ -689,7 +748,7 @@ func (a *App) releaseConfirmation() {
 		ui.Show(a.release.adjustingTargets, func() {
 			a.namedAction(ui.PrimaryButton(""), "check", func() string { return a.t("完成调整", "Done") }).
 				Disabled(func() bool {
-					return a.releaseWorkInProgress() || !a.dockerReady() || len(a.release.batchHosts.Get()) == 0
+					return a.releaseWorkInProgress() || !a.release.componentPlan.Get().any() || len(a.release.batchHosts.Get()) == 0
 				}).OnClick(func() {
 				a.release.adjustingTargets.Set(false)
 				a.reviewRelease()
@@ -706,7 +765,7 @@ func (a *App) releaseConfirmation() {
 				return a.t("开始发布", "Start release")
 			}).
 				Disabled(func() bool {
-					return a.releaseWorkInProgress() || !a.dockerReady() || !releaseApproved(a.release.review.Get())
+					return a.releaseWorkInProgress() || !releaseApproved(a.release.review.Get())
 				}).OnClick(a.startLocalBuild)
 		})
 	})
@@ -749,6 +808,20 @@ func (a *App) releaseScopeNotice(selected int, omitted []string) {
 }
 
 func (a *App) releaseError(phase string) string {
+	switch phase {
+	case "components":
+		return a.t("请至少选择一个组件。", "Select at least one component.")
+	case "component-pending":
+		return a.t("该项目在目标主机上有未完成的任务，请先核实发布结果。", "Verify the outstanding release on this host first.")
+	case "component-runtime":
+		return a.t("请用 root 连接 SSH，检查 systemd、普通运行账号、运行时和部署目录权限。", "Connect as root via SSH and check systemd, the non-root service user and runtime path.")
+	case "component-tools":
+		return a.t("请检查 Linux 架构、tar、校验工具、健康检查命令和部署目录权限。", "Check Linux architecture, tar, checksum and probe tools, and deployment permissions.")
+	case "component-local":
+		return a.t("找不到本机构建命令，请检查命令和工作目录。", "Check the local build command and working directory.")
+	case "component-conflict":
+		return a.t("部署目录或同名服务已被占用，请使用独立目录和服务名。", "Use a dedicated directory and a unique service name.")
+	}
 	switch phase {
 	case "no-bound-targets":
 		return a.t("请在项目的「目标主机」中保存绑定。", "Save a host under the project's Target hosts tab.")

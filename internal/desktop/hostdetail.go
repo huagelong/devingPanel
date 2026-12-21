@@ -74,12 +74,14 @@ func (a *App) hostDetail(host localstate.Host) {
 		}
 	})
 	ui.Dynamic(func() {
-		ui.Tabs(tab, a.t("资源监控", "Resource monitoring"), a.t("基本信息", "Basic information")).Style(s.AlignSelf(s.Start))
+		ui.Tabs(tab, a.t("资源监控", "Resource monitoring"), a.t("基本信息", "Basic information"), a.t("系统服务", "Services")).Style(s.AlignSelf(s.Start))
 	})
 	ui.TabPanels(tab, func() {
 		ui.Column().Style(s.Gap(16)).Children(func() { a.hostMonitor(host, tab) })
 	}, func() {
 		ui.Column().Style(s.Gap(20), s.Padding(16, 0)).Children(func() { a.hostBasicInfo(host) })
+	}, func() {
+		ui.Show(func() bool { return tab.Get() == 2 }, func() { a.systemServices(host) })
 	})
 }
 

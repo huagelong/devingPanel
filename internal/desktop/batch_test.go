@@ -90,7 +90,7 @@ func TestBatchInputsMatchSavedEnvironment(t *testing.T) {
 	if err := store.SaveProjectTargets(ctx, project.ID, ids); err != nil {
 		t.Fatal(err)
 	}
-	source := []byte(`version: 2
+	source := []byte(`version: 1
 name: Test
 tag: "{timestamp}"
 builds:

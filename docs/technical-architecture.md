@@ -2,7 +2,9 @@
 
 ## 技术选型与边界
 
-正式桌面客户端采用 Go 和 [MyGo](https://github.com/egoist/mygo) 的原生 UI 模式。界面、发布流程和本地数据都在客户端进程内；VPS 只需 SSH、Docker Engine 和 Docker Compose，不部署本产品的服务或 agent，也不在 VPS 构建镜像。
+正式桌面客户端采用 Go 和 [MyGo](https://github.com/egoist/mygo) 的原生 UI 模式。界面、发布流程和本地数据都在客户端进程内。客户端在本机构建，通过 SSH 发布，VPS 无需安装面板代理。只有容器组件依赖 Docker。
+
+项目配置文件 `devingpanel.yaml` 统一使用 `version: 1`。[多组件项目](components.md) 用 `builds` 定义镜像构建，用 `components` 定义应用组件。两者至少配置一项。混合发布时，`docker_index` 指定 Compose 的执行位置。发布前冻结选择，分平台构建产物。各主机先接收归档，再按顺序切换版本。应用通过 SFTP 传输，校验后切换软链接，常驻进程交给 systemd。SQLite 的 release_components 表按任务记录主机指纹、组件版本、摘要和执行状态。中断核实、手动回滚和版本清理使用同一份记录。
 
 桌面骨架固定使用 MyGo `v1.0.0-beta.6` 和 Go 1.27.3 或更新版本。Windows 开发时从仓库根目录启动：
 

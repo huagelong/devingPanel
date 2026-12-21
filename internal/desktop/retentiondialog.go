@@ -35,6 +35,11 @@ func (a *App) retentionConfirmation(versions []localstate.RetentionVersion, prot
 									ui.Text(version.Host).Style(muted, s.FontSize(13), s.MinWidth(0), s.BreakAll(true))
 								})
 							})
+							if version.Component != nil {
+								ui.Text(version.Component.Name+" · "+versionPath(*version.Component)).Style(muted, s.BreakAll(true))
+							} else if len(version.Images) > 0 {
+								ui.Text("Docker Compose").Style(muted)
+							}
 							ui.Text(version.Tag).Style(s.Font("monospace"), s.FontSize(13), s.BreakAll(true), s.Width(s.Fill))
 						})
 					}

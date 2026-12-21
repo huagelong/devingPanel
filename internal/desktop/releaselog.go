@@ -131,7 +131,7 @@ func (a *App) releaseLogText(lines []releaseLogLine) string {
 	var output strings.Builder
 	for _, line := range lines {
 		prefix := line.RecordedAt + " · " + line.host + " · "
-		for text := range strings.SplitSeq(a.releaseEventLabel(line.ReleaseEvent), "\n") {
+		for text := range strings.SplitSeq(a.releaseEventLabel(line.ReleaseEvent, line.components), "\n") {
 			if output.Len() > 0 {
 				output.WriteByte('\n')
 			}
@@ -142,19 +142,20 @@ func (a *App) releaseLogText(lines []releaseLogLine) string {
 	return output.String()
 }
 
-func (a *App) releaseEventLabel(event localstate.ReleaseEvent) string {
+func (a *App) releaseEventLabel(event localstate.ReleaseEvent, components []localstate.ComponentVersion) string {
 	if event.Phase == localstate.ComposeFailureEvent {
 		return a.composeFailureText(event.Result)
 	}
 	if event.Phase == localstate.DockerBuildEvent {
 		return event.Result
 	}
-	return a.buildResultLabel(localstate.ReleaseTask{Phase: event.Phase, Result: event.Result})
+	return a.buildResultLabel(localstate.ReleaseTask{Phase: event.Phase, Result: event.Result, Components: components})
 }
 
 type releaseLogLine struct {
 	localstate.ReleaseEvent
-	host string
+	host       string
+	components []localstate.ComponentVersion
 }
 
 func readReleaseLogLines(ctx context.Context, store *localstate.Store, tasks []localstate.ReleaseTask) ([]releaseLogLine, error) {
@@ -165,7 +166,7 @@ func readReleaseLogLines(ctx context.Context, store *localstate.Store, tasks []l
 			return nil, err
 		}
 		for _, event := range events {
-			lines = append(lines, releaseLogLine{ReleaseEvent: event, host: task.Host})
+			lines = append(lines, releaseLogLine{ReleaseEvent: event, host: task.Host, components: task.Components})
 		}
 	}
 	slices.SortStableFunc(lines, func(a, b releaseLogLine) int { return strings.Compare(a.RecordedAt, b.RecordedAt) })

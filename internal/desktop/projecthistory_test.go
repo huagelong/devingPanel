@@ -31,7 +31,7 @@ func TestProjectHistoryKeepsPublishedSnapshotAfterRename(t *testing.T) {
 		const compose = "services: {web: {image: '${DEVINGPANEL_IMAGE_WEB}'}}\n"
 		must(os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte(compose), 0600))
 		manifest := projectconfig.Manifest{
-			Version: 2, Name: name, Tag: "{timestamp}",
+			Version: 1, Name: name, Tag: "{timestamp}",
 			Builds: []projectconfig.Build{{Service: "web", Dockerfile: "Dockerfile", Image: image, Platform: "auto"}},
 			Deploy: projectconfig.Deploy{Compose: projectconfig.Compose{Files: []string{"compose.yaml"}}},
 		}

@@ -11,6 +11,7 @@ import (
 )
 
 type RetentionVersion struct {
+	Component *ComponentVersion
 	ReleaseTask
 	Rank int
 }
@@ -24,7 +25,7 @@ const rankedReleases = `WITH ranked AS (
 	LEFT JOIN release_rollbacks b ON b.task_id=t.id
 	LEFT JOIN release_materials m ON m.task_id=t.id
 	LEFT JOIN release_cleanup c ON c.task_id=t.id
-	WHERE b.task_id IS NULL AND t.result IN ('healthy','started') AND coalesce(c.state,'')<>'cleaned'
+	WHERE b.task_id IS NULL AND ` + verifiedComposeResult + ` AND coalesce(c.state,'')<>'cleaned'
 ) `
 
 func (version RetentionVersion) CleanupEligible(count int) bool {
@@ -45,7 +46,7 @@ func (s *Store) ProtectedImageReferences(ctx context.Context, dockerID string, c
 		WHERE (coalesce(e.docker_id,'')='' OR e.docker_id=?) AND t.id<>?
 		AND coalesce(c.state,'') <> 'cleaned' AND (
 			t.result IN ('running','pending','unknown') OR c.state='unknown'
-			OR (t.result IN ('healthy','started') AND b.task_id IS NULL AND coalesce(c.state,'')='' AND
+			OR (`+verifiedComposeResult+` AND b.task_id IS NULL AND coalesce(c.state,'')='' AND
 				(ranked.position IS NULL OR (ranked.materials AND ranked.position<=?) OR coalesce(e.docker_id,'')=''))
 		)`, dockerID, cleaningTaskID, count)
 	if err != nil {
@@ -80,7 +81,7 @@ func (s *Store) RecordRemovedImageTag(ctx context.Context, dockerID string, alia
 		SELECT t.id,'untagged' FROM release_tasks t
 		JOIN release_evidence e ON e.task_id=t.id
 		JOIN json_each(t.images) image
-		WHERE e.docker_id=? AND image.value IN (SELECT value FROM json_each(?)) AND t.result IN ('healthy','started')
+		WHERE e.docker_id=? AND image.value IN (SELECT value FROM json_each(?)) AND `+verifiedComposeResult+`
 		AND NOT EXISTS(SELECT 1 FROM release_rollbacks b WHERE b.task_id=t.id)
 		ON CONFLICT(task_id) DO NOTHING`, dockerID, string(tags))
 	return err
@@ -139,7 +140,41 @@ func (s *Store) RetentionVersions(ctx context.Context) ([]RetentionVersion, erro
 		}
 		versions = append(versions, version)
 	}
+	tasks, err := s.readReleaseTasks(ctx, "", `WHERE rc.task_id IS NOT NULL AND release_rollbacks.task_id IS NULL AND release_tasks.result IN ('healthy','failed','skipped') ORDER BY release_tasks.id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	type group struct {
+		project, host int64
+		name          string
+	}
+	rank := map[group]int{}
+	for _, task := range tasks {
+		for _, v := range task.Components {
+			if v.Kind == "compose" || v.State != "healthy" || v.FilesDigest == "" {
+				continue
+			}
+			key := group{task.ProjectID, task.HostID, v.Name}
+			rank[key]++
+			app := task
+			app.Cleanup = ""
+			app.HasMaterials = true
+			versions = append(versions, RetentionVersion{ReleaseTask: app, Component: &v, Rank: rank[key]})
+		}
+	}
 	return versions, nil
+}
+
+// 只标记被清理的组件，同一次发布中的其他组件仍然可以回滚。
+func (s *Store) MarkComponentRemoved(ctx context.Context, taskID int64, version string) error {
+	r, err := s.db.Execute(ctx, `UPDATE release_components SET snapshot=json_set(snapshot,
+ '$['||(SELECT key FROM json_each(snapshot) WHERE json_extract(value,'$.Version')=?)||'].State','removed')
+ WHERE task_id=? AND EXISTS(SELECT 1 FROM json_each(snapshot) WHERE json_extract(value,'$.Version')=?
+ AND json_extract(value,'$.State')='healthy')`, version, taskID, version)
+	if err == nil && r.Changes != 1 {
+		return errors.New("component history changed")
+	}
+	return err
 }
 
 func (s *Store) BeginCleanup(ctx context.Context, id int64) error {

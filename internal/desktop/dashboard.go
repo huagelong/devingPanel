@@ -150,6 +150,9 @@ func (a *App) dashboardFailureReason(task localstate.ReleaseTask) string {
 			return message
 		}
 	}
+	if len(task.Components) > 0 {
+		return a.buildResultLabel(task)
+	}
 	if task.Phase == "deploying" {
 		return a.t("容器未能正常启动", "Containers did not start successfully.")
 	}

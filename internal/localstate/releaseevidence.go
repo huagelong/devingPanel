@@ -59,8 +59,8 @@ func (s *Store) releaseMaterials(ctx context.Context, taskID int64, cleanup stri
 }
 
 func (s *Store) PendingDeployment(ctx context.Context, projectID, hostID int64) (bool, error) {
-	rows, err := s.db.Query(ctx, `SELECT 1 FROM release_tasks t JOIN release_remote r ON t.id=r.task_id
-		WHERE t.project_id=? AND r.host_id=? AND t.result IN ('unknown','running') LIMIT 1`, projectID, hostID)
+	rows, err := s.db.Query(ctx, `SELECT 1 FROM release_tasks t LEFT JOIN release_remote r ON t.id=r.task_id LEFT JOIN release_components c ON t.id=c.task_id
+		WHERE t.project_id=? AND coalesce(r.host_id,t.host_id)=? AND (r.task_id IS NOT NULL OR c.task_id IS NOT NULL) AND t.result IN ('unknown','running') LIMIT 1`, projectID, hostID)
 	if err != nil {
 		return false, err
 	}

@@ -14,6 +14,10 @@ import (
 )
 
 func canRetryBatchTarget(task localstate.ReleaseTask) bool {
+	// 组件重发需重新确认本机构建命令。
+	if len(task.Components) > 0 {
+		return false
+	}
 	switch task.Phase {
 	case "connection", "credentials", "host-changed", "docker-changed":
 		return true

@@ -61,10 +61,10 @@ func (e *projectEditor) buildConfiguration() ([]projectconfig.Build, bool) {
 }
 
 func (e *projectEditor) buildsDirty() bool {
-	return e.tag.Get() != e.manifest.Tag || e.buildItemsDirty()
+	return e.tag.Get() != e.manifest.Tag || e.componentChanges() || e.dockerBuildsDirty()
 }
 
-func (e *projectEditor) buildItemsDirty() bool {
+func (e *projectEditor) dockerBuildsDirty() bool {
 	builds, unique := e.buildConfiguration()
 	return !unique ||
 		!slices.EqualFunc(builds, e.manifest.Builds, func(a, b projectconfig.Build) bool {
@@ -77,7 +77,7 @@ func (a *App) projectBuildForm(editor *projectEditor) {
 	ui.Column().Style(s.Gap(16), s.MinWidth(0)).Children(func() {
 		ui.Text(func() string { return a.t("构建配置", "Build configuration") }).Style(section)
 		ui.Text(func() string {
-			return a.t("多个服务共用项目根目录作为构建上下文。", "Builds share the project root as their build context.")
+			return a.t("所有组件共用项目绑定的目标主机。", "All components use the same project targets.")
 		}).Style(muted)
 		ui.Column().Style(s.Gap(6), s.MinWidth(0)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.MaxWidth(360)).Children(func() {
@@ -85,12 +85,14 @@ func (a *App) projectBuildForm(editor *projectEditor) {
 			})
 			for _, hint := range [][2]string{
 				{"{timestamp} 是默认规则。没有 Git 仓库时也能按发布时间生成标签。", "{timestamp} is the default. It uses the release time and works without a Git repository."},
-				{"{git-sha} 使用当前 Git 提交号。同一提交再次发布时，可复用同名本机镜像。", "{git-sha} uses the current Git commit ID. Releasing the same commit again can reuse the local image with that tag."},
-				{"{git-sha}-{timestamp} 保留提交号，并按发布时间生成新标签。想重新构建同一提交时用这条规则。", "{git-sha}-{timestamp} keeps the commit ID and creates a new time-based tag. Use it to rebuild the same commit."},
+				{"{git-sha} 使用当前 Git 提交号。", "{git-sha} uses the current Git commit ID."},
+				{"{git-sha}-{timestamp} 为同一提交生成不同的版本。", "{git-sha}-{timestamp} creates distinct tags for the same commit."},
 			} {
 				ui.Text(func() string { return a.t(hint[0], hint[1]) }).Style(muted, s.FontSize(12))
 			}
 		})
+		a.componentForm(editor)
+		ui.Text("Docker Compose").Style(section)
 		ui.Dynamic(func() {
 			builds := editor.builds.Get()
 			for index, build := range builds {
@@ -116,28 +118,41 @@ func (a *App) projectBuildForm(editor *projectEditor) {
 				Disabled(func() bool { return len(builds) >= 30 || a.projectChangesBlocked() }).
 				Style(s.AlignSelf(s.Start)).OnClick(func() {
 				draft := newBuildInput(projectconfig.Build{Dockerfile: "Dockerfile", Platform: "auto"})
+				if len(editor.compose.Get()) == 0 {
+					editor.compose.Set(composeInputs(editor.initialComposeFiles()))
+				}
 				editor.builds.Set(append(slices.Clone(builds), draft))
 			})
 		})
 	})
 }
 
+func (a *App) saveProjectBuilds(editor *projectEditor) {
+	builds, unique := editor.buildConfiguration()
+	if !unique {
+		a.projects.message.Set(projectDuplicateBuildArg)
+		return
+	}
+	manifest := editor.manifest
+	manifest.Tag, manifest.Builds = editor.tag.Get(), builds
+	editor.applyComponents(&manifest)
+	a.saveProjectManifest(editor, manifest)
+}
+
 func (a *App) projectBuildActionsBar(editor *projectEditor) {
 	locked := func() bool { return a.projectChangesBlocked() || !editor.buildsDirty() }
 	a.projectSaveButton(editor, func() {
-		builds, unique := editor.buildConfiguration()
-		if !unique {
-			a.projects.message.Set(projectDuplicateBuildArg)
-			return
-		}
-		manifest := editor.manifest
-		manifest.Tag, manifest.Builds = editor.tag.Get(), builds
-		a.saveProjectManifest(editor, manifest)
+		a.saveProjectBuilds(editor)
 	})
 	ui.Show(editor.buildsDirty, func() {
 		a.secondaryIcon("undo", "放弃修改", "Discard changes").Disabled(locked).OnClick(func() {
 			editor.tag.Set(editor.manifest.Tag)
 			editor.builds.Set(buildInputs(editor.manifest.Builds))
+			editor.components.Set(componentInputs(editor.manifest.Components))
+			editor.dockerIndex.Set(editor.manifest.DockerIndex)
+			if len(editor.manifest.Builds) == 0 || len(editor.compose.Get()) == 0 {
+				editor.compose.Set(composeInputs(editor.manifest.Deploy.Compose.Files))
+			}
 			a.projects.message.Set(projectNoMessage)
 		})
 	})
@@ -164,7 +179,11 @@ func (a *App) projectBuildActions(editor *projectEditor, builds []*buildInput, i
 		projectRowButton(projectDown, func() string { return a.t("下移", "Move down") }).
 			Disabled(func() bool { return index == len(builds)-1 || a.projectChangesBlocked() }).OnClick(func() { move(index + 1) })
 		projectRowButton(projectRemove, func() string { return a.t("删除构建", "Remove build") }).
-			Disabled(func() bool { return len(builds) == 1 || a.projectChangesBlocked() }).OnClick(func() {
+			Disabled(func() bool { return len(builds) == 1 && len(editor.components.Get()) == 0 || a.projectChangesBlocked() }).OnClick(func() {
+			if len(builds) == 1 {
+				editor.compose.Set(nil)
+				editor.dockerIndex.Set(0)
+			}
 			editor.builds.Set(slices.Delete(slices.Clone(builds), index, index+1))
 		})
 	})
