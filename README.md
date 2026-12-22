@@ -15,14 +15,15 @@ npm --prefix _manual start
 
 ## 更新手册和发布
 
-1. 在桌面项目里更新指南。检查 `_manual/sidebars.js` 的目录清单。首页和 `_manual/docs/intro.md` 在本站维护。
-2. 在本站分支根目录执行以下命令。把 `../devingPanel` 换成桌面项目的实际路径。只调整网站样式时跳过同步步骤。同步会覆盖清单中与桌面项目同名的手册。
-3. 构建会重新生成根目录的 `docs`，并验证链接、锚点、站点地图、域名和本地搜索索引。预览后同时提交 `_manual` 和 `docs`，将 `gh-pages` 推送到 GitHub。
+直接编辑 [手册源码](_manual/docs/)。新增、移动或删除页面时，同时更新 [侧边栏目录](_manual/sidebars.js) 和相关链接。首页在 [index.jsx](_manual/src/pages/index.jsx)。
+
+在 `gh-pages` 工作树根目录构建并预览。构建会重新生成根目录的 `docs/`，直接修改其中的文件会在下次构建时丢失。
 
 ```sh
-npm --prefix _manual run sync -- ../devingPanel
 npm --prefix _manual run build
 npm --prefix _manual run serve
 ```
+
+构建时会检查链接、锚点、站点地图、域名和本地搜索索引。预览确认后，同时提交 `_manual/` 和 `docs/` 的改动，将 `gh-pages` 推送到 GitHub。
 
 GitHub Pages 使用 `gh-pages` 分支的 `/docs`。自定义域名为 `devingpanel.devinghub.com`，DNS 使用指向 `huagelong.github.io` 的 CNAME。`_manual/static/CNAME` 与 `_manual/docusaurus.config.js` 中的地址须一致。发布后检查首页、下载入口、中文搜索和深层链接。

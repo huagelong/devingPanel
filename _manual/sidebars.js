@@ -1,4 +1,3 @@
-// 同步脚本只读取本表里的手册，避免将开发记录或测试资料发布到站点。
 const section = (label, entries) => ({
   type: 'category', label, collapsed: false,
   items: entries.map(([id, label]) => ({type: 'doc', id, label})),
