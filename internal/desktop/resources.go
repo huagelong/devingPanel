@@ -507,6 +507,7 @@ func (a *App) settingsSections() []settingsItem {
 		{"发布保留策略", "Release retention", "box", a.retentionPanel}, {"外观", "Appearance", "sun", a.appearanceSettings},
 		{"镜像仓库", "Image registry", "server", a.registrySettings}, {"备份与恢复", "Backup and restore", "box", a.backupSettings},
 		{"本地环境", "Local environment", "settings", a.localEnvironmentSettings}, {"安全", "Security", "lock", a.securitySettings},
+		{"MCP", "MCP", "server", a.mcpSettings},
 	}
 }
 func (a *App) settingsPage() {

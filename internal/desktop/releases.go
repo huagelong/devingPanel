@@ -59,6 +59,8 @@ type releasePageState struct {
 }
 
 type releaseReview struct {
+	mcpRequestID    string
+	mcpCheck        func(context.Context) bool
 	components      []projectconfig.Component
 	skip            []string
 	dockerIndex     int

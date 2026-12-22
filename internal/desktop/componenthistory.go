@@ -108,60 +108,65 @@ func (a *App) rollbackComponent(source localstate.ReleaseTask, v localstate.Comp
 			a.finishRollbackRequest("")
 			return
 		}
-		ctx, cancel := context.WithTimeout(a.ctx, 12*time.Minute)
-		defer cancel()
-		abort := func() {
-			mygo.RunOnMain(func() {
-				a.release.busy.Set(false)
-				a.notify(a.t("无法回滚，请核对主机、当前任务和版本目录。", "Check the host, pending tasks and release files before rollback."), false)
-			})
-		}
-		if pending, err := store.PendingDeployment(ctx, source.ProjectID, h.ID); err != nil || pending {
-			abort()
-			return
-		}
-		auth, err := hostAuth(h, "", hostKey{})
-		if err != nil {
-			abort()
-			return
-		}
-		client, disconnect, _, err := connectSSHHost(ctx, store, h, h.Fingerprint, auth)
-		if err != nil || client == nil {
-			abort()
-			return
-		}
-		defer disconnect()
-		old, err := previousApplication(ctx, client, store, localstate.ReleaseTask{ProjectID: source.ProjectID, HostID: h.ID, ComponentHostKey: h.Fingerprint}, v)
-		if err != nil || old.Version == "" || old.Version == v.Version || !componentIntact(client, v) || linuxPlatform(client) != source.Platform {
-			abort()
-			return
-		}
-		v.State = "activating"
-		t, err := store.CreateRollbackTask(ctx, localstate.ReleaseTask{
-			ProjectID: source.ProjectID, Project: source.Project, RollbackOf: source.ID,
-			Host: source.Host, Tag: source.Tag, Platform: source.Platform,
-			Phase: "rollback", Result: "running", CreatedAt: time.Now().Format(time.DateTime),
-			Components: []localstate.ComponentVersion{v},
-		}, localstate.ReleaseEvidence{HostID: h.ID, Fingerprint: h.Fingerprint, Directory: versionPath(v)})
-		if err != nil {
-			abort()
-			return
-		}
-		_ = store.AppendDockerBuildEvent(ctx, t.ID, v.Name+" · activating")
-		a.showBuild(t)
-		err = switchComponent(client, v, old.Version)
-		if err == nil {
-			err = waitForApplication(ctx, client, v)
-		}
-		result := "healthy"
-		if err != nil {
-			result = remoteOutcome(ctx, err)
-		}
-		if !componentState(ctx, store, &t, 0, result) {
-			result = "unknown"
-		}
-		a.finishRemoteTask(store, t, "rollback", result)
+		a.executeComponentRollback(store, source, v, h, "")
 	}()
+}
+
+func (a *App) executeComponentRollback(store *localstate.Store, source localstate.ReleaseTask, v localstate.ComponentVersion, h localstate.Host, requestID string) {
+	ctx, cancel := context.WithTimeout(a.ctx, 12*time.Minute)
+	defer cancel()
+	abort := func() {
+		mygo.RunOnMain(func() {
+			a.release.busy.Set(false)
+			a.notify(a.t("无法回滚，请核对主机、当前任务和版本目录。", "Check the host, pending tasks and release files before rollback."), false)
+		})
+	}
+	if pending, err := store.PendingDeployment(ctx, source.ProjectID, h.ID); err != nil || pending {
+		abort()
+		return
+	}
+	auth, err := hostAuth(h, "", hostKey{})
+	if err != nil {
+		abort()
+		return
+	}
+	client, disconnect, _, err := connectSSHHost(ctx, store, h, h.Fingerprint, auth)
+	if err != nil || client == nil {
+		abort()
+		return
+	}
+	defer disconnect()
+	old, err := previousApplication(ctx, client, store, localstate.ReleaseTask{ProjectID: source.ProjectID, HostID: h.ID, ComponentHostKey: h.Fingerprint}, v)
+	if err != nil || old.Version == "" || old.Version == v.Version || !componentIntact(client, v) || linuxPlatform(client) != source.Platform {
+		abort()
+		return
+	}
+	v.State = "activating"
+	t, err := store.CreateRollbackTask(ctx, localstate.ReleaseTask{
+		MCPRequestID: requestID,
+		ProjectID:    source.ProjectID, Project: source.Project, RollbackOf: source.ID,
+		Host: source.Host, Tag: source.Tag, Platform: source.Platform,
+		Phase: "rollback", Result: "running", CreatedAt: time.Now().Format(time.DateTime),
+		Components: []localstate.ComponentVersion{v},
+	}, localstate.ReleaseEvidence{HostID: h.ID, Fingerprint: h.Fingerprint, Directory: versionPath(v)})
+	if err != nil {
+		abort()
+		return
+	}
+	_ = store.AppendDockerBuildEvent(ctx, t.ID, v.Name+" · activating")
+	a.showBuild(t)
+	err = switchComponent(client, v, old.Version)
+	if err == nil {
+		err = waitForApplication(ctx, client, v)
+	}
+	result := "healthy"
+	if err != nil {
+		result = remoteOutcome(ctx, err)
+	}
+	if !componentState(ctx, store, &t, 0, result) {
+		result = "unknown"
+	}
+	a.finishRemoteTask(store, t, "rollback", result)
 }
 
 // 中断后必须核对每个组件。仅 Docker 正常或仅链接存在都不能证明整台主机已更新。

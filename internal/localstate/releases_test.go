@@ -8,6 +8,88 @@ import (
 	"time"
 )
 
+func TestMCPRequestSurvivesInterruptedReleaseAndRollback(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	open := func() *Store {
+		t.Helper()
+		s, err := Open(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	store := open()
+	defer func() { store.Close() }()
+	deploy := MCPRequest{ID: "deploy-01", ProjectID: 3, HostID: 7, Operation: "deploy"}
+	must(store.BeginMCPRequest(ctx, deploy))
+	tasks := []ReleaseTask{{MCPRequestID: deploy.ID, ProjectID: 3, HostID: 7, Phase: "health-check", Result: "running"}}
+	must(store.CreateBatchTasks(ctx, "test-batch", 1, tasks))
+	rollback := MCPRequest{ID: "rollback-01", ProjectID: 3, HostID: 7, Operation: "rollback"}
+	must(store.BeginMCPRequest(ctx, rollback))
+	source, err := store.CreateReleaseTask(ctx, ReleaseTask{ProjectID: 3, HostID: 7, Result: "healthy"})
+	must(err)
+	revert, err := store.CreateRollbackTask(ctx, ReleaseTask{
+		MCPRequestID: rollback.ID, ProjectID: 3, RollbackOf: source.ID, Phase: "rollback", Result: "running",
+	}, ReleaseEvidence{HostID: 7})
+	must(err)
+	check := func(id string, taskID int64, want string) {
+		t.Helper()
+		r, err := store.MCPRequest(ctx, id)
+		if err != nil || taskID == 0 || r.TaskID != taskID || r.Result != want {
+			t.Fatalf("%s: task %d result %s, want %d %s: %v", id, r.TaskID, r.Result, taskID, want, err)
+		}
+	}
+	check(deploy.ID, tasks[0].ID, "running")
+	check(rollback.ID, revert.ID, "running")
+	store.Close()
+	store = open()
+	_, err = store.LoadReleaseTasks(ctx)
+	must(err)
+	must(store.InterruptMCPRequests(ctx))
+	check(deploy.ID, tasks[0].ID, "unknown")
+	check(rollback.ID, revert.ID, "unknown")
+	must(store.ResolveReleaseTask(ctx, &tasks[0], "verified", "healthy"))
+	must(store.ResolveReleaseTask(ctx, &revert, "health-check", "failed"))
+	check(deploy.ID, tasks[0].ID, "healthy")
+	check(rollback.ID, revert.ID, "failed")
+}
+
+func TestMCPRequestCanOnlyCreateOneMatchingTask(t *testing.T) {
+	ctx := t.Context()
+	store, err := Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	req := MCPRequest{ID: "deploy-01", ProjectID: 3, HostID: 7, Operation: "deploy"}
+	if err := store.BeginMCPRequest(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	task := ReleaseTask{MCPRequestID: req.ID, ProjectID: 3, HostID: 8, Result: "running"}
+	if _, err := store.CreateReleaseTask(ctx, task); err == nil {
+		t.Fatal("accepted task for a different host")
+	}
+	task.HostID = 7
+	created, err := store.CreateReleaseTask(ctx, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateReleaseTask(ctx, task); err == nil {
+		t.Fatal("accepted a second task for one request")
+	}
+	rows, err := store.ReadReleaseTasks(ctx)
+	if err != nil || len(rows) != 1 || rows[0].ID != created.ID {
+		t.Fatal("rejected creation left an extra task", err)
+	}
+}
+
 func TestBeginReleaseUploadCommitsPhaseAndEvidenceTogether(t *testing.T) {
 	ctx := t.Context()
 	store, err := Open(ctx, t.TempDir())

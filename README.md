@@ -12,6 +12,10 @@ devingPanel 是一个桌面发布工具。你在自己的电脑上构建项目�
 
 已有项目可以参考 [YAML 字段说明](https://devingpanel.devinghub.com/docs/components/)和[多服务部署案例](https://devingpanel.devinghub.com/docs/examples/multi-service/)。发布失败时，先看[故障排查](https://devingpanel.devinghub.com/docs/guide/troubleshooting/)。
 
+## 连接本机 AI 工具
+
+在「设置 → MCP」启用连接，复制 Codex 或 Claude Code 配置，按项目和已绑定主机分别授权。建议先只开放查询。允许发布、回滚或服务控制后，面板会直接执行已授权的操作。构建命令会运行项目脚本，请只授权可信项目。详见[连接与授权步骤](https://devingpanel.devinghub.com/docs/guide/mcp/)。
+
 ## 从源码启动桌面端
 
 开发桌面客户端需要 Go 1.27.3 或更新版本。在仓库根目录运行以下命令。

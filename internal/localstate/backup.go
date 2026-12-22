@@ -192,13 +192,15 @@ func (s *Store) RestoreBackup(ctx context.Context, backup BackupConfig) error {
 	statements := []sqlite.Statement{
 		{SQL: "CREATE TEMP TABLE backup_restore_guard (blocked INTEGER CONSTRAINT restore_requires_idle CHECK(blocked=0))"},
 		{SQL: "INSERT INTO backup_restore_guard VALUES (EXISTS (" + restoreBlocked + "))"},
+		{SQL: "INSERT OR IGNORE INTO host_credential_cleanup SELECT value FROM settings WHERE key='mcp-token-ref' AND value LIKE 'mcp-%'"},
+		{SQL: "DELETE FROM settings WHERE key='mcp-token-ref'"},
 		{SQL: "INSERT OR IGNORE INTO host_credential_cleanup SELECT credential_ref FROM hosts WHERE credential_ref<>''"},
 		{SQL: "INSERT OR IGNORE INTO host_credential_cleanup SELECT proxy_credential_ref FROM hosts WHERE proxy_credential_ref<>''"},
 		{SQL: "INSERT OR IGNORE INTO host_credential_cleanup SELECT credential_ref FROM project_environment WHERE credential_ref<>''"},
 		{SQL: "INSERT OR IGNORE INTO backup_archive_cleanup SELECT archive FROM release_tasks WHERE archive<>''"},
 		{SQL: "INSERT OR IGNORE INTO backup_archive_cleanup SELECT archive FROM release_batch_artifacts WHERE archive<>''"},
 	}
-	for _, table := range []string{"release_batch_artifacts", "release_batch_inputs", "release_batch_skips", "release_batch_stops",
+	for _, table := range []string{"mcp_grants", "mcp_requests", "release_batch_artifacts", "release_batch_inputs", "release_batch_skips", "release_batch_stops",
 		"release_batch_targets", "release_batches", "release_cleanup", "release_rollbacks", "release_materials",
 		"release_evidence", "release_remote", "release_events", "release_tasks", "project_environment", "project_targets",
 		"project_restore_review", "projects", "host_resource_samples", "host_resource_history", "host_checks", "hosts", "host_groups"} {

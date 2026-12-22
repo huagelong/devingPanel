@@ -468,7 +468,7 @@ func (a *App) unsavedProject() bool {
 }
 
 func (a *App) backupRestoreLocked() bool {
-	return a.unsavedProject() || a.releaseWorkInProgress() || a.projects.busy.Get() ||
+	return a.mcp.changing.Get() || a.unsavedProject() || a.releaseWorkInProgress() || a.projects.busy.Get() ||
 		a.hosts.form.Get() != nil || a.hosts.groupDialog.Get() != nil
 }
 
@@ -496,6 +496,7 @@ func (a *App) restoreBackup(store *localstate.Store, backup localstate.BackupCon
 		summaries := readProjectSummaries(projects)
 		schedule, _ := store.CleanupSchedule(ctx)
 		mygo.RunOnMain(func() {
+			a.stopMCP()
 			a.hosts.entries.Set(hosts)
 			a.hosts.groups.Set(groups)
 			a.hosts.checks.Set(map[int64]hostObservation{})

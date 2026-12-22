@@ -14,10 +14,21 @@
 
 ## 目标与边界
 
-- 首个可用版本（P0）让用户在本机管理主机和项目，完成一台隔离主机的真实 Docker Compose 发布、结果核实、历史查看和可用版本回滚。
-- P1 在 P0 的稳定执行链路上增加多主机批次与容器管理；P2 再加入趋势和告警。Registry、S3 等能力按实际优先级独立交付，不阻塞默认的 SSH 直传路径。
-- 正式客户端采用 `docs/technical-architecture.md` 拟定的 Go + MyGo 原生 UI。VPS 只需要 SSH、Docker Engine 和 Docker Compose，不安装本产品的服务或 agent，不在 VPS 构建镜像。MyGo 及插件能否满足目标平台要求，必须先通过技术验证，不能把文档中的拟定能力当作已验证事实。
-- 页面布局与主要交互以 `internal/desktop` 中的桌面客户端实现为准。各页面设计约定见 `docs/design/00-overview.md` 至 `06-settings.md`。
+### 当前部署要求
+
+桌面端使用 Go 和 MyGo，在开发电脑上构建，通过 SSH 连接服务器。服务器无需安装面板代理。按本次勾选的组件准备环境，混合发布时合并各项要求。
+
+| 发布内容 | 服务器需要什么 |
+| --- | --- |
+| 静态网站 | 文件传输和解包工具、可写目录。对外提供网页时还需配置 Web 服务器 |
+| Java、Go、Node.js 或自定义常驻服务 | systemd、安装服务用的 root 登录账号、运行程序的普通账号。Java 和 Node.js 还需对应运行时 |
+| Docker 镜像 | Docker Engine 和 Compose。只发布应用或网站时跳过 Docker 检查 |
+
+具体工具和权限见[服务器准备](https://devingpanel.devinghub.com/docs/guide/server-setup/)。架构分工见[技术架构](../technical-architecture.md)。页面布局以 `internal/desktop` 的实现为准，设计约定见[页面清单](../design/00-overview.md#21-页面清单)。
+
+### 如何阅读早期计划
+
+最初的 P0 验收以单台隔离服务器上的 Docker Compose 发布为起点，验证主机和项目管理、本地数据、可用性检查与回滚。P1 在此基础上增加多主机批次和运维入口，P2 规划趋势与告警。镜像仓库及 S3 备份按需接入。下文保留各阶段的原始验收记录和待办状态。
 
 ## 执行规则
 

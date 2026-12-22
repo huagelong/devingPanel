@@ -51,6 +51,17 @@ func Open(ctx context.Context, directory string) (*Store, error) {
 			fingerprint TEXT NOT NULL,
 			UNIQUE(address, port, username)
 		)`},
+		{SQL: `CREATE TABLE IF NOT EXISTS mcp_grants (
+			project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+			host_id INTEGER NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+			digest TEXT NOT NULL, permissions INTEGER NOT NULL,
+			PRIMARY KEY(project_id,host_id)
+		)`},
+		{SQL: `CREATE TABLE IF NOT EXISTS mcp_requests (
+			request_id TEXT PRIMARY KEY, project_id INTEGER NOT NULL, host_id INTEGER NOT NULL,
+			operation TEXT NOT NULL, arguments TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			result TEXT NOT NULL DEFAULT 'running', task_id INTEGER NOT NULL DEFAULT 0
+		)`},
 		{SQL: "CREATE TABLE IF NOT EXISTS host_groups (name TEXT PRIMARY KEY NOT NULL)"},
 		{SQL: `CREATE TABLE IF NOT EXISTS host_checks (
             host_id INTEGER PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE,

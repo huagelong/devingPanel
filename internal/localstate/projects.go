@@ -108,6 +108,9 @@ func (s *Store) SaveProjectTargets(ctx context.Context, projectID int64, ids []i
 			Args: []any{projectID, id, index},
 		})
 	}
+	// 解绑后即使重新绑定同一主机，也需要重新授权。
+	statements = append(statements, sqlite.Statement{SQL: `DELETE FROM mcp_grants WHERE project_id=?
+		AND host_id NOT IN (SELECT host_id FROM project_targets WHERE project_id=?)`, Args: []any{projectID, projectID}})
 	_, err := s.db.Transaction(ctx, statements)
 	return err
 }

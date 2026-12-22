@@ -49,7 +49,8 @@ func (a *App) runApplications(store *localstate.Store, p localstate.Project, r *
 			return
 		}
 		tasks[i] = localstate.ReleaseTask{
-			ProjectID: p.ID, Project: m.Name, HostID: t.Host.ID, Host: environmentHostLabel(t.Host),
+			MCPRequestID: r.mcpRequestID,
+			ProjectID:    p.ID, Project: m.Name, HostID: t.Host.ID, Host: environmentHostLabel(t.Host),
 			Platform: t.Check.platform, Tag: r.tag, Images: t.Check.images, OmittedHosts: r.omittedHosts,
 			CreatedAt: time.Now().Format(time.DateTime), Phase: "queued", Result: "pending",
 			ComponentHostKey: t.Host.Fingerprint,
@@ -97,7 +98,7 @@ func (a *App) runApplications(store *localstate.Store, p localstate.Project, r *
 			return
 		}
 		if len(m.Builds) > 0 {
-			if err := buildImages(ctx, p.Directory, m, task, targets[i].Check.reused, releaseBuildCommand(store, task.ID)); err != nil {
+			if err := buildImages(ctx, p.Directory, m, task, targets[i].Check.reused, r.imageBuildCommand(store, task.ID)); err != nil {
 				componentState(ctx, store, &task, m.DockerIndex, "build-failed")
 				fail("building")
 				return

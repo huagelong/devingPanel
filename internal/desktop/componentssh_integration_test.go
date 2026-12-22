@@ -61,6 +61,17 @@ func fixtureSSH(t *testing.T, dir string, replies map[string]string) *ssh.Client
 	}
 	cfg := &ssh.ServerConfig{NoClientAuth: true}
 	cfg.AddHostKey(key)
+	serveFixtureSSH(t, server, cfg, dir, replies)
+	conn, chans, reqs, err := ssh.NewClientConn(peer, "127.0.0.1:22", &ssh.ClientConfig{User: "qa", HostKeyCallback: ssh.FixedHostKey(key.PublicKey())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := ssh.NewClient(conn, chans, reqs)
+	t.Cleanup(func() { client.Close() })
+	return client
+}
+
+func serveFixtureSSH(t *testing.T, server net.Conn, cfg *ssh.ServerConfig, dir string, replies map[string]string) {
 	shell := "/bin/bash"
 	prefix := ""
 	posix := ""
@@ -110,6 +121,17 @@ func fixtureSSH(t *testing.T, dir string, replies map[string]string) *ssh.Client
 						ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Code uint32 }{7}))
 						return
 					}
+					// 服务控制用例仅允许固定的测试单元，绝不执行系统的 systemctl。
+					if request.Type == "exec" && strings.HasSuffix(req.Value, "qa-mcp.service'") {
+						switch {
+						case strings.HasPrefix(req.Value, "'cat' "):
+							req.Value = remoteShellCommand([]string{"cat", dir + "/qa-mcp.service"})
+						case strings.HasPrefix(req.Value, "'env' 'LC_ALL=C' 'systemctl' ") && strings.HasSuffix(req.Value, "'restart' 'qa-mcp.service'"):
+							req.Value = remoteShellCommand([]string{"touch", dir + "/restart-observed"})
+						case strings.Contains(req.Value, "FragmentPath"):
+							req.Value = strings.ReplaceAll(req.Value, "/etc/systemd/system/", dir+"/")
+						}
+					}
 					if request.Type != "exec" || !strings.Contains(req.Value, dir) {
 						request.Reply(false, nil)
 						continue
@@ -118,7 +140,8 @@ func fixtureSSH(t *testing.T, dir string, replies map[string]string) *ssh.Client
 					// 测试只对临时目录中的服务文件操作。用 shell 函数记录 systemctl 调用。
 					command := req.Value
 					if strings.Contains(command, "systemctl") {
-						command = strings.ReplaceAll(command, "/etc/systemd/system/", "$QA_ROOT/")
+						command = strings.ReplaceAll(command, "/etc/systemd/system", "$QA_ROOT")
+						command = strings.ReplaceAll(command, "/run/systemd/system", "$QA_ROOT")
 						command = strings.ReplaceAll(command, "/proc/$pid/cwd", "$QA_ROOT/site/current/app")
 						command = strings.ReplaceAll(command, "systemctl", "qa_service")
 						if strings.Contains(command, "'-ec' '") {
@@ -158,13 +181,6 @@ func fixtureSSH(t *testing.T, dir string, replies map[string]string) *ssh.Client
 			}()
 		}
 	}()
-	conn, chans, reqs, err := ssh.NewClientConn(peer, "127.0.0.1:22", &ssh.ClientConfig{User: "qa", HostKeyCallback: ssh.FixedHostKey(key.PublicKey())})
-	if err != nil {
-		t.Fatal(err)
-	}
-	client := ssh.NewClient(conn, chans, reqs)
-	t.Cleanup(func() { client.Close() })
-	return client
 }
 
 func TestStaticSSHDeploymentAndRollback(t *testing.T) {
@@ -251,12 +267,12 @@ func TestStaticSSHDeploymentAndRollback(t *testing.T) {
 }
 
 const fixtureService = `
-id() { echo 0; }
+id() { if test "${2-}" = nobody; then echo 1000; else echo 0; fi; }
 stat() { case "$2" in %u) echo 0;; %a) echo 755;; *) command stat "$@";; esac; }
 qa_service() {
  echo "$*" >> "$QA_ROOT/service.log"
  case "$1" in
-   show) case "$3" in LoadState) echo not-found;; MainPID) echo 123;; esac;;
+   show) case "$4" in FragmentPath) echo "$QA_ROOT/$5";; esac; case "$3" in LoadState) echo not-found;; MainPID) echo 123;; esac;;
    is-enabled) test -e "$QA_ROOT/enabled";;
    enable) touch "$QA_ROOT/enabled";;
    restart|is-active|daemon-reload) return 0;;

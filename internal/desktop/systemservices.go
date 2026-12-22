@@ -111,6 +111,10 @@ func serviceCommand(ctx context.Context, store *localstate.Store, h localstate.H
 		return "", errServiceSSH
 	}
 	defer closeConn()
+	return runServiceCommand(client, name, action)
+}
+
+func runServiceCommand(client *ssh.Client, name, action string) (string, error) {
 	if action == "list" {
 		data, err := remoteCommand(client, "sh", "-ec", listUnits)
 		return string(data), err

@@ -15,6 +15,7 @@ import (
 var ErrBatchTargetCanceled = errors.New("batch target was canceled")
 
 type ReleaseTask struct {
+	MCPRequestID                      string `json:"-"`
 	Components                        []ComponentVersion
 	ComponentHostKey                  string
 	ID, ProjectID                     int64
@@ -87,32 +88,50 @@ func (s *Store) BeginReleaseUpload(ctx context.Context, task *ReleaseTask, host 
 	return nil
 }
 
-func releaseInsert(task ReleaseTask) (sqlite.Statement, error) {
+func releaseInserts(task ReleaseTask) ([]sqlite.Statement, error) {
 	images, err := json.Marshal(task.Images)
 	if err != nil {
-		return sqlite.Statement{}, err
+		return nil, err
 	}
 	omitted, err := json.Marshal(task.OmittedHosts)
 	if err != nil {
-		return sqlite.Statement{}, err
+		return nil, err
 	}
-	return sqlite.Statement{SQL: `INSERT INTO release_tasks
+	projectID := "?"
+	args := []any{task.ProjectID}
+	if task.MCPRequestID != "" {
+		operation := "deploy"
+		if task.RollbackOf != 0 {
+			operation = "rollback"
+		}
+		// 请求必须属于同一项目和主机，且只能关联一次。未匹配时让非空约束回滚整个事务。
+		projectID = `(SELECT project_id FROM mcp_requests WHERE project_id=? AND host_id=?
+			AND request_id=? AND operation=? AND result='running' AND task_id=0)`
+		args = append(args, task.HostID, task.MCPRequestID, operation)
+	}
+	insert := sqlite.Statement{SQL: `INSERT INTO release_tasks
 		(project_id, project_name, host, host_id, tag, platform, images, created_at, phase, result, started_ms, omitted_hosts, registry_ref)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, Args: []any{task.ProjectID, task.Project, task.Host, task.HostID,
-		task.Tag, task.Platform, string(images), task.CreatedAt, task.Phase, task.Result, task.StartedMS, string(omitted), task.RegistryRef}}, nil
+		VALUES (` + projectID + `, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, Args: append(args, task.Project, task.Host, task.HostID,
+		task.Tag, task.Platform, string(images), task.CreatedAt, task.Phase, task.Result, task.StartedMS, string(omitted), task.RegistryRef)}
+	if task.MCPRequestID == "" {
+		return []sqlite.Statement{insert}, nil
+	}
+	return []sqlite.Statement{insert, {
+		SQL: "UPDATE mcp_requests SET task_id=last_insert_rowid() WHERE request_id=?", Args: []any{task.MCPRequestID},
+	}}, nil
 }
 
 func (s *Store) CreateReleaseTask(ctx context.Context, task ReleaseTask) (ReleaseTask, error) {
 	task.StartedMS = time.Now().UnixMilli()
-	insert, err := releaseInsert(task)
+	statements, err := releaseInserts(task)
 	if err != nil {
 		return task, err
 	}
-	result, err := s.db.Execute(ctx, insert.SQL, insert.Args...)
+	results, err := s.db.Transaction(ctx, statements)
 	if err != nil {
 		return task, err
 	}
-	task.ID = result.LastInsertID
+	task.ID = results[0].LastInsertID
 	return task, nil
 }
 
@@ -148,13 +167,16 @@ func (s *Store) createBatchTasks(ctx context.Context, batchID string, parallelis
 			VALUES(?, CASE WHEN (SELECT json_group_array(host_id) FROM
 			(SELECT host_id FROM project_targets WHERE project_id=? ORDER BY position))=? THEN ? END)`, Args: []any{batchID, tasks[0].ProjectID, string(ordered), parallelism}}
 	}
+	insertIndexes := make([]int, len(tasks))
 	for index, task := range tasks {
 		task.StartedMS = started
-		insert, err := releaseInsert(task)
+		inserts, err := releaseInserts(task)
 		if err != nil {
 			return err
 		}
-		statements = append(statements, insert, sqlite.Statement{SQL: `INSERT INTO release_batch_targets(task_id,batch_id,position,host_id)
+		insertIndexes[index] = len(statements)
+		statements = append(statements, inserts...)
+		statements = append(statements, sqlite.Statement{SQL: `INSERT INTO release_batch_targets(task_id,batch_id,position,host_id)
 			VALUES(last_insert_rowid(),?,?,nullif(?,0))`, Args: []any{batchID, index + 1, task.HostID}})
 	}
 	results, err := s.db.Transaction(ctx, statements)
@@ -162,7 +184,7 @@ func (s *Store) createBatchTasks(ctx context.Context, batchID string, parallelis
 		return err
 	}
 	for index := range tasks {
-		tasks[index].ID = results[1+index*2].LastInsertID
+		tasks[index].ID = results[insertIndexes[index]].LastInsertID
 		tasks[index].BatchID = batchID
 		tasks[index].Position = int64(index + 1)
 		tasks[index].Parallelism = int64(parallelism)
@@ -447,7 +469,7 @@ func (s *Store) readReleaseTasks(ctx context.Context, prefix, suffix string, arg
 func (s *Store) CreateRollbackTask(ctx context.Context, task ReleaseTask, evidence ReleaseEvidence) (ReleaseTask, error) {
 	task.HostID = evidence.HostID
 	task.StartedMS = time.Now().UnixMilli()
-	insert, err := releaseInsert(task)
+	statements, err := releaseInserts(task)
 	if err != nil {
 		return task, err
 	}
@@ -456,15 +478,14 @@ func (s *Store) CreateRollbackTask(ctx context.Context, task ReleaseTask, eviden
 		return task, err
 	}
 	// 子表使用任务 ID 作为整数主键，后续插入沿用同一个 rowid。
-	statements := []sqlite.Statement{
-		insert,
-		{SQL: "INSERT INTO release_rollbacks (task_id,source_id) VALUES (last_insert_rowid(),?)",
+	statements = append(statements,
+		sqlite.Statement{SQL: "INSERT INTO release_rollbacks (task_id,source_id) VALUES (last_insert_rowid(),?)",
 			Args: []any{task.RollbackOf}},
-		{SQL: "INSERT INTO release_remote (task_id,host_id,fingerprint,project_key,directory) VALUES (last_insert_rowid(),?,?,?,?)",
+		sqlite.Statement{SQL: "INSERT INTO release_remote (task_id,host_id,fingerprint,project_key,directory) VALUES (last_insert_rowid(),?,?,?,?)",
 			Args: []any{evidence.HostID, evidence.Fingerprint, evidence.ProjectKey, evidence.Directory}},
-		{SQL: "INSERT INTO release_evidence (task_id,docker_id,images) VALUES (last_insert_rowid(),?,?)",
+		sqlite.Statement{SQL: "INSERT INTO release_evidence (task_id,docker_id,images) VALUES (last_insert_rowid(),?,?)",
 			Args: []any{evidence.DockerID, string(images)}},
-	}
+	)
 	// 单组件回滚没有 Docker 证据。任务和组件快照必须同时落库，重启后才能核实。
 	if len(task.Components) > 0 {
 		if evidence.Fingerprint == "" || len(task.Components) != 1 || evidence.DockerID != "" {

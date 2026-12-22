@@ -36,6 +36,7 @@ var pageNames = [...][2]string{
 }
 
 type App struct {
+	mcp                     mcpState
 	ctx                     context.Context
 	window                  *mygo.Window
 	store                   *localstate.Store
@@ -82,6 +83,7 @@ type App struct {
 
 func New(ctx context.Context) *App {
 	return &App{
+		mcp: newMCPState(),
 		ctx: ctx, page: ui.NewSignal(overview),
 		compact: ui.NewSignal(false), wide: ui.NewSignal(true), menuOpen: ui.NewSignal(false), collapsed: ui.NewSignal(false),
 		projectSummaryVisible: ui.NewSignal(false), resources: newResourceState(),
@@ -173,6 +175,7 @@ func (a *App) loadSettings() {
 	adopted := false
 	mygo.RunOnMain(func() {
 		a.store = store
+		a.mcp.changing.Set(true)
 		a.restoreWorkspace(workspace)
 		adopted = true
 		a.setScreenLock(lock, lockErr)
@@ -204,6 +207,7 @@ func (a *App) loadSettings() {
 		_ = store.Close()
 		return
 	}
+	a.resumeMCP(ctx, store)
 	removeQueuedHostCredentials(ctx, store, removeHostCredential)
 	removeBackupArchives(ctx, store, dir)
 	go collectHostResources(a.ctx, store, resourceSeconds, a.resourceIntervalUpdates, func(failures map[string]time.Time) {
@@ -219,6 +223,7 @@ func (a *App) settingsLoadFailed() {
 }
 
 func (a *App) Close() {
+	a.stopMCP()
 	if a.stopTheme != nil {
 		a.stopTheme()
 	}
@@ -568,6 +573,7 @@ const (
 	settingsBackup      = 3
 	settingsEnvironment = 4
 	settingsSecurity    = 5
+	settingsMCP         = 6
 )
 
 func (a *App) databaseLocation() {

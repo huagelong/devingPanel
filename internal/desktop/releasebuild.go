@@ -58,7 +58,8 @@ func (a *App) runLocalBuild(store *localstate.Store, project localstate.Project,
 		return
 	}
 	task := localstate.ReleaseTask{
-		ProjectID: project.ID, Project: manifest.Name, HostID: review.host.ID, Host: environmentHostLabel(review.host),
+		MCPRequestID: review.mcpRequestID,
+		ProjectID:    project.ID, Project: manifest.Name, HostID: review.host.ID, Host: environmentHostLabel(review.host),
 		Tag: review.tag, Platform: review.check.platform, Images: review.check.images,
 		OmittedHosts: review.omittedHosts,
 		RegistryRef:  review.registry.CredentialRef,
@@ -75,7 +76,7 @@ func (a *App) runLocalBuild(store *localstate.Store, project localstate.Project,
 	a.showBuild(task)
 	ctx, cancel := context.WithTimeout(a.ctx, 30*time.Minute)
 	defer cancel()
-	if err := buildImages(ctx, project.Directory, manifest, task, review.check.reused, releaseBuildCommand(store, task.ID)); err != nil {
+	if err := buildImages(ctx, project.Directory, manifest, task, review.check.reused, review.imageBuildCommand(store, task.ID)); err != nil {
 		task.Result = outcome(ctx)
 		a.persistBuildResult(store, task)
 		return
@@ -98,6 +99,11 @@ func (a *App) runLocalBuild(store *localstate.Store, project localstate.Project,
 	digest, err := archiveDigest(task.Archive)
 	if err != nil {
 		task.Result = outcome(ctx)
+		a.persistBuildResult(store, task)
+		return
+	}
+	if review.mcpCheck != nil && !review.mcpCheck(ctx) {
+		task.Phase, task.Result = "manifest-changed", "failed"
 		a.persistBuildResult(store, task)
 		return
 	}
@@ -179,7 +185,24 @@ func refreshBuildInputs(parent context.Context, store *localstate.Store, project
 	if !maps.Equal(check.reused, review.check.reused) {
 		return projectconfig.Manifest{}, "local-image-changed"
 	}
+	if review.mcpCheck != nil && !review.mcpCheck(ctx) {
+		return projectconfig.Manifest{}, "manifest-changed"
+	}
 	return manifest, ""
+}
+
+// 混合发布时，前面的应用构建可能改写后续 Dockerfile。每次启动 buildx 前再次核对授权。
+func (r *releaseReview) imageBuildCommand(store *localstate.Store, taskID int64) func(context.Context, string, ...string) ([]byte, error) {
+	run := releaseBuildCommand(store, taskID)
+	if r.mcpCheck == nil {
+		return run
+	}
+	return func(ctx context.Context, dir string, args ...string) ([]byte, error) {
+		if len(args) >= 2 && args[0] == "buildx" && args[1] == "build" && !r.mcpCheck(ctx) {
+			return nil, errMCPChanged
+		}
+		return run(ctx, dir, args...)
+	}
 }
 
 func buildImages(ctx context.Context, directory string, manifest projectconfig.Manifest, task localstate.ReleaseTask,

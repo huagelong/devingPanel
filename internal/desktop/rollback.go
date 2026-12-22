@@ -221,7 +221,7 @@ func (a *App) requestRollback(source localstate.ReleaseTask) {
 			a.finishRollbackRequest("")
 			return
 		}
-		a.executeRollback(store, source, hosts)
+		a.executeRollback(store, source, hosts, "")
 	}()
 }
 
@@ -232,7 +232,7 @@ func (a *App) finishRollbackRequest(issue string) {
 	})
 }
 
-func (a *App) executeRollback(store *localstate.Store, source localstate.ReleaseTask, hosts []localstate.Host) {
+func (a *App) executeRollback(store *localstate.Store, source localstate.ReleaseTask, hosts []localstate.Host, requestID string) {
 	ctx, cancel := context.WithTimeout(a.ctx, 3*time.Minute)
 	defer cancel()
 	plan, issue := prepareRollback(ctx, store, source, hosts)
@@ -247,7 +247,8 @@ func (a *App) executeRollback(store *localstate.Store, source localstate.Release
 	}
 	defer disconnect()
 	task, err := store.CreateRollbackTask(ctx, localstate.ReleaseTask{
-		ProjectID: source.ProjectID, RollbackOf: source.ID,
+		MCPRequestID: requestID,
+		ProjectID:    source.ProjectID, RollbackOf: source.ID,
 		Project: source.Project, Host: source.Host, Tag: source.Tag,
 		Platform: source.Platform, Images: source.Images, Archive: source.Archive,
 		CreatedAt: time.Now().Format(time.DateTime), Phase: "rollback", Result: "running",
