@@ -1,0 +1,86 @@
+:root {
+  --ifm-color-primary:#225bea;
+  --ifm-color-primary-dark:#174fd6;
+  --ifm-color-primary-darker:#164aca;
+  --ifm-color-primary-darkest:#103da8;
+  --ifm-color-primary-light:#406ff0;
+  --ifm-color-primary-lighter:#4b7afa;
+  --ifm-color-primary-lightest:#6f95ff;
+  --ifm-heading-color:#101b32;
+  --ifm-font-family-base:"Segoe UI",system-ui,"PingFang SC","Microsoft YaHei",sans-serif;
+  --ifm-navbar-height:72px;
+  --ifm-navbar-shadow:none;
+  --ifm-line-height-base:1.8;
+  --ifm-code-font-size:90%;
+  --ifm-link-hover-decoration:underline;
+  --border:#e1e8f3;
+  --ink:#101b32;
+  --quiet:#4b5d76;
+  --wash:#f5f8ff;
+  --paper:#fff;
+  --ifm-footer-background-color:var(--paper);
+  --ifm-footer-color:var(--quiet);
+  --site-width:min(88%,1270px);
+}
+[data-theme=dark] {
+  --ifm-color-primary:#8ab4ff;
+  --ifm-color-primary-dark:#78a9ff;
+  --ifm-heading-color:#f2f6ff;
+  --ink:#eff5ff;
+  --quiet:#b8c8e0;
+  --border:#303d56;
+  --paper:#101726;
+  --wash:#141f33;
+  --ifm-background-color:var(--paper);
+  --ifm-navbar-background-color:var(--paper);
+  --ifm-footer-background-color:var(--paper);
+}
+.navbar {border-bottom:1px solid var(--border);padding:0}
+.navbar__inner {width:var(--site-width);margin:auto}
+.navbar__brand {gap:5px;margin-right:36px}
+.navbar__title {font-size:22px;letter-spacing:-.8px;color:var(--ink)}
+.navbar__logo {height:33px}
+.navbar__link {font-size:15px;font-weight:550;padding-inline:16px}
+.navbar__search-input {border:1px solid var(--border);border-radius:9px;background-color:var(--wash);font-size:14px}
+.navbar__search-input::placeholder {color:var(--quiet);opacity:1}
+.navbar__search kbd {color:var(--quiet)}
+.source-link {display:inline-flex;align-items:center;gap:7px;margin-left:14px}
+.source-link:before {content:"";width:20px;height:20px;background:currentColor;mask:url('/github.svg') center/contain no-repeat}
+.footer {border-top:1px solid var(--border);font-size:14px;padding:27px 0}
+.footer a {color:var(--quiet)}
+.theme-doc-sidebar-container {border-color:var(--border)!important}
+.theme-doc-sidebar-menu {font-size:15px}
+.theme-doc-sidebar-menu .menu__link {padding-block:8px}
+.theme-doc-sidebar-menu > li {margin-top:16px}
+.theme-doc-markdown h1 {font-size:clamp(1.9rem,3vw,2.55rem);line-height:1.3;letter-spacing:-.03em}
+.theme-doc-markdown h2 {font-size:1.45rem;line-height:1.45}
+.theme-doc-markdown table {font-size:15px}
+.theme-doc-markdown th {background:var(--wash)}
+.theme-doc-markdown td,.theme-doc-markdown th {text-align:left;min-width:8rem;padding:.72rem .9rem}
+.theme-doc-markdown :not(pre)>code {overflow-wrap:anywhere}
+.theme-doc-markdown pre {font-size:.88rem;line-height:1.7}
+@media(min-width:997px) {.theme-doc-markdown {padding-top:16px}.docMainContainer article {margin-inline:10px}}
+@media(min-width:997px) and (max-width:1170px) {
+ .navbar__inner {width:94%}
+ .navbar__brand {margin-right:15px;flex-shrink:0}
+ .navbar__link {white-space:nowrap;padding-inline:10px}
+ .source-link {margin-left:4px}
+ .navbar__search-input {width:166px}
+}
+@media(max-width:996px) {
+ :root {--ifm-navbar-height:62px;--site-width:90%}
+ .navbar__items--right .source-link {display:none}
+ .navbar__brand {margin-right:0}
+ .navbar__title {font-size:19px}
+ .navbar__logo {height:29px}
+ .navbar-sidebar {padding-top:0}
+ .navbar__toggle {margin-right:13px}
+}
+@media(max-width:560px) {
+ .navbar__search-input:not(:focus) {width:36px;cursor:pointer;background-position:center;color:transparent;padding:0}
+ .navbar__search-input:not(:focus)::placeholder {color:transparent}
+ .navbar__search-input:focus {width: min(73vw,340px)}
+ .navbar__inner:has(.navbar__search-input:focus) .navbar__brand {display:none}
+ .theme-doc-markdown td,.theme-doc-markdown th {min-width:7rem}
+}
+@media(prefers-reduced-motion:reduce) {*,*::before,*::after {animation:none!important;transition:none!important}}

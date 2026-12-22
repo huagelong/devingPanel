@@ -1,0 +1,145 @@
+# devingpanel.yaml 字段参考
+
+项目根目录使用一个名为 `devingpanel.yaml` 的文件。用 UTF-8 编码，最多 64 KiB，文件内只写一份 YAML 文档。目标主机、变量值和 SSH 凭据在面板中保存，详见[配置保存位置](guide/projects.md)。
+
+## 配置示例
+
+| 本次要发布什么 | 需要的顶层字段 | 可复制的完整示例 |
+| --- | --- | --- |
+| 一个或多个应用 | `components` | [Java](guide/java.md)、[Go](guide/golang.md)、[Node.js](guide/nodejs.md)、[静态网站](guide/static.md) |
+| 只有容器 | `builds` 和 `deploy.compose.files` | [Dockerfile、Compose 和项目配置](guide/docker.md) |
+| 应用和容器 | 上述两组字段，按需加 `docker_index` | [四个组件发到两台机器](guide/mixed.md) |
+
+所有项目都要写以下三个字段。格式版本与每次发布的版本标签各有用途。
+
+| 字段 | 怎么填 | 示例 |
+| --- | --- | --- |
+| `version` | 配置格式版本，固定为整数 1，不加引号 | `version: 1` |
+| `name` | 方便在项目列表中识别的名称 | `name: shop` |
+| `tag` | 每次发布时生成标签的规则。时间戳用 UTC 时间，Git 规则读取当前仓库的完整提交哈希 | `tag: "{git-sha}-{timestamp}"`。没有 Git 提交时用 `tag: "{timestamp}"` |
+
+### 如何在现有配置中加入容器
+
+先用[快速入门](guide/quick-start.md)里的 `build.cjs` 和下面这份配置发布静态网站。
+
+```yaml
+version: 1
+name: panel-demo
+tag: "{timestamp}"
+components:
+  - name: web
+    kind: static
+    workdir: .
+    command: node build.cjs
+    output: dist
+    directory: /opt/panel-demo/web
+```
+
+要在同一台机器上再启动一个容器，按[Docker 指南](guide/docker.md)准备 `public/index.html`、`Dockerfile` 和 `compose.yaml`。将下面这段追加到同一个 `devingpanel.yaml` 末尾。`docker_index: 1` 表示先切换网站，再启动容器组。
+
+```yaml
+docker_index: 1
+builds:
+  - service: gateway
+    dockerfile: Dockerfile
+    image: shop-gateway
+    platform: auto
+deploy:
+  compose:
+    files: [compose.yaml]
+```
+
+## 先分清路径从哪里开始算
+
+假设项目在 `D:\work\shop`，要发布后端 JAR。下面四项分别描述构建时和启动时用到的路径。
+
+| 位置 | 配置 | 最终路径或用途 |
+| --- | --- | --- |
+| 开发电脑 | `workdir: backend` | 在 `D:\work\shop\backend` 运行 Maven |
+| 开发电脑 | `output: target/shop.jar` | 打包 `D:\work\shop\backend\target\shop.jar` |
+| Linux 服务器 | `directory: /opt/apps/shop/api` | 发布后从 `/opt/apps/shop/api/current/app/app.jar` 启动 |
+| Linux 服务器 | `runtime: /usr/bin/java` | 在服务器上执行的 Java。要换本机编译器，见[本机环境](guide/local-environment.md) |
+
+## 应用组件 components
+
+最多 30 个组件。每个组件单独填写以下字段。面板按列表顺序切换和检查，所有选中的组件共用本次选择的主机。
+
+| 字段 | 何时需要 | 填写规则 |
+| --- | --- | --- |
+| `name` | 必填 | 项目内唯一，忽略大小写。字母开头，后续可含字母、数字、点、下划线、短横线，最多 120 个字符。保留名 `compose` 不可用 |
+| `kind` | 必填 | 见下表，按最终产物选择 |
+| `workdir` | 必填 | 执行构建命令的目录，相对项目根目录。`.` 表示根目录 |
+| `command` | 必填 | 本机执行的一行命令。Windows 用 cmd，其他系统用 `/bin/sh` |
+| `output` | 必填 | 相对 `workdir` 的产物路径，填写具体文件或目录 |
+| `directory` | 必填 | Linux 绝对路径，例如 `/opt/shop/api`。至少两级。各组件独占目录，不能相同或互相包含 |
+| `unit` | 除静态网站外必填 | systemd 服务名，项目内唯一，不加 `.service`，例如 `shop-api` |
+| `user` | 除静态网站外必填 | 服务器已存在的非 root 账号。默认模板使用 `nobody`，建议改用业务专用账号 |
+| `runtime` | Java、Node.js 必填 | 服务器上解释器或虚拟机的绝对路径，例如 `/usr/bin/java` |
+| `entry` | Node.js、自定义程序必填 | 相对产物目录的入口，例如 `server.js` 或 `bin/worker` |
+| `options` | Java、Node.js 可选 | 传给运行时的选项，例如 `-Xmx512m` |
+| `args` | 非静态组件可选 | 传给业务程序的参数。`args` 和 `options` 都按空白分隔，单个参数不能包含空格 |
+| `environment` | 非静态组件可选 | 多个映射用空格分隔。`SERVER_PORT=API_PORT APP_MODE` 从面板读取两个值，详见[映射示例](guide/environment.md) |
+| `health` | 可选 | 从目标机访问的本地 HTTP、HTTPS 或 TCP 地址。省略时按组件类型执行默认检查 |
+| `timeout` | 可选 | 等待检查通过的秒数，默认 60。填写 1 到 600 的字符串，例如 `"90"` |
+
+### 产物与启动方式
+
+| kind | output 指向 | 服务器上的启动方式 |
+| --- | --- | --- |
+| `java` | 主清单段有非空 `Main-Class` 的可执行 JAR | Java 加载 `current/app/app.jar` |
+| `go` | 目标架构的 Linux ELF 可执行文件 | 直接运行 `current/app/app`，不填 `runtime`、`options` 或 `entry` |
+| `node` | 带入口和生产依赖的目录 | Node.js 运行目录内的 `entry` |
+| `static` | 网站构建目录 | 由现有 Web 服务器读取 `current/app`。不填服务、运行时、入口、参数或变量字段 |
+| `custom` | 包含 Linux ELF 可执行文件和配套资源的目录 | 直接运行目录里的 `entry`，不填 `runtime` 或 `options` |
+
+ELF 是 Linux 常用的程序文件格式。上传 Windows 的 exe 或仅把文件改名，无法通过 Linux 程序检查。
+
+## Docker 与 Compose
+
+| 字段 | 何时需要 | 填写规则 |
+| --- | --- | --- |
+| `builds[].service` | 每个镜像必填 | 对应 Compose 服务名。以字母开头，可含字母、数字、下划线、短横线。服务名和转换后的镜像变量都不能重复 |
+| `builds[].dockerfile` | 必填 | 项目内相对路径，例如 `Dockerfile` |
+| `builds[].image` | 必填 | 每项使用不同的镜像名，与 Compose 中的镜像引用匹配 |
+| `builds[].platform` | 必填 | `auto`、`linux/amd64` 或 `linux/arm64` |
+| `builds[].args` | 可选 | 非敏感构建参数组成的键值表，值用字符串 |
+| `deploy.compose.files` | 有镜像时必填 | 按顺序合并 1 到 30 个项目内的 YAML 文件。第一个必须在项目根目录 |
+| `docker_index` | 混合项目可选 | 先执行多少个应用组件，再执行整组 Compose。默认 0，最大为组件总数。只选部分组件时保留相对顺序 |
+
+镜像构建项最多 30 个。没有镜像时省略 `deploy` 和 `docker_index`。混合发布使用 SSH 直传，镜像必须带有效健康检查。只发布 Compose 时沿用镜像传输设置。详见[Docker 示例及限制](guide/docker.md)。
+
+## 本机构建
+
+先在「构建配置」里测试命令。确认新产物的位置和类型，再决定是否发往目标主机。
+
+- 只运行可信命令。命令以桌面用户的权限执行。构建失败时让脚本返回非零退出码，避免误用上次残留的产物。
+- 相同工作目录、命令和目标平台的构建可以复用。面板在执行下一条命令前打包同组产物，服务仍按配置顺序启动。Maven 多模块可共用根目录和 `mvn clean package`，分别填各模块的 JAR 路径。
+- Java 和静态网站通常能共用一份产物，面板把这类构建标为 `portable`。Go、Node.js 和自定义程序按目标平台构建。测试构建默认检查 `linux/amd64`。
+- 脚本可读取 `DEVINGPANEL_PLATFORM`。Go 构建会额外设置 `GOOS=linux` 和 `GOARCH`。普通模式下 AMD64 和 ARM64 主机需分两次发布，即便只发布网站也一样。
+- Node.js 的原生依赖须匹配 Linux 架构、系统库和 Node.js 版本。面板检查 `.node` 文件架构，服务器不执行 `npm install`。包括 Next.js 在内的项目要把所需静态资源、`public` 和依赖一并打包。
+- 打包目录时会检查所有子目录。发现 `.env`、`.env.*`、`.npmrc`、`.git`（不区分大小写）或指向目录外的链接时停止。不要把密码或令牌写入命令、启动参数或产物。
+
+## 目标机与恢复
+
+[主机准备](guide/hosts.md)列出了 Linux 工具、账号和目录权限。纯应用发布无需 Docker。安装服务时，面板预览并写入 `/etc/systemd/system/<unit>.service`，后续切换时重启服务。Java 模板设置 `SuccessExitStatus=143`，将 JVM 收到停止信号后返回的 143 视为正常退出。
+
+```text
+/opt/apps/shop/api/
+  current -> releases/<当前版本>
+  releases/<版本>/
+    app/    程序或网站文件
+    env     本次服务变量，权限 0600
+    unit    本次服务配置
+```
+
+面板先上传、校验，再切换 `current`。把业务日志和持久化数据放在版本目录外，以免文件改变后无法核对原版本。回滚会恢复该版本的变量和服务配置。
+
+| 检查方式 | 实际检查内容 |
+| --- | --- |
+| 未填 `health` | 核对当前版本。服务还检查运行状态、服务文件及主进程工作目录。静态网站不会自动检查公网访问 |
+| `http://127.0.0.1:8080/health` | 目标机用 curl 请求该路径。也支持 HTTPS |
+| `tcp://127.0.0.1:9000` | 目标机用 Bash 和 timeout 尝试连接端口，不验证业务响应 |
+
+协议名用小写。HTTP 和 HTTPS 地址使用 `localhost`、`127.0.0.1` 或 `[::1]`，不带账号密码、查询参数或片段。TCP 使用 `localhost` 或 `127.0.0.1` 加端口，不带路径。
+
+检查失败时按[核实、回滚和清理](guide/rollback.md)逐台处理。服务启停、重启和最近 100 条系统日志见[系统服务](guide/hosts.md)。

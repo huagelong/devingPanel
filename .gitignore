@@ -1,0 +1,7 @@
+node_modules/
+.docusaurus/
+_manual/build/
+.taste-skill/
+*.log
+.DS_Store
+.verification/
