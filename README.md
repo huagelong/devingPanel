@@ -23,3 +23,9 @@ go tool mygo dev
 修改代码后运行 `go test ./...` 和 `go vet ./...`。需要测试 SSH 发布、组件恢复或清理时，按[隔离环境验收步骤](docs/testing/components.md)操作。
 
 开发资料包括[产品需求](docs/requirements.md)、[技术架构](docs/technical-architecture.md)、[页面设计索引](docs/design/00-overview.md)和[开发任务计划](docs/plans/desktop-development-tasks.md)。
+
+## 许可证
+
+本项目采用 [Apache License 2.0](LICENSE)。
+
+Copyright (c) 2026, kaihui.wang
