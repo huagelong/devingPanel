@@ -1,6 +1,6 @@
 # 多组件发布验收
 
-本文用于开发和回归测试。只想配置项目时，请看[组件字段参考](../components.md)或[混合发布](../guide/mixed.md)。
+本文用于开发和回归测试。只想配置项目时，请看[组件字段参考](https://devingpanel.devinghub.com/docs/components/)或[混合发布](https://devingpanel.devinghub.com/docs/guide/mixed/)。
 
 ## 本机测试
 

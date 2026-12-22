@@ -6,7 +6,7 @@
 
 ## 从项目配置到服务器
 
-项目根目录的 `devingpanel.yaml` 描述构建和发布方法。`version: 1` 指定配置格式，`tag` 指定每次发布的标签规则。`components` 定义应用，`builds` 定义镜像，至少填写其中一组。混合项目用 `docker_index` 指定先执行几个应用组件，再部署整组 Compose。见[字段参考](components.md)和[混合发布示例](guide/mixed.md)。
+项目根目录的 `devingpanel.yaml` 描述构建和发布方法。`version: 1` 指定配置格式，`tag` 指定每次发布的标签规则。`components` 定义应用，`builds` 定义镜像，至少填写其中一组。混合项目用 `docker_index` 指定先执行几个应用组件，再部署整组 Compose。见[字段参考](https://devingpanel.devinghub.com/docs/components/)和[混合发布示例](https://devingpanel.devinghub.com/docs/guide/mixed/)。
 
 | 阶段 | 应用和静态网站 | Docker Compose |
 | --- | --- | --- |
@@ -41,11 +41,22 @@ MyGo 原生 UI 使用 Go。客户端申请单实例锁后打开窗口和数据�
 | 可选 Git 提交标识 | `github.com/go-git/go-git/v5` | 仅当 Tag 规则包含 `{git-sha}` 时，读取项目所属仓库的 `HEAD`；不调用或要求本机 Git CLI |
 | S3 配置备份 | `github.com/aws/aws-sdk-go-v2/config`、`github.com/aws/aws-sdk-go-v2/credentials`、`github.com/aws/aws-sdk-go-v2/service/s3` | 上传、列出和下载加密备份 |
 
-Go 标准库负责本地进程调用、JSON、文件操作、日志、并发及 AES-GCM 加密；备份和锁屏的 PBKDF2 可复用 `golang.org/x/crypto/pbkdf2`。本地 Docker/Buildx/Compose 通过 `os/exec` 调用已安装的 CLI，远端 Docker/Compose 通过 SSH 调用；这些 CLI 是运行环境前提，不是 Go 依赖。镜像构建、导出、上传、加载及回滚不需要额外引入 Docker SDK 或 VPS agent。
+### 本机工具和服务器工具
+
+- Go 标准库负责进程调用、JSON、文件操作、日志、并发和 AES-GCM 加密。配置备份和锁屏使用 `golang.org/x/crypto/pbkdf2`。
+- 构建应用时，Windows 用 `cmd.exe`，其他系统用 `/bin/sh`。命令在 `workdir` 中执行，继承面板进程的环境。服务器服务所需变量另行写入版本目录。排查 JDK 或 PATH 差异时，先看[本机工具检查](https://devingpanel.devinghub.com/docs/guide/local-environment/)。
+- 构建镜像时，客户端用 `os/exec` 调用本机 Docker、Buildx 和 Compose 命令行工具。远端通过 SSH 执行 Docker 和 Compose 命令。发布和回滚无需额外的 Docker SDK 或面板代理。
+
+### 发布标签
 
 `{timestamp}` 是默认 Tag 规则。选择 `{git-sha}` 时，桌面端在项目目录及其父目录查找所属仓库，读取当前 `HEAD` 的完整提交哈希，支持普通仓库和 Git worktree。非 Git 目录或尚无提交时提示提交项目或改用 `{timestamp}`。确认页提示未提交改动不会改变哈希。开始发布前再次读取 `HEAD`，提交变化时要求重新预检。
 
-MyGo `Secrets` 用于 SSH、代理、Registry、S3 凭据和敏感环境变量。它的单项上限为 2560 字节；超过上限的敏感材料不能截断或明文落盘，应加密保存为本地文件，只把随机生成的加密密钥存入 `Secrets`，SQLite 仅记录不含秘密的引用。系统凭据存储不可用时阻止保存敏感数据，不回退到明文。首次 SSH 连接须显示 SHA256 主机指纹供独立核对；指纹变化时阻断连接，不能自动信任。
+### 凭据存储
+
+MyGo `Secrets` 保存 SSH、代理、镜像仓库、S3 凭据和敏感环境变量。系统凭据存储不可用时阻止保存，禁止写入明文。
+
+- 单项上限为 2560 字节。超出上限的敏感材料应加密保存为本地文件，只把随机密钥存入 `Secrets`，SQLite 保存引用。
+- 首次连接时显示 SSH 主机的 SHA256 指纹，供用户通过独立渠道核对。指纹改变时阻断连接，禁止自动信任。
 
 ## 代码职责与发布链路
 
@@ -55,7 +66,7 @@ MyGo `Secrets` 用于 SSH、代理、Registry、S3 凭据和敏感环境变量�
 2. **构建与传输。** 相同平台的目标可共用构建结果。混合发布通过 SSH 直传。使用镜像仓库时，由本机推送镜像，目标机拉取。服务的 `env` 与 Compose 的 `.env` 分别放在对应版本目录中，权限为 `0600`。
 3. **逐台切换。** 每台主机按确认的顺序切换和检查。客户端把主机指纹、组件版本、摘要和执行状态写入 SQLite 的 `release_components` 表，为中断核实、回滚和清理提供依据。
 4. **处理中断。** 结果不明时保存为「待核实」，暂停自动推进。重连后，应用比对版本链接、目录摘要和服务状态，容器比对 Docker 实例、镜像和 Compose 状态。无法确认时保留原状态。
-5. **回滚。** 使用已保留的版本材料，无需重新构建。应用按组件恢复，Compose 按容器组恢复。详情见[恢复与清理](guide/rollback.md)。
+5. **回滚。** 使用已保留的版本材料，无需重新构建。应用按组件恢复，Compose 按容器组恢复。详情见[恢复与清理](https://devingpanel.devinghub.com/docs/guide/rollback/)。
 
 容器列表、日志、资源监控、Docker 安装引导和精确清理复用上述 SSH/CLI 能力。主机“连接”入口复用 SSH 认证和指纹验证，取得远端 PTY 后连接 MyGo terminal 的 `Conn`，并同步终端尺寸；终端插件包含随应用打包的原生模块。多级跳板连接依次经已信任的 SSH 主机建立到目标的连接，每一跳独立核对指纹；HTTP CONNECT 和 SOCKS5 代理只改变底层连接路径，不跳过目标主机指纹核对。P2 告警可复用 MyGo 系统通知。
 

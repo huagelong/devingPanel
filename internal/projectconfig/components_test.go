@@ -116,20 +116,42 @@ func TestMixedSelectionMaintainsGroupOrder(t *testing.T) {
 	}
 }
 
-func TestDocumentedComponentExamples(t *testing.T) {
-	data, err := os.ReadFile("../../docs/components.md")
+func TestParseStaticSiteWithOptionalCompose(t *testing.T) {
+	const site = `version: 1
+name: panel-demo
+tag: "{timestamp}"
+components:
+  - name: web
+    kind: static
+    workdir: .
+    command: node build.cjs
+    output: dist
+    directory: /opt/panel-demo/web
+`
+	const compose = `docker_index: 1
+builds:
+  - service: gateway
+    dockerfile: Dockerfile
+    image: shop-gateway
+    platform: auto
+deploy:
+  compose:
+    files: [compose.yaml]
+`
+	static, err := Parse([]byte(site))
 	if err != nil {
 		t.Fatal(err)
 	}
-	chunks := strings.Split(string(data), "```yaml")
-	if len(chunks) != 3 {
-		t.Fatal("missing example")
+	if len(static.Components) != 1 || static.Components[0].Kind != "static" || len(static.Builds) != 0 {
+		t.Fatalf("unexpected static site: %+v", static)
 	}
-	apps, _, _ := strings.Cut(chunks[1], "```")
-	compose, _, _ := strings.Cut(chunks[2], "```")
-	for _, source := range []string{apps, apps + compose} {
-		if _, err := Parse([]byte(source)); err != nil {
-			t.Fatal(err)
-		}
+	mixed, err := Parse([]byte(site + compose))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(mixed.Components, static.Components) || mixed.DockerIndex != 1 ||
+		len(mixed.Builds) != 1 || mixed.Builds[0].Service != "gateway" ||
+		!reflect.DeepEqual(mixed.Deploy.Compose.Files, []string{"compose.yaml"}) {
+		t.Fatalf("unexpected mixed project: %+v", mixed)
 	}
 }
