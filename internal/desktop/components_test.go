@@ -802,3 +802,117 @@ func TestPreviousDockerInjectsComposeAPIVersion(t *testing.T) {
 		t.Fatal("expected no previous docker record")
 	}
 }
+
+func TestComponentPreviewLayoutAndUnitToggle(t *testing.T) {
+	sharedCmd := `set "JAVA_HOME=C:\Program Files\Java\jdk-21.0.10" && set "PATH=C:\Program Files\Java\jdk-21.0.10\bin;%PATH%" && mvn -B -ntp -Pprod clean package -DskipTests=false`
+	job := sampleComponent("java")
+	job.Name, job.Unit, job.User = "datasail-job", "datasail-job", "datasail"
+	job.Directory = "/opt/datasail/job"
+	job.Command = sharedCmd
+	job.Output = "datasail-extend/datasail-snailjob-server/target/datasail-snailjob-server.jar"
+	job.Environment = "DATASAIL_DB_URL DATASAIL_DB_USER DATASAIL_DB_PASSWORD"
+	job.Health = "tcp://127.0.0.1:8800"
+	job.Options = "-Xms64m -Xmx192m -Xss512k -XX:+UseSerialGC -Dlogging.config=file:/opt/datasail/logback.xml -Duser.timezone=Asia/Shanghai"
+
+	admin := job
+	admin.Name, admin.Unit = "datasail-admin", "datasail-admin"
+	admin.Directory = "/opt/datasail/admin"
+	admin.Output = "datasail-admin/target/datasail-admin.jar"
+	admin.Environment = "DATASAIL_DB_URL DATASAIL_DB_USER DATASAIL_DB_PASSWORD DATASAIL_JWT_SECRET DATASAIL_REDIS_PORT SPRING_DATA_REDIS_PASSWORD DATASAIL_JOB_ENABLED DATASAIL_JOB_TOKEN DATASAIL_JOB_HOST"
+	admin.Health = "tcp://127.0.0.1:8080"
+
+	web := sampleComponent("static")
+	web.Name = "datasail-ui"
+	web.Directory = "/opt/datasail/ui"
+
+	for _, width := range []int{390, 1200} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			a := New(t.Context())
+			a.compact.Set(width < 768)
+			review := &releaseReview{
+				components:      []projectconfig.Component{job, admin, web},
+				dockerIndex:     1,
+				check:           releaseCheck{phase: "ready", platform: "linux/amd64", images: []string{"example/gw:v1"}},
+				autoRollback:    ui.NewSignal(true),
+				approveCommands: ui.NewSignal(false),
+			}
+			tt := ui.NewTester(func() { a.componentPreview(review) }, float32(width), 1600)
+			defer tt.Close()
+			tt.Frame()
+
+			for _, label := range []string{
+				"构建命令与启动顺序",
+				"展开全部服务文件",
+				"datasail-job",
+				"Docker Compose",
+				"datasail-admin",
+				"datasail-ui",
+				"与第 1 项共用构建命令（工作目录 .）",
+				"DATASAIL_JWT_SECRET",
+				"失败时恢复该主机已切换且有旧版本的组件",
+				"我信任构建命令并确认远端配置",
+			} {
+				bounds, ok := tt.Find(label)
+				if !ok || bounds.X < -1 || bounds.X+bounds.W > float32(width)+1 {
+					t.Errorf("width %d: %q missing or clipped: ok=%v bounds=%v texts=%v", width, label, ok, bounds, tt.Texts())
+				}
+			}
+			if _, ok := tt.Find("ExecStart="); ok {
+				t.Fatalf("width %d: expected systemd unit collapsed by default", width)
+			}
+			if err := tt.Click("查看 systemd 服务文件"); err != nil {
+				t.Fatalf("width %d: click view unit failed: %v", width, err)
+			}
+			tt.Frame()
+			unitText := strings.TrimSpace(systemdUnit(job))
+			bounds, ok := tt.Find(unitText)
+			if !ok || bounds.X < -1 || bounds.X+bounds.W > float32(width)+1 {
+				t.Errorf("width %d: expanded unit missing or clipped: ok=%v bounds=%v", width, ok, bounds)
+			}
+			if err := tt.Click("展开全部服务文件"); err != nil {
+				t.Fatalf("width %d: click expand all failed: %v", width, err)
+			}
+			tt.Frame()
+			if _, ok := tt.Find("收起全部服务文件"); !ok {
+				t.Fatalf("width %d: expected collapse-all label after expanding", width)
+			}
+			adminUnit := strings.TrimSpace(systemdUnit(admin))
+			if bounds, ok := tt.Find(adminUnit); !ok || bounds.X < -1 || bounds.X+bounds.W > float32(width)+1 {
+				t.Errorf("width %d: admin unit missing or clipped after expand all: ok=%v bounds=%v", width, ok, bounds)
+			}
+			if err := tt.Click("收起全部服务文件"); err != nil {
+				t.Fatalf("width %d: click collapse all failed: %v", width, err)
+			}
+			tt.Frame()
+			if _, ok := tt.Find(adminUnit); ok {
+				t.Fatalf("width %d: expected admin unit hidden after collapse all", width)
+			}
+		})
+	}
+	t.Run("dynamic resize", func(t *testing.T) {
+		a := New(t.Context())
+		a.compact.Set(false)
+		review := &releaseReview{
+			components:      []projectconfig.Component{job},
+			check:           releaseCheck{phase: "ready", platform: "linux/amd64"},
+			autoRollback:    ui.NewSignal(true),
+			approveCommands: ui.NewSignal(false),
+		}
+		tt := ui.NewTester(func() { a.componentPreview(review) }, 1200, 1200)
+		defer tt.Close()
+		tt.Frame()
+		labelRect, ok := tt.Find("产物路径")
+		outputRect, ok2 := tt.Find(job.Output)
+		if !ok || !ok2 || outputRect.Y >= labelRect.Y+labelRect.H {
+			t.Fatalf("expected side-by-side layout at 1200px: label=%v output=%v", labelRect, outputRect)
+		}
+		a.compact.Set(true)
+		tt.Resize(390, 1200)
+		tt.Frame()
+		labelRect, ok = tt.Find("产物路径")
+		outputRect, ok2 = tt.Find(job.Output)
+		if !ok || !ok2 || outputRect.Y < labelRect.Y+labelRect.H-1 || outputRect.X+outputRect.W > 391 {
+			t.Fatalf("expected stacked layout after resize to 390px: label=%v output=%v", labelRect, outputRect)
+		}
+	})
+}

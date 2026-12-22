@@ -707,6 +707,9 @@ func (a *App) finishReleaseReview(review *releaseReview, message string) {
 			a.release.cancelPreflight = nil
 		}
 		if review != nil {
+			if status := review.check.localDocker; status.version != "" || status.failure != "" {
+				a.docker.Set(status)
+			}
 			review.approveCommands = ui.NewSignal(false)
 			review.autoRollback = ui.NewSignal(true)
 			review.reuseConfirmed = ui.NewSignal(false)

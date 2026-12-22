@@ -66,6 +66,7 @@ type releaseCheck struct {
 	services      []string
 	sources       []projectconfig.ComposeSource
 	dockerID      string
+	localDocker   dockerStatus
 	environment   map[string]string
 	jumpHosts     []localstate.Host
 }
@@ -114,6 +115,7 @@ func checkReleaseTags(ctx context.Context, store *localstate.Store, host localst
 	for _, image := range check.images {
 		found, err := dockerOutput(ctx, "", imageTagQuery(image)...)
 		if err != nil {
+			check.localDocker = detectDocker(ctx)
 			return "docker"
 		}
 		if id := strings.TrimSpace(string(found)); id != "" {
@@ -150,58 +152,59 @@ func checkRelease(ctx context.Context, store *localstate.Store, project localsta
 }
 
 func checkDockerRelease(ctx context.Context, store *localstate.Store, project localstate.Project, manifest projectconfig.Manifest, host localstate.Host, tag string, mixed bool) releaseCheck {
-	if detectDocker(ctx).version == "" {
-		return releaseCheck{phase: "docker"}
+	localDocker := detectDocker(ctx)
+	if localDocker.version == "" {
+		return releaseCheck{phase: "docker", localDocker: localDocker}
 	}
 	if host.Fingerprint == "" {
-		return releaseCheck{phase: "fingerprint"}
+		return releaseCheck{phase: "fingerprint", localDocker: localDocker}
 	}
 	auth, err := hostAuth(host, "", hostKey{})
 	if err != nil {
-		return releaseCheck{phase: "credentials"}
+		return releaseCheck{phase: "credentials", localDocker: localDocker}
 	}
 	chain, ok := readJumpHosts(ctx, store, host)
 	if !ok {
-		return releaseCheck{phase: "remote", status: hostcheck.JumpUnavailable}
+		return releaseCheck{phase: "remote", status: hostcheck.JumpUnavailable, localDocker: localDocker}
 	}
 	remote, err := checkSSHRoute(ctx, host, auth, "", chain)
 	if err != nil {
-		return releaseCheck{phase: "fingerprint"}
+		return releaseCheck{phase: "fingerprint", localDocker: localDocker}
 	}
 	if remote.Status != hostcheck.Ready {
-		return releaseCheck{phase: "remote", status: remote.Status, composeAPI: remote.ComposeAPI}
+		return releaseCheck{phase: "remote", status: remote.Status, composeAPI: remote.ComposeAPI, localDocker: localDocker}
 	}
 	platform := releasePlatform(remote.Architecture)
 	if platform == "" {
-		return releaseCheck{phase: "platform"}
+		return releaseCheck{phase: "platform", localDocker: localDocker}
 	}
 	for _, build := range manifest.Builds {
 		if build.Platform != "auto" && build.Platform != platform {
-			return releaseCheck{phase: "platform", platform: platform}
+			return releaseCheck{phase: "platform", platform: platform, localDocker: localDocker}
 		}
 	}
 	sources, err := manifest.ComposeSources(project.Directory)
 	if err != nil {
-		return releaseCheck{phase: "compose", platform: platform}
+		return releaseCheck{phase: "compose", platform: platform, localDocker: localDocker}
 	}
 	if mixed {
 		tag, err = projectconfig.PlatformTag(tag, platform)
 		if err != nil {
-			return releaseCheck{phase: "tag", platform: platform}
+			return releaseCheck{phase: "tag", platform: platform, localDocker: localDocker}
 		}
 	}
 	environment, err := effectiveProjectEnvironment(ctx, store, project.ID, host.ID)
 	if err != nil {
-		return releaseCheck{phase: "environment", platform: platform}
+		return releaseCheck{phase: "environment", platform: platform, localDocker: localDocker}
 	}
 	images, services, err := inspectCompose(ctx, manifest, sources, tag, environment)
 	if errors.Is(err, errDisabledComposeHealth) {
-		return releaseCheck{phase: "compose", platform: platform, problem: "Compose healthcheck"}
+		return releaseCheck{phase: "compose", platform: platform, problem: "Compose healthcheck", localDocker: localDocker}
 	}
 	if err != nil {
-		return releaseCheck{phase: "compose", platform: platform}
+		return releaseCheck{phase: "compose", platform: platform, localDocker: localDocker}
 	}
-	return releaseCheck{phase: "ready", platform: platform, images: images, services: services, sources: sources, dockerID: remote.DockerID, composeAPI: remote.ComposeAPI, environment: environment, jumpHosts: chain}
+	return releaseCheck{phase: "ready", platform: platform, images: images, services: services, sources: sources, dockerID: remote.DockerID, localDocker: localDocker, composeAPI: remote.ComposeAPI, environment: environment, jumpHosts: chain}
 }
 
 func releasePlatform(architecture string) string {

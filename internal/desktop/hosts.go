@@ -27,6 +27,7 @@ type hostPageState struct {
 	entries     *ui.Signal[[]localstate.Host]
 	detailID    *ui.Signal[int64]
 	terminal    *ui.Signal[*hostTerminal]
+	serviceLog  *ui.Signal[*serviceLogTarget]
 	checks      *ui.Signal[map[int64]hostObservation]
 	groups      *ui.Signal[[]string]
 	groupDialog *ui.Signal[*hostGroupDialog]
@@ -59,6 +60,7 @@ func newHostPageState() hostPageState {
 		entries:     ui.NewSignalFunc([]localstate.Host{}, slices.Equal),
 		detailID:    ui.NewSignal(int64(0)),
 		terminal:    ui.NewSignal[*hostTerminal](nil),
+		serviceLog:  ui.NewSignal[*serviceLogTarget](nil),
 		checks:      ui.NewSignalFunc(map[int64]hostObservation{}, maps.Equal),
 		groups:      ui.NewSignalFunc([]string{}, slices.Equal),
 		groupDialog: ui.NewSignal[*hostGroupDialog](nil),

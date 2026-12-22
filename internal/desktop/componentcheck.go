@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -77,29 +78,178 @@ func (a *App) componentPicker() {
 	})
 }
 
+func (a *App) componentKindLabel(kind string) string {
+	switch kind {
+	case "java":
+		return "Java"
+	case "go":
+		return "Go"
+	case "node":
+		return "Node.js"
+	case "static":
+		return a.t("静态网站", "Static")
+	case "custom":
+		return a.t("自定义", "Custom")
+	default:
+		return kind
+	}
+}
+
+func (a *App) componentPreviewField(label string, content func()) {
+	ui.Box().Style(s.MinWidth(0), s.Dynamic(func() s.Attr {
+		if a.compact.Get() {
+			return s.Of(s.Direction(s.Vertical), s.Align(s.Stretch), s.Gap(2))
+		}
+		return s.Of(s.Direction(s.Horizontal), s.Align(s.Start), s.Gap(12))
+	})).Children(func() {
+		ui.Text(label).Style(muted, s.FontSize(12), s.Dynamic(func() s.Attr {
+			if a.compact.Get() {
+				return s.Of()
+			}
+			return s.Of(s.Width(84), s.NoShrink(true), s.Padding(2, 0, 0, 0))
+		}))
+		ui.Column().Style(s.MinWidth(0), s.Gap(4), s.Dynamic(func() s.Attr {
+			if a.compact.Get() {
+				return s.Width(s.Fill)
+			}
+			return s.Grow(1)
+		})).Children(content)
+	})
+}
+
 func (a *App) componentPreview(r *releaseReview) {
+	unitOpen := make([]*ui.Signal[bool], len(r.components))
+	hasServices := false
+	for i, c := range r.components {
+		if c.Service() {
+			unitOpen[i] = ui.NewSignal(false)
+			hasServices = true
+		}
+	}
+	allUnitsOpen := func() bool {
+		for _, open := range unitOpen {
+			if open != nil && !open.Get() {
+				return false
+			}
+		}
+		return hasServices
+	}
+	wrapCode := s.Dynamic(func() s.Attr {
+		if a.compact.Get() {
+			return s.BreakAll(true)
+		}
+		return s.Of()
+	})
+	seenBuild := make(map[commandKey]int)
+	step := 0
+
 	ui.Column().Style(reviewSection).Children(func() {
-		ui.Text(a.t("构建命令与启动顺序", "Build commands and startup order")).Style(section)
+		ui.Row().Style(s.Wrap(true), s.Align(s.Center), s.Gap(8)).Children(func() {
+			ui.Text(a.t("构建命令与启动顺序", "Build commands and startup order")).Style(section, s.Grow(1), s.MinWidth(0))
+			if hasServices {
+				a.namedAction(ui.ButtonBase().Style(ghostStyle), "info", func() string {
+					if allUnitsOpen() {
+						return a.t("收起全部服务文件", "Collapse all unit files")
+					}
+					return a.t("展开全部服务文件", "Expand all unit files")
+				}).OnClick(func() {
+					next := !allUnitsOpen()
+					for _, open := range unitOpen {
+						if open != nil {
+							open.Set(next)
+						}
+					}
+				})
+			}
+		})
 		for i := 0; i <= len(r.components); i++ {
 			if len(r.check.images) > 0 && i == r.dockerIndex {
-				ui.Text("Docker Compose").Style(section)
+				step++
+				stepLabel := strconv.Itoa(step)
+				ui.Column().Style(panel, s.MinWidth(0), s.Gap(8)).Children(func() {
+					ui.Row().Style(s.Wrap(true), s.Align(s.Center), s.Gap(8)).Children(func() {
+						ui.Badge(stepLabel)
+						ui.Text("Docker Compose").Style(s.FontWeight(s.Semibold), s.FontSize(15))
+						ui.Badge(a.t("容器组", "Compose"))
+					})
+					ui.Text(fmt.Sprintf(a.t("共 %d 个容器镜像，详情见上方镜像清单", "%d container images listed above"), len(r.check.images))).Style(muted, s.FontSize(13))
+				})
 			}
 			if i == len(r.components) {
 				break
 			}
 			c := r.components[i]
-			ui.Text(c.Name + " · " + c.Kind + " · " + c.Directory).Style(s.BreakAll(true))
-			ui.Text(c.Workdir+" > "+c.Command+" → "+c.Output).Style(muted, s.Font("monospace"), s.BreakAll(true))
-			if c.Service() {
-				ui.Text(strings.TrimSuffix(c.Unit+".service · "+c.Environment, " · ")).Style(s.BreakAll(true))
-				ui.Text(systemdUnit(c)).Style(s.Font("monospace"), s.FontSize(12), s.BreakAll(true)).Selectable()
+			step++
+			stepLabel := strconv.Itoa(step)
+			open := unitOpen[i]
+			key := componentCommand(c, r.check.platform)
+			firstStep, reusedBuild := seenBuild[key]
+			if !reusedBuild {
+				seenBuild[key] = step
 			}
-			if c.Health != "" {
-				ui.Text(c.Health).Style(muted, s.BreakAll(true))
-			}
+			ui.Column().Style(panel, s.MinWidth(0), s.Gap(10)).Children(func() {
+				ui.Row().Style(s.Wrap(true), s.Align(s.Center), s.Gap(8)).Children(func() {
+					ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Wrap(true), s.Grow(1), s.MinWidth(0)).Children(func() {
+						ui.Badge(stepLabel)
+						ui.Text(c.Name).Style(s.FontWeight(s.Semibold), s.FontSize(15), s.BreakAll(true))
+						ui.Badge(a.componentKindLabel(c.Kind))
+					})
+					ui.Text(c.Directory).Style(muted, s.Font("monospace"), s.FontSize(12), s.BreakAll(true))
+				})
+				ui.Box().Style(s.Height(1), s.Background(s.Palette.Border))
+				if reusedBuild {
+					a.componentPreviewField(a.t("构建命令", "Build command"), func() {
+						ui.Text(fmt.Sprintf(a.t("与第 %d 项共用构建命令（工作目录 %s）", "Reuses build command from step %d (workdir %s)"), firstStep, c.Workdir)).Style(muted, s.FontSize(13))
+					})
+				} else {
+					ui.Column().Style(s.Gap(4), s.MinWidth(0)).Children(func() {
+						ui.Text(fmt.Sprintf(a.t("构建命令（工作目录 %s）", "Build command (workdir %s)"), c.Workdir)).Style(muted, s.FontSize(12))
+						ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Padding(8, 12), s.Radius(6), s.Background(s.Palette.Surface)).Children(func() {
+							ui.Text(c.Command).Style(s.Font("monospace"), s.FontSize(12), s.MinWidth(0), wrapCode).Selectable()
+						})
+					})
+				}
+				a.componentPreviewField(a.t("产物路径", "Output"), func() {
+					ui.Text(c.Output).Style(s.Font("monospace"), s.FontSize(13), s.BreakAll(true))
+				})
+				if c.Service() {
+					a.componentPreviewField(a.t("系统服务", "Service"), func() {
+						ui.Text(fmt.Sprintf(a.t("%s.service · 运行账号 %s", "%s.service · user %s"), c.Unit, c.User)).Style(s.FontSize(13), s.BreakAll(true))
+					})
+					if envNames := strings.Fields(c.Environment); len(envNames) > 0 {
+						a.componentPreviewField(fmt.Sprintf(a.t("环境变量 (%d)", "Env vars (%d)"), len(envNames)), func() {
+							ui.Row().Style(s.Wrap(true), s.Gap(6), s.MinWidth(0)).Children(func() {
+								for _, name := range envNames {
+									ui.Badge(name)
+								}
+							})
+						})
+					}
+				}
+				if c.Health != "" {
+					a.componentPreviewField(a.t("健康检查", "Health check"), func() {
+						ui.Text(fmt.Sprintf(a.t("%s（超时 %ds）", "%s (timeout %ds)"), c.Health, c.Seconds())).Style(s.Font("monospace"), s.FontSize(12), s.BreakAll(true))
+					})
+				}
+				if c.Service() {
+					a.namedAction(ui.ButtonBase().Style(ghostStyle), "info", func() string {
+						if open.Get() {
+							return a.t("收起 systemd 服务文件", "Hide systemd unit file")
+						}
+						return a.t("查看 systemd 服务文件", "View systemd unit file")
+					}).Style(s.AlignSelf(s.Start)).OnClick(func() { open.Set(!open.Get()) })
+					ui.Show(open.Get, func() {
+						ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Padding(10, 12), s.Radius(6), s.Background(s.Palette.Surface)).Children(func() {
+							ui.Text(strings.TrimSpace(systemdUnit(c))).Style(s.Font("monospace"), s.FontSize(12), s.MinWidth(0), wrapCode).Selectable()
+						})
+					})
+				}
+			})
 		}
-		ui.Checkbox(r.autoRollback, a.t("失败时恢复该主机已切换且有旧版本的组件", "Restore changed components on the affected host when an old version is available")).Disabled(a.release.busy)
-		ui.Checkbox(r.approveCommands, a.t("我信任构建命令并确认远端配置", "I trust these local commands and approve these remote settings")).Disabled(a.release.busy)
+		ui.Column().Style(s.Gap(8), s.Padding(12, 16), s.Radius(8), s.Background(s.Palette.Surface)).Children(func() {
+			ui.Checkbox(r.autoRollback, a.t("失败时恢复该主机已切换且有旧版本的组件", "Restore changed components on the affected host when an old version is available")).Disabled(a.release.busy)
+			ui.Checkbox(r.approveCommands, a.t("我信任构建命令并确认远端配置", "I trust these local commands and approve these remote settings")).Disabled(a.release.busy)
+		})
 	})
 }
 

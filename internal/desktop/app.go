@@ -88,7 +88,7 @@ func New(ctx context.Context) *App {
 		themeMode: ui.NewSignal("system"), settingsSection: ui.NewSignal(0),
 		screenLock:     newScreenLockState(),
 		backupPassword: ui.NewSignal(""), backupRestoring: ui.NewSignal(false),
-		english: ui.NewSignal(false), docker: ui.NewSignal(dockerStatus{checking: true}),
+		english: ui.NewSignal(false), docker: ui.NewSignal(dockerStatus{}),
 		dataStatus: ui.NewSignal("loading"), saving: ui.NewSignal(false),
 		theme:                   ui.NewSignal(desktopTheme(false)),
 		projects:                newProjectPageState(),
@@ -132,7 +132,6 @@ func (a *App) Start(window *mygo.Window) {
 	a.stopTheme = mygo.Theme.OnUpdated(updateTheme)
 	updateTheme()
 	go a.loadSettings()
-	go a.checkDocker(false)
 }
 
 func (a *App) loadSettings() {
@@ -280,8 +279,12 @@ func (a *App) dockerLabel() string {
 		return a.t("正在检测 Docker", "Checking Docker")
 	case status.version != "":
 		return a.t("Docker 可用", "Docker available")
+	case status.failure == "missing":
+		return a.t("Docker 未安装", "Docker not installed")
+	case status.failure == "unavailable":
+		return a.t("Docker 未启动", "Docker unavailable")
 	default:
-		return a.t("Docker 不可用", "Docker unavailable")
+		return a.t("未检测 Docker", "Docker not checked")
 	}
 }
 
@@ -344,6 +347,11 @@ func (a *App) workspaceView() {
 						ui.Column().Style(pageMotion, s.Width(s.Fill), s.Gap(20)).Children(func() { a.renderPage(current) })
 					})
 				})
+			})
+			ui.DynamicOn(a.hosts.serviceLog.Get, func(target *serviceLogTarget) {
+				if target != nil {
+					a.serviceLogPanel(target)
+				}
 			})
 			ui.Dynamic(func() {
 				if a.page.Get() != projects {
@@ -477,7 +485,7 @@ func (a *App) localEnvironmentSettings() {
 		ui.Column().Style(s.Padding(20, 24), s.Gap(6), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border)).Children(func() {
 			ui.Text(func() string { return a.t("本地环境", "Local environment") }).Style(section)
 			ui.Text(func() string {
-				return a.t("查看本机路径和 Docker 状态。", "View local paths and Docker status.")
+				return a.t("查看本机路径和可选的 Docker 环境（仅构建 Docker 镜像需要）。", "View local paths and optional Docker status (only needed for Docker image builds).")
 			}).Style(muted)
 		})
 		ui.Column().Style(s.Padding(24), s.Gap(16), s.MinWidth(0)).Children(func() {
@@ -486,7 +494,7 @@ func (a *App) localEnvironmentSettings() {
 					if path := a.docker.Get().path; path != "" {
 						return "Docker: " + path
 					}
-					return "Docker"
+					return a.t("Docker（仅构建镜像需要）", "Docker (only for image builds)")
 				}).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 				ui.DynamicOn(a.docker.Get, func(status dockerStatus) {
 					switch {
@@ -494,12 +502,21 @@ func (a *App) localEnvironmentSettings() {
 						a.historyResultBadge(a.t("检测中", "Checking"), "")
 					case status.version != "":
 						a.historyResultBadge(a.t("可用", "Available"), "success")
+					case status.failure == "missing":
+						a.historyResultBadge(a.t("未安装", "Not installed"), "warning")
+					case status.failure == "unavailable":
+						a.historyResultBadge(a.t("未启动", "Unavailable"), "danger")
 					default:
-						a.historyResultBadge(a.t("不可用", "Unavailable"), "danger")
+						a.historyResultBadge(a.t("未检测", "Not checked"), "")
 					}
 				})
-				a.secondaryIcon("refresh", "重新检测", "Check again").
-					Disabled(func() bool { return a.docker.Get().checking }).OnClick(a.refreshDocker)
+				a.namedAction(ui.Button(""), "refresh", func() string {
+					status := a.docker.Get()
+					if status.version == "" && status.failure == "" {
+						return a.t("检测 Docker", "Check Docker")
+					}
+					return a.t("重新检测", "Check again")
+				}).Disabled(func() bool { return a.docker.Get().checking }).OnClick(a.refreshDocker)
 			})
 			a.databaseLocation()
 			a.hostCollectionSettings()
@@ -524,7 +541,7 @@ func (a *App) dockerSetup() {
 			}, func() {
 				ui.Text(func() string { return a.t("找不到本机 Docker 命令", "Docker command not found") }).Style(title)
 				ui.Text(func() string {
-					return a.t("本机构建需要 Docker。安装并启动后，请重新检测。", "Local builds require Docker. Install and start it, then check again.")
+					return a.t("构建 Docker 镜像需要本机 Docker。安装并启动后，请重新检测。", "Building Docker images requires local Docker. Install and start it, then check again.")
 				}).Style(muted)
 				ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
 					a.primaryIcon("info", "查看安装指引", "View installation guide").

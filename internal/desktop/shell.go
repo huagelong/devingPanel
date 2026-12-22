@@ -121,18 +121,6 @@ func (a *App) shellToolbar() func() {
 				return a.t("快速跳转", "Quick jump") + "  " + ui.ShortcutText(ui.Cmd, ui.KeyK)
 			})
 		})
-		ui.ButtonBase().Style(ghostStyle).Label(a.dockerLabel).Tooltip(func() string { return a.dockerLabel() + a.t(" · 查看环境", " · View environment") }).OnClick(func() { a.navigate(settings); a.settingsSection.Set(settingsEnvironment) }).Children(func() {
-			ui.Icon(shellIcons["monitor"]).Style(s.Width(16), s.Height(16))
-			ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Background(func() s.Color {
-				if a.docker.Get().checking {
-					return s.Palette.Warning
-				}
-				if a.dockerReady() {
-					return s.Palette.Success
-				}
-				return s.Palette.Danger
-			}))
-		})
 		ui.Show(func() bool { return a.screenLock.config.Get().Minutes > 0 }, func() {
 			iconControl(func() *ui.SVG { return shellIcons["lock"] }, func() string { return a.t("立即锁屏", "Lock now") }, a.lockScreen)
 		})

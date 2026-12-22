@@ -1,59 +1,41 @@
-# 同一项目发布多种组件
+# devingpanel.yaml 字段参考
 
-在「项目 → 构建配置」添加组件。先点「测试构建」检查产物，再保存项目并绑定目标主机。在「发布」中勾选组件和目标主机，点击「完成调整」进行预检。所有选中的组件共用这批主机。核对启动顺序、命令和 systemd 文件后再确认发布。
-
-```text
-项目  shop
-  ☑ api  →  ☑ Docker Compose  →  ☑ worker  →  ☑ web
-  主机  ☑ 测试机 A    ☑ 测试机 B    并行度 1
-  完成调整 → 预检 → 预览并确认 → 本机构建 → SSH 上传 → 按顺序切换和检查
-```
+项目根目录使用一个名为 `devingpanel.yaml` 的文件。用 UTF-8 编码，最多 64 KiB，文件内只写一份 YAML 文档。目标主机、变量值和 SSH 凭据在面板中保存，详见[配置保存位置](guide/projects.md)。
 
 ## 配置示例
 
-项目根目录的 `devingpanel.yaml` 必须包含顶层字段 `version: 1`。三种发布方式共用这个格式版本，数字 1 不加引号。`tag` 用于生成每次发布的标签。
+| 本次要发布什么 | 需要的顶层字段 | 可复制的完整示例 |
+| --- | --- | --- |
+| 一个或多个应用 | `components` | [Java](guide/java.md)、[Go](guide/golang.md)、[Node.js](guide/nodejs.md)、[静态网站](guide/static.md) |
+| 只有容器 | `builds` 和 `deploy.compose.files` | [Dockerfile、Compose 和项目配置](guide/docker.md) |
+| 应用和容器 | 上述两组字段，按需加 `docker_index` | [四个组件发到两台机器](guide/mixed.md) |
 
-- 只发布 Docker 时，填写 `builds` 和 `deploy.compose.files`。
-- 只发布应用或静态网站时，填写 `components`。
-- 混合发布时，两组配置写在同一个文件里，用 `docker_index` 指定 Compose 的执行位置。
+所有项目都要写以下三个字段。格式版本与每次发布的版本标签各有用途。
 
-下面的 `devingpanel.yaml` 适用于已有 Java、Go 和前端子目录的项目。按实际文件名修改 `output`。示例要求每台目标机都有 `shop` 用户，并在面板的「环境变量」中配置 `API_PORT` 和 `APP_MODE`。
+| 字段 | 怎么填 | 示例 |
+| --- | --- | --- |
+| `version` | 配置格式版本，固定为整数 1，不加引号 | `version: 1` |
+| `name` | 方便在项目列表中识别的名称 | `name: shop` |
+| `tag` | 每次发布时生成标签的规则。时间戳用 UTC 时间，Git 规则读取当前仓库的完整提交哈希 | `tag: "{git-sha}-{timestamp}"`。没有 Git 提交时用 `tag: "{timestamp}"` |
+
+### 如何在现有配置中加入容器
+
+先用[快速入门](guide/quick-start.md)里的 `build.cjs` 和下面这份配置发布静态网站。
 
 ```yaml
 version: 1
-name: shop
+name: panel-demo
 tag: "{timestamp}"
 components:
-  - name: api
-    kind: java
-    workdir: backend
-    command: mvn clean package
-    output: target/shop.jar
-    directory: /opt/apps/shop/api
-    unit: shop-api
-    user: shop
-    runtime: /usr/bin/java
-    options: -Xmx512m
-    environment: "SERVER_PORT=API_PORT APP_MODE"
-    health: http://127.0.0.1:8080/health
-    timeout: "90"
-  - name: worker
-    kind: go
-    workdir: worker
-    command: go build -o dist/app .
-    output: dist/app
-    directory: /opt/apps/shop/worker
-    unit: shop-worker
-    user: shop
   - name: web
     kind: static
-    workdir: frontend
-    command: npm ci && npm run build
+    workdir: .
+    command: node build.cjs
     output: dist
-    directory: /opt/apps/shop/web
+    directory: /opt/panel-demo/web
 ```
 
-要加入 Docker，在同一文件末尾追加以下顶层字段，并准备 Dockerfile 和 Compose 文件。示例中 `docker_index: 1` 表示第一个应用启动后执行整组 Compose，默认值 0 表示先启动 Compose。只选部分组件时保留相对顺序。混合发布走 SSH 直传，要求镜像带健康检查。预检会拒绝在 Compose 中使用 `healthcheck.disable: true` 或 `test: ["NONE"]` 关闭检查的配置。只选 Compose 时沿用原来的镜像传输设置。
+要在同一台机器上再启动一个容器，按[Docker 指南](guide/docker.md)准备 `public/index.html`、`Dockerfile` 和 `compose.yaml`。将下面这段追加到同一个 `devingpanel.yaml` 末尾。`docker_index: 1` 表示先切换网站，再启动容器组。
 
 ```yaml
 docker_index: 1
@@ -67,57 +49,89 @@ deploy:
     files: [compose.yaml]
 ```
 
-每个项目最多配置 30 个应用组件。名称以字母开头，`compose` 为保留名。每个组件使用独立目录，各目录不能互相包含。
+## 应用组件 components
+
+最多 30 个组件。每个组件单独填写以下字段。面板按列表顺序切换和检查，所有选中的组件共用本次选择的主机。
+
+| 字段 | 何时需要 | 填写规则 |
+| --- | --- | --- |
+| `name` | 必填 | 项目内唯一，忽略大小写。字母开头，后续可含字母、数字、点、下划线、短横线，最多 120 个字符。保留名 `compose` 不可用 |
+| `kind` | 必填 | 见下表，按最终产物选择 |
+| `workdir` | 必填 | 执行构建命令的目录，相对项目根目录。`.` 表示根目录 |
+| `command` | 必填 | 本机执行的一行命令。Windows 用 cmd，其他系统用 `/bin/sh` |
+| `output` | 必填 | 相对 `workdir` 的产物路径，填写具体文件或目录 |
+| `directory` | 必填 | Linux 绝对路径，例如 `/opt/shop/api`。至少两级。各组件独占目录，不能相同或互相包含 |
+| `unit` | 除静态网站外必填 | systemd 服务名，项目内唯一，不加 `.service`，例如 `shop-api` |
+| `user` | 除静态网站外必填 | 服务器已存在的非 root 账号。默认模板使用 `nobody`，建议改用业务专用账号 |
+| `runtime` | Java、Node.js 必填 | 服务器上解释器或虚拟机的绝对路径，例如 `/usr/bin/java` |
+| `entry` | Node.js、自定义程序必填 | 相对产物目录的入口，例如 `server.js` 或 `bin/worker` |
+| `options` | Java、Node.js 可选 | 传给运行时的选项，例如 `-Xmx512m` |
+| `args` | 非静态组件可选 | 传给业务程序的参数。`args` 和 `options` 都按空白分隔，单个参数不能包含空格 |
+| `environment` | 非静态组件可选 | 多个映射用空格分隔。`SERVER_PORT=API_PORT APP_MODE` 从面板读取两个值，详见[映射示例](guide/environment.md) |
+| `health` | 可选 | 从目标机访问的本地 HTTP、HTTPS 或 TCP 地址。省略时按组件类型执行默认检查 |
+| `timeout` | 可选 | 等待检查通过的秒数，默认 60。填写 1 到 600 的字符串，例如 `"90"` |
+
+### 产物与启动方式
+
+| kind | output 指向 | 服务器上的启动方式 |
+| --- | --- | --- |
+| `java` | 主清单段有非空 `Main-Class` 的可执行 JAR | Java 加载 `current/app/app.jar` |
+| `go` | 目标架构的 Linux ELF 可执行文件 | 直接运行 `current/app/app`，不填 `runtime`、`options` 或 `entry` |
+| `node` | 带入口和生产依赖的目录 | Node.js 运行目录内的 `entry` |
+| `static` | 网站构建目录 | 由现有 Web 服务器读取 `current/app`。不填服务、运行时、入口、参数或变量字段 |
+| `custom` | 包含 Linux ELF 可执行文件和配套资源的目录 | 直接运行目录里的 `entry`，不填 `runtime` 或 `options` |
+
+ELF 是 Linux 常用的程序文件格式。上传 Windows 的 exe 或仅把文件改名，无法通过 Linux 程序检查。
+
+## Docker 与 Compose
+
+| 字段 | 何时需要 | 填写规则 |
+| --- | --- | --- |
+| `builds[].service` | 每个镜像必填 | 对应 Compose 服务名。以字母开头，可含字母、数字、下划线、短横线。服务名和转换后的镜像变量都不能重复 |
+| `builds[].dockerfile` | 必填 | 项目内相对路径，例如 `Dockerfile` |
+| `builds[].image` | 必填 | 每项使用不同的镜像名，与 Compose 中的镜像引用匹配 |
+| `builds[].platform` | 必填 | `auto`、`linux/amd64` 或 `linux/arm64` |
+| `builds[].args` | 可选 | 非敏感构建参数组成的键值表，值用字符串 |
+| `deploy.compose.files` | 有镜像时必填 | 按顺序合并 1 到 30 个项目内的 YAML 文件。第一个必须在项目根目录 |
+| `docker_index` | 混合项目可选 | 先执行多少个应用组件，再执行整组 Compose。默认 0，最大为组件总数。只选部分组件时保留相对顺序 |
+
+镜像构建项最多 30 个。没有镜像时省略 `deploy` 和 `docker_index`。混合发布使用 SSH 直传，镜像必须带有效健康检查。只发布 Compose 时沿用镜像传输设置。详见[Docker 示例及限制](guide/docker.md)。
 
 ## 本机构建
 
-`workdir` 相对项目根目录，`.` 代表根目录。`output` 相对工作目录。Windows 使用 cmd，其他系统使用 /bin/sh。命令会以当前桌面用户的权限执行，只运行可信项目。不要把令牌、密码写入构建命令、启动参数或产物。构建脚本应在失败时返回非零退出码，并避免沿用残留文件。
+假设项目目录为 `shop`，`workdir` 是 `backend`，`output` 是 `target/shop.jar`。面板进入 `shop/backend` 执行命令，然后打包 `shop/backend/target/shop.jar`。
 
-| 类型 | 产物 | 目标机要求 |
-| --- | --- | --- |
-| java | 主清单段含非空 Main-Class 的可执行 JAR | 指定兼容的 Java 绝对路径 |
-| go | Linux amd64 或 arm64 可执行文件 | 满足程序的动态库要求 |
-| node | 包含入口和生产依赖的完整目录 | 指定 Node.js 绝对路径和目录内的 `entry`，如 `server.js` |
-| static | 前端构建目录 | 将现有 Web 服务器的站点根目录设为 `<部署目录>/current/app` |
-| custom | 包含 Linux 可执行文件和配套资源的目录 | `entry` 指向目录内的 ELF 程序 |
-
-相同工作目录、命令和目标平台的构建可复用。面板在执行下一条构建命令前打包同组产物，服务仍按配置顺序启动。Maven 多模块可以共用根目录和 `mvn clean package`，分别填写各模块的 JAR 路径。Java 和静态站点按 `portable` 构建。其他组件按目标平台构建，可读取 `DEVINGPANEL_PLATFORM`。Go 还会设置 `GOOS=linux` 和 `GOARCH`。测试构建默认按 linux/amd64 检查。单批混合 amd64 和 arm64 沿用验收开关 `DEVINGPANEL_BATCH_ACCEPTANCE=1`。
-
-Node.js 服务可使用打包后的独立目录。Next.js 等项目需在本机将运行所需的静态资源、public 和依赖一并放进产物目录。原生依赖须匹配目标 Linux 架构、系统库和 Node.js 版本。面板检查 .node 文件的 ELF 架构，服务器不执行 npm install。打包目录时，面板会检查各层子目录。发现 `.env`、`.env.*`、`.npmrc`、`.git`（不区分大小写）或指向目录外部的链接时会停止打包。
+- 只运行可信命令。命令以桌面用户的权限执行。构建失败时让脚本返回非零退出码，避免误用上次残留的产物。
+- 相同工作目录、命令和目标平台的构建可以复用。面板在执行下一条命令前打包同组产物，服务仍按配置顺序启动。Maven 多模块可共用根目录和 `mvn clean package`，分别填各模块的 JAR 路径。
+- Java 和静态站点按 `portable` 构建，其他组件按目标平台构建。脚本可读取 `DEVINGPANEL_PLATFORM`。Go 构建还会设置 `GOOS=linux` 和 `GOARCH`。测试构建默认按 linux/amd64 检查。
+- Node.js 的原生依赖须匹配 Linux 架构、系统库和 Node.js 版本。面板检查 `.node` 文件架构，服务器不执行 `npm install`。包括 Next.js 在内的项目要把所需静态资源、`public` 和依赖一并打包。
+- 打包目录时会检查所有子目录。发现 `.env`、`.env.*`、`.npmrc`、`.git`（不区分大小写）或指向目录外的链接时停止。不要把密码或令牌写入命令、启动参数或产物。
 
 ## 目标机与恢复
 
-- Linux 需要 SSH、SFTP、Bash、GNU tar、sha256sum、realpath、readlink 和常用 GNU 文件工具。纯应用发布无需 Docker。静态站点需要部署目录写权限，面板不改 Web 服务器配置。
-- 安装系统服务需要 root SSH 和运行中的 systemd。使用 root 拥有、组和其他用户不可写的部署路径及上级目录。进程以已有普通用户运行。默认模板使用 nobody，建议换成业务专用用户。面板预览并安装 `/etc/systemd/system/<unit>.service`，后续发布自动重启。主机详情的「系统服务」可查看状态、最近 100 条日志、启停和重启。Java 模板通过 `SuccessExitStatus=143` 将 JVM 收到停止信号后返回的 143 视为正常退出。
-- `options` 是 Java 或 Node.js 的运行时参数，`args` 是程序参数，均按空白分隔，不支持带空格的单个参数。`environment` 只写映射，主机专属变量优先。示例将 API_PORT 的值传给 SERVER_PORT，APP_MODE 保持原名。变量值保存在远端各版本权限为 0600 的 env 文件中。回滚会恢复该版本的变量和服务配置。
-- 先上传和校验，再切换 `current` 到 `releases/<版本号>`。应用目录为 `current/app`。把持久化数据和日志放在版本目录外，避免改变部署摘要。服务默认检查运行状态及主进程工作目录。可追加本机 HTTP、HTTPS 或 TCP 检查，如 `tcp://127.0.0.1:9000`。HTTP 需要 curl，TCP 需要 timeout。超时默认 60 秒，可填 1 到 600 的字符串。静态站点无地址时只核对版本切换。
-- 启动或检查明确失败时，默认在这台主机上逆序恢复已切换且有可用旧版本的组件，可在确认页关闭。首次发布、旧版本不健康、材料丢失等情况可能无法恢复。其他主机已完成的更新会保留。下一批暂停，可跳过失败主机继续或终止。结果不明时先核实。混合发布的 Compose 尚未核实时，同一项目不能向这台主机单独重发 Compose。客户端重启后，未开始的应用任务需要重新发起。终止混合批次后，面板会删除本次导出且没有任务引用的本机镜像包。
-- 发布历史详情中可按组件重发失败项或回滚到已验证且仍保留的应用版本。Compose 单独回滚。清理策略按项目、主机和组件分别计数，跳过当前版本和已修改的目录。即使后续组件失败或跳过该主机，已通过检查且未回滚的组件仍计入保留数量，对应的镜像也受保留策略保护。当前链接失效或指向其他组件时，暂停清理该组件的历史版本。保留本机历史以便核对远端版本。
+[主机准备](guide/hosts.md)列出了 Linux 工具、账号和目录权限。纯应用发布无需 Docker。安装服务时，面板预览并写入 `/etc/systemd/system/<unit>.service`，后续切换时重启服务。Java 模板设置 `SuccessExitStatus=143`，将 JVM 收到停止信号后返回的 143 视为正常退出。
+
+```text
+/opt/apps/shop/api/
+  current -> releases/<当前版本>
+  releases/<版本>/
+    app/    程序或网站文件
+    env     本次服务变量，权限 0600
+    unit    本次服务配置
+```
+
+面板先上传、校验，再切换 `current`。把业务日志和持久化数据放在版本目录外，以免文件改变后无法核对原版本。回滚会恢复该版本的变量和服务配置。
+
+| 检查方式 | 实际检查内容 |
+| --- | --- |
+| 未填 `health` | 核对当前版本。服务还检查运行状态、服务文件及主进程工作目录。静态网站不会自动检查公网访问 |
+| `http://127.0.0.1:8080/health` | 目标机用 curl 请求该路径。也支持 HTTPS |
+| `tcp://127.0.0.1:9000` | 目标机用 Bash 和 timeout 尝试连接端口，不验证业务响应 |
+
+协议名用小写。HTTP 和 HTTPS 地址使用 `localhost`、`127.0.0.1` 或 `[::1]`，不带账号密码、查询参数或片段。TCP 使用 `localhost` 或 `127.0.0.1` 加端口，不带路径。
+
+检查失败时按[核实、回滚和清理](guide/rollback.md)逐台处理。服务启停、重启和最近 100 条系统日志见[系统服务](guide/hosts.md)。
 
 ## 验收用例
 
-在仓库根目录运行以下命令。集成测试使用临时目录和本机回环 SSH，需要 Go、JDK、Node.js、Bash 和 GNU 文件工具。服务安装用例将 unit 写入临时目录，用模拟的 systemctl 记录调用。断线恢复用例使用模拟的 Docker 查询结果，清理预览用例只检查临时目录。Windows 使用 Git for Windows 的 Bash，需允许创建符号链接。
-
-```sh
-go test -count=1 ./...
-go vet ./...
-go test -tags integration ./internal/desktop -run 'TestApplicationToolchains|TestStaticSSHDeploymentAndRollback|TestServiceActivationOverSSH|TestInterruptedComposeRecovery|TestInterruptedComponentRollback|TestCleanupRequiresValidActive' -count=1 -timeout 150s
-```
-
-### 两台 Linux 主机实测
-
-使用独立测试项目，绑定两台同架构主机 A、B，并行度设为 1。记录两台机器原有的服务、容器、镜像和监听端口。测试服务只监听回环地址，接口返回构建版本和主机专属变量，网站首页显示构建版本。每次发布后，从目标机请求这些地址，同时核对容器健康状态和发布历史。
-
-| 操作 | 预期结果 |
-| --- | --- |
-| 只发布 JAR、Go、Node.js 服务和静态网站 | 两台均可访问。预览的 unit 与安装文件一致，进程以指定普通用户运行，env 文件权限为 0600。另在未安装 Docker 的主机上验证一次。 |
-| 记录三个服务的 MainPID，只更新网站 | 两台的首页版本都更新，六个进程号均未改变。 |
-| 按 Java → Go → Compose → Node.js → 网站的顺序发布 v1，再升级到 v2 | 五项均为 v2，容器健康。分别在主机详情查看 Node.js 日志，停止、启动并重启，核对运行状态。停止 Java 后应显示已停止，systemd 的 Result 应为 success，再启动并检查接口。 |
-| 发布 v3，将网站健康检查指向未监听的本地端口 | A 报告检查失败，依次恢复网站、Node.js、Compose、Go 和 Java。核对五项均回到 v2。B 仍在等待，终止批次后确认 B 的版本和进程号不变。 |
-| 关闭自动恢复，保留同一错误检查地址，发布 v4 | A 的网站检查失败，已切换的组件保留 v4。终止批次后，B 仍为 v2。 |
-| 只把 A 的网站回滚到 v2，再修改 A 上未使用的 v1 网站文件 | 其他组件保持原版本。面板拒绝回滚到已修改的 v1，清理时也跳过该目录。 |
-| 单独发布 Node.js，在切换版本后、健康检查前断开本次 SSH 连接 | 任务显示待核实。重连后核对当前版本、文件摘要、进程和接口，再确认任务结果。 |
-
-另用独立测试项目核对版本保留。先在 Compose 中禁用健康检查，确认混合发布在上传前停止。恢复健康检查，向两台主机发布 Go、Compose 和网站 v1。关闭自动恢复，让 A 的网站在 v2 检查失败，终止后续批次。仅在隔离的测试客户端中将保留数改为 1，预览应只列出 A 的 Go 和 Compose v1。清理后核对 A 的 v2 服务、B 的 v1 服务和两台共用的本机 v1 镜像包仍可用。
-
-测试结束后仅移除本次创建的服务、容器、镜像和版本目录，按测试前的清单复查两台机器。
+开发者请看[多组件发布验收](testing/components.md)，其中包含本机集成测试、两台 Linux 主机的实测步骤和清理范围。
