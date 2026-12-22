@@ -51,6 +51,16 @@ deploy:
 
 ## 先分清路径从哪里开始算
 
+在「项目 → 构建配置」展开组件，可以按下面的对应关系检查配置。
+
+| 面板输入项 | YAML 字段 | 填什么 |
+| --- | --- | --- |
+| 项目内工作目录 | `workdir` | 从项目根目录找到要执行命令的子目录。在根目录执行就填 `.` |
+| 本机构建命令 | `command` | 只填命令，不要复制 `command:` 前缀 |
+| 产物路径（相对于工作目录） | `output` | 在工作目录中生成的文件或目录，不要再加一遍工作目录名 |
+| 远端部署目录 | `directory` | 服务器上该组件独占的绝对路径，例如 `/opt/apps/shop/api` |
+| 运行账号（须已存在） | `user` | 常驻程序在服务器上使用的普通账号。静态网站省略此项 |
+
 假设项目在 `D:\work\shop`，要发布后端 JAR。下面四项分别描述构建时和启动时用到的路径。
 
 | 位置 | 配置 | 最终路径或用途 |
@@ -61,6 +71,16 @@ deploy:
 | Linux 服务器 | `runtime: /usr/bin/java` | 在服务器上执行的 Java。要换本机编译器，见[本机环境](guide/local-environment.md) |
 
 ## 应用组件 components
+
+先填 `name`、`kind`、`workdir`、`command`、`output` 和 `directory`，再按类型补齐下表中的字段。
+
+| 类型 | 还要填哪些字段 |
+| --- | --- |
+| 静态网站 `static` | 无 |
+| Go 程序 `go` | `unit`、`user` |
+| Java 服务 `java` | `unit`、`user`、`runtime` |
+| Node.js 服务 `node` | `unit`、`user`、`runtime`、`entry` |
+| 自定义程序 `custom` | `unit`、`user`、`entry` |
 
 最多 30 个组件。每个组件单独填写以下字段。面板按列表顺序切换和检查，所有选中的组件共用本次选择的主机。
 

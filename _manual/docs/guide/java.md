@@ -10,6 +10,14 @@
 
 ## 项目根目录的 devingpanel.yaml
 
+复制前先看三个容易填错的位置。
+
+| 字段 | 示例对应的位置 | 什么时候要改 |
+| --- | --- | --- |
+| `output` | 本机项目目录下的 `target/shop.jar` | 构建出的文件名带版本号时，填实际完整文件名 |
+| `runtime` | 服务器上的 `/usr/bin/java` | 目标机的 `command -v java` 输出不同时 |
+| `user` | 服务器上运行接口的普通账号 `shop` | 管理员准备的账号名称不同时。不要填 SSH 登录用的 root |
+
 ```yaml
 version: 1
 name: shop
@@ -30,8 +38,10 @@ components:
     timeout: "90"
 ```
 
-1. [导入项目](projects.md)，点「测试构建」，确认 `output` 与实际文件名完全一致。例如产物叫 `shop-1.0.jar`，就把路径改成 `target/shop-1.0.jar`。JAR 主清单要有非空的 `Main-Class`。
-2. 在「环境变量」中保存 `API_PORT` 和 `APP_MODE`，示例可分别填 `8080` 和 `prod`。多台主机使用不同端口时，先读[端口与健康检查](environment.md)。
+## 从测试构建到检查接口
+
+1. [导入项目](projects.md)，点「测试构建」，核对目录和命令后点「运行命令」。如果本机生成的是 `shop-1.0.jar`，把 `output` 改为 `target/shop-1.0.jar` 后再测。若提示 JAR 不可执行，检查打包配置，确保 JAR 主清单声明了启动类 `Main-Class`。
+2. 在「环境变量」中保存 `API_PORT` 和 `APP_MODE`，示例可在「项目通用」范围分别填 `8080` 和 `prod`。这里要添加的名称是 `API_PORT`，程序收到的是 `SERVER_PORT`。多台主机使用不同端口时，先读[端口与健康检查](environment.md)。
 3. [预检](release.md)时展开服务文件，核对 `User=shop`、Java 路径和 JVM 参数。`options` 放 JVM 参数，`args` 放应用参数。
 4. 发布后在「主机 → 系统服务」查看 `shop-api.service` 的状态和日志。TCP 检查只能证明端口能连通，还应请求一个已知的业务接口。
 

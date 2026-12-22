@@ -19,8 +19,19 @@ components:
     user: shop
 ```
 
-1. 按[主机准备](hosts.md)检查普通账号 `shop` 和部署目录。如果入口在项目根目录，把命令末尾的 `./cmd/worker` 改为 `.`。
-2. 在「构建配置」点「测试构建」。面板为 Go 命令设置 `GOOS=linux` 和目标 `GOARCH`，检查产物能否在对应的 Linux 架构上执行。手动在 Windows 上运行普通的 `go build` 可能生成 Windows 程序。
+## 怎么改成自己的项目
+
+| 入口文件 | `command` | `output` |
+| --- | --- | --- |
+| `cmd/worker/main.go` | `go build -o dist/worker ./cmd/worker` | `dist/worker` |
+| 项目根目录的 `main.go` | `go build -o dist/worker .` | `dist/worker` |
+
+命令末尾的路径告诉 Go 去哪里找源码。`-o` 后面是输出文件，必须与 `output` 一致。部署后面板会把程序命名为 `app`。
+
+## 发布与验证
+
+1. 按[主机准备](hosts.md)检查普通账号 `shop` 和部署目录。SSH 登录用 root，程序用 `shop` 运行。
+2. 在「构建配置」点「测试构建」。面板为 Go 命令设置 `GOOS=linux` 和目标 `GOARCH`，检查文件格式和 CPU 架构。测试通过后，还要在目标机确认程序能持续运行。手动在 Windows 上运行普通的 `go build` 可能生成 Windows 程序。
 3. [发布](release.md)前核对目标架构。依赖 C 库的程序还需要兼容的交叉编译工具和目标机动态库。默认测试构建检查 linux/amd64，ARM 服务器需要另行验证。
 4. 发布后在「系统服务」确认 `shop-worker.service` 正在运行。程序在服务器上的路径是 `/opt/apps/shop/worker/current/app/app`。
 

@@ -17,23 +17,39 @@
 
 ## Windows 上只让一个项目用 JDK 21
 
-如果命令行能打包，面板却报 `invalid target release: 21`，先核对面板运行 Maven 时用的 Java。Windows 面板用 `cmd.exe` 执行构建命令，下面的配置只作用于这次命令及其子进程。
+遇到 `invalid target release: 21` 时，先检查运行 Maven 的 Java 版本。Windows 面板使用 `cmd.exe` 执行构建命令。以下设置只影响本次命令及其子进程。
 
-1. 找到已安装 JDK 的根目录，确认里面有 `bin\java.exe` 和 `bin\javac.exe`。将下方路径改成自己的。不要在 `JAVA_HOME` 末尾加 `\bin`。
-2. 在项目「构建配置」中只修改需要 JDK 21 的 Java 组件。下面展示 YAML 中的一行。在面板输入框里只填引号内的命令，保留双引号。
+### 先在本机命令提示符验证
 
-```yaml
-command: 'set "JAVA_HOME=C:\Program Files\Java\jdk-21.0.10" && mvn -v && mvn -B clean package'
-```
-
-3. 项目原来有 `-pl`、`-am` 或其他 Maven 参数时，保留原来的打包命令，只在前面加设置和版本检查。多个组件共用一次构建时，保持工作目录和命令完全相同。
-4. 点「测试构建」。检查 Maven 输出中的 Java 版本及实际生成的 JAR。如果日志只保留了末尾几行，可在本机 **命令提示符（cmd）** 中进入相同目录，单独运行下面这行核对版本。
+打开 Windows 的「命令提示符」（cmd），进入组件的工作目录。把路径换成本机 JDK 的安装目录，里面应有 `bin\java.exe` 和 `bin\javac.exe`。`JAVA_HOME` 末尾不要加 `\bin`。
 
 ```bat
 set "JAVA_HOME=C:\Program Files\Java\jdk-21.0.10" && mvn -v
 ```
 
-服务器上用哪个 Java 由 `runtime` 决定。换了本机 JDK 后，仍需在[目标机确认运行环境](server-setup.md)。
+查看输出中的 `Java version` 和 Java 安装路径。确认是 Java 21 再继续。上面的 `set` 写法用于 cmd，在 PowerShell 中请先输入 `cmd` 进入命令提示符。
+
+### 选一种方式保存到项目
+
+**使用面板时**，打开「项目 → 构建配置」，展开 Java 组件。把下面一行填到「本机构建命令」，点「保存」。
+
+```bat
+set "JAVA_HOME=C:\Program Files\Java\jdk-21.0.10" && mvn -v && mvn -B clean package
+```
+
+**使用编辑器时**，在 `devingpanel.yaml` 找到该组件的 `command`，保留原缩进，用下面一行替换。若面板已有未保存修改，先处理草稿，改完文件再重新读取。
+
+```yaml
+command: 'set "JAVA_HOME=C:\Program Files\Java\jdk-21.0.10" && mvn -v && mvn -B clean package'
+```
+
+两种写法都要换成自己的 JDK 路径。把最后的 `mvn -B clean package` 换成原项目的完整打包命令，保留 `-pl`、`-am` 等参数。多个 JAR 共用一次构建时，让对应组件的工作目录和命令保持一致。
+
+### 回到面板验证
+
+点「测试构建」，核对目录和命令后点「运行命令」。成功提示只显示组件名和打包大小。打开本机产物目录，核对本次生成的 JAR 文件名和修改时间。失败提示可能只显示末尾一行，在相同目录的 cmd 中运行完整命令可查看详细输出。
+
+`runtime` 控制服务器启动程序时用的 Java。改本机 JDK 不会改变它，仍要在[目标机确认运行环境](server-setup.md)。
 
 ## 怎样确认面板能找到产物
 

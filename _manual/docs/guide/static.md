@@ -1,6 +1,6 @@
 # 发布前端静态网站
 
-适用于 Vue、React 等项目生成的静态文件。开发机负责编译，目标机上的 Nginx 等 Web 服务器负责响应浏览器请求。仅发布文件时无需安装 Node.js、Docker 或 systemd 服务。
+适用于 Vue、React 等项目生成的静态文件。开发机负责编译，目标机上的 Nginx 等 Web 服务器负责响应浏览器请求。只发布静态文件时，服务器无需安装 Node.js 或 Docker，也不用创建 systemd 服务。
 
 ## devingpanel.yaml
 
@@ -19,7 +19,7 @@ components:
     directory: /opt/apps/shop/web
 ```
 
-用 pnpm 的项目可以把命令换成 `pnpm install --frozen-lockfile && pnpm build`。确认项目有对应锁文件。`output` 以 `workdir` 为起点，因此写 `dist`。如果实际输出是 `build`，只改产物路径。
+如果 `package.json` 就在项目根目录，把 `workdir` 改为 `.`。用 pnpm 的项目可以把命令换成 `pnpm install --frozen-lockfile && pnpm build`。确认项目有对应锁文件。`output` 以 `workdir` 为起点，因此写 `dist`。如果实际输出是 `build`，只改产物路径。
 
 ## 把网站指向当前版本
 
