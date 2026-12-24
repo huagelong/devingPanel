@@ -51,6 +51,7 @@ type windowBehaviorState struct {
 	hideWindowFn         func()
 	showWindowFn         func()
 	closeWindowFn        func()
+	destroyWindowFn      func()
 }
 
 func newWindowBehaviorState() windowBehaviorState {
@@ -173,6 +174,16 @@ func (a *App) closeWindow() {
 	}
 	if a.window != nil {
 		a.window.Close()
+	}
+}
+
+func (a *App) destroyWindow() {
+	if a.windowBehavior.destroyWindowFn != nil {
+		a.windowBehavior.destroyWindowFn()
+		return
+	}
+	if a.window != nil {
+		a.window.Destroy()
 	}
 }
 

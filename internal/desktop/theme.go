@@ -9,6 +9,44 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+type themeRuntime struct {
+	source    func() mygo.ThemeSource
+	setSource func(mygo.ThemeSource)
+	isDark    func() bool
+}
+
+func themeSourceForMode(mode string) mygo.ThemeSource {
+	switch mode {
+	case "dark":
+		return mygo.ThemeDark
+	case "light":
+		return mygo.ThemeLight
+	default:
+		return mygo.ThemeSystem
+	}
+}
+
+func (a *App) nativeThemeSource() mygo.ThemeSource {
+	if a.themeRuntime.source != nil {
+		return a.themeRuntime.source()
+	}
+	return mygo.Theme.Source()
+}
+
+func (a *App) syncNativeTheme() {
+	target := themeSourceForMode(a.themeMode.Get())
+	if a.themeRuntime.setSource != nil {
+		if a.nativeThemeSource() != target {
+			a.themeRuntime.setSource(target)
+		}
+		return
+	}
+	if a.window == nil || a.nativeThemeSource() == target {
+		return
+	}
+	mygo.Theme.SetSource(target)
+}
+
 func (a *App) darkAppearance() bool {
 	switch a.themeMode.Get() {
 	case "dark":
@@ -16,11 +54,16 @@ func (a *App) darkAppearance() bool {
 	case "light":
 		return false
 	default:
+		if a.themeRuntime.isDark != nil {
+			return a.themeRuntime.isDark()
+		}
 		return mygo.Theme.IsDark()
 	}
 }
 
 func (a *App) updateTheme() {
+	// 先同步原生窗口主题来源，再计算界面明暗，避免从深/浅色切回跟随系统时读到旧覆盖值。
+	a.syncNativeTheme()
 	a.theme.Set(desktopTheme(a.darkAppearance()))
 }
 
@@ -59,7 +102,6 @@ func (a *App) setThemeMode(mode string) {
 			a.themeMode.Set(mode)
 			a.updateTheme()
 			a.dataStatus.Set("ready")
-			a.notify(a.t("外观设置已保存。", "Appearance settings saved."), true)
 		})
 	}()
 }

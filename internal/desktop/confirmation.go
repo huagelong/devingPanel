@@ -11,12 +11,13 @@ import (
 )
 
 type confirmation struct {
-	options  mygo.MessageOptions
-	icons    []string
-	render   func(ui.Element, func(int))
-	onResult func(int)
-	choice   int
-	finish   sync.Once
+	options         mygo.MessageOptions
+	icons           []string
+	render          func(ui.Element, func(int))
+	onResult        func(int)
+	choice          int
+	allowWhenLocked bool
+	finish          sync.Once
 }
 
 func (item *confirmation) resolve(button int) {
@@ -47,7 +48,11 @@ func (a *App) showConfirmation(options mygo.MessageOptions, icons []string, onRe
 }
 
 func (a *App) presentConfirmation(item *confirmation) {
-	if a.ctx.Err() != nil || a.confirmation.Peek() != nil || a.screenLock.locked.Peek() || a.screenLock.checking.Peek() || a.screenLock.unavailable.Peek() || a.backupRestoring.Peek() {
+	if a.ctx.Err() != nil || a.confirmation.Peek() != nil || a.screenLock.checking.Peek() || a.screenLock.unavailable.Peek() || a.backupRestoring.Peek() {
+		item.resolve(0)
+		return
+	}
+	if a.screenLock.locked.Peek() && !item.allowWhenLocked {
 		item.resolve(0)
 		return
 	}

@@ -58,6 +58,7 @@ type App struct {
 	saving                  *ui.Signal[bool]
 	theme                   *ui.Signal[*ui.Theme]
 	stopTheme               func()
+	themeRuntime            themeRuntime
 	projects                projectPageState
 	hosts                   hostPageState
 	release                 releasePageState
@@ -68,7 +69,6 @@ type App struct {
 	confirmation            *ui.Signal[*confirmation]
 	containerBusy           *ui.Signal[bool]
 	maintenanceBusy         *ui.Signal[bool]
-	confirmingExit          bool
 	containerUpdate         *ui.Signal[int]
 	feedback                *ui.Signal[*operationNotice]
 	dismissedReminders      *ui.Signal[map[string]bool]
@@ -329,6 +329,16 @@ func (a *App) View() {
 				})
 			}, a.workspaceView)
 		})
+		ui.Show(func() bool {
+			if a.screenLock.checking.Get() || a.screenLock.unavailable.Get() || a.backupRestoring.Get() {
+				return false
+			}
+			if !a.screenLock.locked.Get() {
+				return true
+			}
+			item := a.confirmation.Get()
+			return item != nil && item.allowWhenLocked
+		}, a.confirmationDialog)
 	})
 }
 
@@ -347,7 +357,6 @@ func (a *App) workspaceView() {
 		a.wide.Set(width >= 830)
 	})
 	openQuickJump := a.shellToolbar()
-	a.confirmationDialog()
 	a.renderUpdateDialog()
 	ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Align(s.Stretch), s.Justify(s.Start)).Children(func() {
 		ui.Show(func() bool { return !a.compact.Get() }, func() { a.navigation(false, openQuickJump) })

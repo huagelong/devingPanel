@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/huagelong/devingPanel/internal/localstate"
+	"github.com/huagelong/devingPanel/internal/projectconfig"
 )
 
 func TestHostDialogScrollAndBusy(t *testing.T) {
@@ -161,4 +162,120 @@ func TestImageCleanupKeepsWarningVisible(t *testing.T) {
 	if app.confirmation.Peek() != nil || app.containerBusy.Peek() {
 		t.Fatal("escape must cancel cleanup")
 	}
+}
+
+func TestExitConfirmationUnifiedDialog(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		width float32
+		dark  bool
+	}{
+		{name: "desktop-light", width: 1200, dark: false},
+		{name: "compact-dark", width: 390, dark: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := New(t.Context())
+			app.theme.Set(desktopTheme(tc.dark))
+			app.compact.Set(tc.width < 768)
+			app.release.busy.Set(true)
+			destroyed := 0
+			app.windowBehavior.destroyWindowFn = func() { destroyed++ }
+
+			ev := &mygo.CloseEvent{}
+			app.handleClose(ev)
+			first := app.confirmation.Peek()
+			if !ev.DefaultPrevented() || first == nil {
+				t.Fatalf("expected unified exit confirmation: prevented=%v pending=%v", ev.DefaultPrevented(), first)
+			}
+
+			// 重复关闭不能覆盖已有确认弹窗。
+			ev2 := &mygo.CloseEvent{}
+			app.handleClose(ev2)
+			if !ev2.DefaultPrevented() || app.confirmation.Peek() != first {
+				t.Fatal("repeated handleClose replaced or cleared pending exit confirmation")
+			}
+
+			tester := ui.NewTester(app.View, tc.width, 560)
+			defer tester.Close()
+			tester.Frame()
+			tester.Advance(300 * time.Millisecond)
+
+			for _, text := range []string{"退出客户端？", "操作尚未结束，退出可能中断任务。", "取消", "确认退出"} {
+				bounds, ok := tester.Find(text)
+				if !ok || bounds.X < 0 || bounds.Y < 0 || bounds.X+bounds.W > tc.width || bounds.Y+bounds.H > 560 {
+					t.Fatalf("clipped or missing %q: ok=%v bounds=%+v", text, ok, bounds)
+				}
+			}
+
+			if err := tester.Click("取消"); err != nil || app.confirmation.Peek() != nil || destroyed != 0 {
+				t.Fatalf("cancel failed: err=%v pending=%v destroyed=%d", err, app.confirmation.Peek(), destroyed)
+			}
+
+			ev3 := &mygo.CloseEvent{}
+			app.handleClose(ev3)
+			tester.Frame()
+			tester.Advance(300 * time.Millisecond)
+			tester.Key(0, ui.KeyEscape)
+			if app.confirmation.Peek() != nil || destroyed != 0 {
+				t.Fatalf("escape must cancel exit: pending=%v destroyed=%d", app.confirmation.Peek(), destroyed)
+			}
+
+			ev4 := &mygo.CloseEvent{}
+			app.handleClose(ev4)
+			tester.Frame()
+			tester.Advance(300 * time.Millisecond)
+			if err := tester.Click("确认退出"); err != nil || app.confirmation.Peek() != nil || destroyed != 1 {
+				t.Fatalf("confirm exit failed: err=%v pending=%v destroyed=%d", err, app.confirmation.Peek(), destroyed)
+			}
+		})
+	}
+
+	t.Run("lock-cancels-normal-dialog-and-allows-redacted-exit-dialog", func(t *testing.T) {
+		app := New(t.Context())
+		app.screenLock.config.Set(localstate.ScreenLock{Minutes: 5})
+		destroyed := 0
+		app.windowBehavior.destroyWindowFn = func() { destroyed++ }
+
+		normalChoice := -1
+		app.showConfirmation(mygo.MessageOptions{
+			Title:   "普通确认",
+			Message: "secret-project",
+			Buttons: []string{"取消", "继续"},
+		}, []string{"check"}, func(button int) { normalChoice = button })
+		if app.confirmation.Peek() == nil {
+			t.Fatal("expected normal confirmation to be shown")
+		}
+
+		// 锁屏后普通业务确认框必须被立即取消，不能穿透到锁屏之上。
+		app.lockScreen()
+		if !app.screenLock.locked.Peek() || app.confirmation.Peek() != nil || normalChoice != 0 {
+			t.Fatalf("lockScreen did not cancel normal confirmation: locked=%v pending=%v choice=%d",
+				app.screenLock.locked.Peek(), app.confirmation.Peek(), normalChoice)
+		}
+
+		// 锁屏下存在未保存项目修改时，退出确认仍使用共用弹窗且不暴露项目名。
+		editor := makeProjectEditor(localstate.Project{ID: 1, Directory: t.TempDir()}, projectconfig.Manifest{Name: "secret-project"}, nil, nil)
+		editor.environment.name.Set("API_TOKEN")
+		app.projects.editor.Set(editor)
+
+		ev := &mygo.CloseEvent{}
+		app.handleClose(ev)
+		if !ev.DefaultPrevented() || app.confirmation.Peek() == nil {
+			t.Fatalf("expected locked exit confirmation: prevented=%v pending=%v", ev.DefaultPrevented(), app.confirmation.Peek())
+		}
+
+		tester := ui.NewTester(app.View, 390, 560)
+		defer tester.Close()
+		tester.Frame()
+		tester.Advance(300 * time.Millisecond)
+		if tester.HasText("secret-project") {
+			t.Fatal("locked exit dialog leaked unsaved project name")
+		}
+		if !tester.HasText("退出客户端？") || !tester.HasText("退出会丢失未保存的修改。") {
+			t.Fatal("missing exit confirmation text on locked screen")
+		}
+		if err := tester.Click("确认退出"); err != nil || app.confirmation.Peek() != nil || destroyed != 1 {
+			t.Fatalf("locked confirm exit failed: err=%v pending=%v destroyed=%d", err, app.confirmation.Peek(), destroyed)
+		}
+	})
 }

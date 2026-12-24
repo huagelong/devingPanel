@@ -107,6 +107,10 @@ func (a *App) lockScreen() {
 		a.updater.dialogOpen.Set(false)
 	}
 	a.feedback.Set(nil)
+	if item := a.confirmation.Peek(); item != nil && !item.allowWhenLocked {
+		a.confirmation.Set(nil)
+		item.resolve(0)
+	}
 	a.projects.message.Set(projectNoMessage)
 	a.screenLock.locked.Set(true)
 }

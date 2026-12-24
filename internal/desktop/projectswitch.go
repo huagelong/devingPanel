@@ -50,32 +50,58 @@ func (a *App) handleClose(event *mygo.CloseEvent) {
 		return
 	}
 	event.PreventDefault()
-	if a.confirmingExit || a.confirmation.Peek() != nil || a.backupRestoring.Peek() || a.projects.busy.Peek() {
+	if a.confirmation.Peek() != nil || a.backupRestoring.Peek() || a.projects.busy.Peek() {
 		return
 	}
 	if active || a.screenLock.locked.Peek() {
-		detail := ""
-		if unsaved {
-			detail = a.t("退出会丢失未保存的修改。", "Quitting discards unsaved changes.")
-		}
-		if active {
-			detail += a.t("操作尚未结束，退出可能中断任务。请重新打开客户端核实远端结果。", " An operation may be interrupted. Reopen the app to verify the remote result.")
-		}
-		options := mygo.MessageOptions{Parent: a.window, Title: a.t("退出客户端？", "Quit app?"), Message: detail, Buttons: []string{a.t("取消", "Cancel"), a.t("确认退出", "Quit")}, DestructiveButtons: []int{1}}
-		a.confirmingExit = true
-		go func() {
-			reply, err := mygo.Dialog.Message(options)
-			mygo.RunOnMain(func() {
-				a.confirmingExit = false
-				if err == nil && reply.Button == 1 && !a.backupRestoring.Peek() && !a.projects.busy.Peek() {
-					a.window.Destroy()
-				}
-			})
-		}()
+		a.confirmExit(unsaved, active)
 		return
 	}
 	a.navigate(projects)
-	a.confirmLeaveProject(func() { a.window.Destroy() }, true)
+	a.confirmLeaveProject(func() { a.destroyWindow() }, true)
+}
+
+func (a *App) confirmExit(unsaved, active bool) {
+	var headline, detail string
+	switch {
+	case active && unsaved:
+		headline = a.t("操作尚未结束，退出可能中断任务。", "An operation is still running and may be interrupted.")
+		detail = a.t("退出会丢失未保存的修改。请重新打开客户端核实远端结果。", "Quitting discards unsaved changes. Reopen the app to verify the remote result.")
+	case active:
+		headline = a.t("操作尚未结束，退出可能中断任务。", "An operation is still running and may be interrupted.")
+		detail = a.t("请重新打开客户端核实远端结果。", "Reopen the app to verify the remote result.")
+	case unsaved:
+		headline = a.t("退出会丢失未保存的修改。", "Quitting discards unsaved changes.")
+	}
+	options := mygo.MessageOptions{
+		Title:              a.t("退出客户端？", "Quit app?"),
+		Message:            headline,
+		Detail:             detail,
+		Buttons:            []string{a.t("取消", "Cancel"), a.t("确认退出", "Quit")},
+		DestructiveButtons: []int{1},
+	}
+	a.presentConfirmation(&confirmation{
+		options:         options,
+		allowWhenLocked: true,
+		render: func(body ui.Element, choose func(int)) {
+			a.renderDialog(body, dialogLayout{
+				title:       func() string { return options.Title },
+				close:       func() { choose(0) },
+				cancelLabel: func() string { return options.Buttons[0] },
+				content:     func() { dialogWarning(headline, detail) },
+				actions: func() {
+					a.namedAction(ui.PrimaryButton(""), "check", func() string { return options.Buttons[1] }).
+						Style(destructiveAction).
+						OnClick(func() { choose(1) })
+				},
+			})
+		},
+		onResult: func(choice int) {
+			if choice == 1 && !a.backupRestoring.Peek() && !a.projects.busy.Peek() {
+				a.destroyWindow()
+			}
+		},
+	})
 }
 
 func (a *App) confirmLeaveProject(next func(), closing bool) {
