@@ -135,7 +135,7 @@ func (a *App) projectsPage() {
 				}).Style(title)
 				ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
 					a.primaryIcon("plus", "新建项目", "New project").Disabled(a.projectChangesBlocked).OnClick(a.newProjectFromPane)
-					a.secondaryIcon("import", "导入已配置项目", "Import configured project").Disabled(a.projectChangesBlocked).OnClick(a.importFromPane)
+					a.secondaryIcon("folderImport", "导入已配置项目", "Import configured project").Disabled(a.projectChangesBlocked).OnClick(a.importFromPane)
 				})
 			})
 		}
@@ -169,10 +169,6 @@ func (a *App) projectDetails(editor *projectEditor) {
 	content := ui.Column().Style(s.Width(s.Fill), s.MaxWidth(projectContentWidth), s.AlignSelf(s.Center), s.Gap(24))
 	size := content.Size()
 	content.Children(func() {
-		a.projectHeader(editor)
-		a.projectTabs(editor, func() bool {
-			return a.compact.Get() || size.Get().Width < 600 || (a.english.Get() && size.Get().Width < 820)
-		})
 		ui.DynamicOn(editor.tab.Get, func(tab string) {
 			if tab == "history" {
 				if editor.record.ID == 0 {

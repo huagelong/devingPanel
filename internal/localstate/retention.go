@@ -87,6 +87,40 @@ func (s *Store) RecordRemovedImageTag(ctx context.Context, dockerID string, alia
 	return err
 }
 
+func (s *Store) FailedReleaseTags(ctx context.Context, projectID, hostID int64, dockerID string) ([]string, error) {
+	if projectID == 0 || hostID == 0 || dockerID == "" {
+		return nil, nil
+	}
+	rows, err := s.db.Query(ctx, `SELECT t.images
+		FROM release_tasks t
+		JOIN release_remote r ON r.task_id=t.id
+		JOIN release_evidence e ON e.task_id=t.id
+		LEFT JOIN release_rollbacks b ON b.task_id=t.id
+		WHERE t.project_id=? AND r.host_id=? AND e.docker_id=?
+			AND t.result='failed' AND b.task_id IS NULL
+		ORDER BY t.id DESC
+		LIMIT 20`, projectID, hostID, dockerID)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool)
+	var result []string
+	for _, row := range rows.Values {
+		var tags []string
+		if err := json.Unmarshal([]byte(row[0].(string)), &tags); err != nil {
+			return nil, err
+		}
+		for _, tag := range tags {
+			if tag == "" || seen[tag] {
+				continue
+			}
+			seen[tag] = true
+			result = append(result, tag)
+		}
+	}
+	return result, nil
+}
+
 func (s *Store) RetentionCount(ctx context.Context) (int, error) {
 	rows, err := s.db.Query(ctx, "SELECT value FROM settings WHERE key='release-retention'")
 	if err != nil || len(rows.Values) == 0 {

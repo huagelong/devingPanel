@@ -148,7 +148,12 @@ func TestRemoveImageTagsRechecksEachTag(t *testing.T) {
 			if ref == "ancestor="+other {
 				return []byte("stopped"), nil
 			}
+		case "container inspect":
+			return []byte(`{"Image":"` + other + `","Ref":"web:live"}`), nil
 		case "image inspect":
+			if strings.Contains(args[4], "RepoTags") {
+				return []byte(`["web:used"]`), nil
+			}
 			if ref == "web:moved" {
 				return []byte(other), nil
 			}
@@ -183,6 +188,117 @@ func TestRemoveImageTagsRechecksEachTag(t *testing.T) {
 		if result := removeImageTags(images[:1], refs, run, record); result.removed != 0 || len(removed) != 2 {
 			t.Fatalf("deleted tag despite missing history or protected image ID: %v", removed)
 		}
+	}
+}
+
+func TestRemoveImageTagAllowsSiblingWhenAnotherTagReferenced(t *testing.T) {
+	id := "sha256:" + strings.Repeat("c", 64)
+	refs := func() (map[string]bool, error) { return map[string]bool{}, nil }
+	for _, tc := range []struct {
+		name, target, containerRef string
+		want                       string
+	}{
+		{name: "sibling tag removed when container references another tag", target: "old", containerRef: "web:live", want: "success"},
+		{name: "container referenced tag stays protected", target: "live", containerRef: "web:live", want: "protected"},
+		{name: "raw image ID container keeps tag protected", target: "old", containerRef: id, want: "protected"},
+		{name: "short image ID container keeps tag protected", target: "old", containerRef: strings.TrimPrefix(id, "sha256:")[:12], want: "protected"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var removed []string
+			run := func(args ...string) ([]byte, error) {
+				switch strings.Join(args[1:3], " ") {
+				case "container ls":
+					return []byte("c1\n"), nil
+				case "container inspect":
+					return []byte(`{"Image":"` + id + `","Ref":"` + tc.containerRef + `"}`), nil
+				case "image inspect":
+					if strings.Contains(args[4], "RepoTags") {
+						return []byte(`["web:live","web:old"]`), nil
+					}
+					return []byte(id), nil
+				case "image rm":
+					removed = append(removed, args[len(args)-1])
+					return nil, nil
+				default:
+					t.Fatalf("unexpected command: %v", args)
+					return nil, nil
+				}
+			}
+			got := deleteImageTag(dockerImage{ID: id, Repository: "web", Tag: tc.target}, refs, run)
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+			if (tc.want == "success") != (len(removed) == 1) {
+				t.Fatalf("unexpected removed tags: %v", removed)
+			}
+		})
+	}
+}
+
+func TestContainerImageTagRef(t *testing.T) {
+	id := "sha256:" + strings.Repeat("a", 64)
+	for _, tc := range []struct {
+		ref    string
+		want   string
+		wantOK bool
+	}{
+		{"web:v1", "docker.io/library/web:v1", true},
+		{"web", "docker.io/library/web:latest", true},
+		{"aa", "docker.io/library/aa:latest", true},
+		{"ghcr.io/org/app:v2", "ghcr.io/org/app:v2", true},
+		{"web@sha256:" + strings.Repeat("b", 64), "", false},
+		{id, "", false},
+		{strings.Repeat("a", 12), "", false},
+		{"", "", false},
+	} {
+		got, ok := containerImageTagRef(id, tc.ref)
+		if ok != tc.wantOK || got != tc.want {
+			t.Errorf("containerImageTagRef(%q) = (%q, %v), want (%q, %v)", tc.ref, got, ok, tc.want, tc.wantOK)
+		}
+	}
+}
+
+func TestCleanupUnreferencedReleaseTags(t *testing.T) {
+	id := "sha256:" + strings.Repeat("d", 64)
+	var removed []string
+	var inspected []string
+	refs := func() (map[string]bool, error) {
+		return map[string]bool{"docker.io/library/web:protected": true}, nil
+	}
+	exclude := map[string]bool{"docker.io/library/web:current": true}
+	run := func(args ...string) ([]byte, error) {
+		switch strings.Join(args[1:3], " ") {
+		case "image ls":
+			return []byte(strings.Join([]string{
+				"web:active\t" + id,
+				"web:failed\t" + id,
+				"web:current\t" + id,
+				"web:protected\t" + id,
+			}, "\n")), nil
+		case "image inspect":
+			inspected = append(inspected, args[len(args)-1])
+			if strings.Contains(args[4], "RepoTags") {
+				return []byte(`["web:active","web:failed"]`), nil
+			}
+			return []byte(id), nil
+		case "container ls":
+			return []byte("c1\n"), nil
+		case "container inspect":
+			return []byte(`{"Image":"` + id + `","Ref":"web:active"}`), nil
+		case "image rm":
+			removed = append(removed, args[len(args)-1])
+			return nil, nil
+		default:
+			t.Fatalf("unexpected command: %v", args)
+			return nil, nil
+		}
+	}
+	cleanupUnreferencedReleaseTags([]string{"web:already-gone", "web:failed", "web:failed", "web:current", "web:protected", "web:active", "invalid"}, exclude, refs, run)
+	if !slices.Equal(removed, []string{"web:failed"}) {
+		t.Fatalf("got removed %v, want [web:failed]", removed)
+	}
+	if slices.Contains(inspected, "web:already-gone") {
+		t.Fatalf("must not inspect absent tags: %v", inspected)
 	}
 }
 

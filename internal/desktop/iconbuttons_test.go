@@ -22,11 +22,23 @@ func TestHostIconTooltips(t *testing.T) {
 			tester := ui.NewTester(app.View, float32(width), 700)
 			defer tester.Close()
 			tester.Advance(300 * time.Millisecond)
-			for _, name := range []string{"连接", "刷新", "编辑", "更多操作", "打开容器管理", "镜像管理"} {
+			var prev ui.Rect
+			for i, name := range []string{"连接", "编辑", "刷新", "打开容器管理", "镜像管理", "更多操作"} {
 				bounds, found := tester.Find(name)
-				if !found || bounds.W != bounds.H || bounds.W < 32 || bounds.X < 0 || bounds.X+bounds.W > float32(width) {
-					t.Fatalf("invalid icon button %q: %v, %v", name, bounds, tester.Texts())
+				if !found || bounds.H < 32 || bounds.X < 0 || bounds.X+bounds.W > float32(width) {
+					t.Fatalf("invalid action button %q: %v, %v", name, bounds, tester.Texts())
 				}
+				if i < 2 {
+					if bounds.W <= bounds.H {
+						t.Fatalf("expected named button %q to be wider than tall: %v", name, bounds)
+					}
+				} else if bounds.W != bounds.H {
+					t.Fatalf("expected square icon button %q: %v", name, bounds)
+				}
+				if i > 0 && !(bounds.Y > prev.Y || (bounds.Y == prev.Y && bounds.X > prev.X)) {
+					t.Fatalf("icon button %q out of order: got %v after %v", name, bounds, prev)
+				}
+				prev = bounds
 			}
 			if err := tester.Hover("打开容器管理"); err != nil {
 				t.Fatal(err)

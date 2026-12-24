@@ -382,3 +382,41 @@ func TestContainerLongName(t *testing.T) {
 		})
 	}
 }
+
+func TestContainerWideTableFitsAt1100ContentWidth(t *testing.T) {
+	const width = 728
+	host := localstate.Host{ID: 1, Name: "test-host"}
+	inventory := &containerInventory{
+		containers: []dockerContainer{
+			{ID: "web", Names: "web", Image: "example/app:20261224-150000", State: "running", Status: "Up 3 days (healthy)", Ports: "0.0.0.0:8080->8080/tcp"},
+		},
+		images: []dockerImage{
+			{ID: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Repository: "example/app", Tag: "20261224-150000", Size: "144MB", CreatedAt: "2026-12-24 15:00:00"},
+		},
+		imageProtection: map[string]bool{},
+		usedImages:      map[string]bool{},
+	}
+	for _, tc := range []struct {
+		name   string
+		images bool
+		check  []string
+	}{
+		{"containers", false, []string{"操作", "日志 · web", "更多操作 · web"}},
+		{"images", true, []string{"操作", "删除镜像 · example/app:20261224-150000"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := New(context.Background())
+			a.wide.Set(true)
+			tester := ui.NewTester(func() { a.containerInventoryRows(inventory, tc.images, host, false) }, width, 420)
+			defer tester.Close()
+			tester.Frame()
+			captureDesktopLayout(t, tester, fmt.Sprintf("%s-wide-728.png", tc.name))
+			for _, label := range tc.check {
+				bounds, ok := tester.Find(label)
+				if !ok || bounds.X < 0 || bounds.X+bounds.W > width+1 {
+					t.Fatalf("%s overflows %dpx wide table: %v", label, width, bounds)
+				}
+			}
+		})
+	}
+}

@@ -49,8 +49,8 @@ func TestRemainingCleanupTagsChecksOriginalImageAndReferences(t *testing.T) {
 	evidence := localstate.ReleaseEvidence{ServiceImages: map[string]string{"web": "sha256:original"}}
 	const absent, present = "example/qa:removed", "example/qa:remaining"
 	for _, test := range []struct {
-		name, image, containers, issue string
-		protected                      map[string]bool
+		name, image, containers, containerRef, issue string
+		protected                                    map[string]bool
 	}{
 		{name: "original unreferenced image", image: "sha256:original 1"},
 		{name: "tag points to a different image", image: "sha256:changed 1", issue: "cleanup-protected"},
@@ -59,7 +59,8 @@ func TestRemainingCleanupTagsChecksOriginalImageAndReferences(t *testing.T) {
 		{name: "retained sibling", image: "sha256:original 2", protected: map[string]bool{"sha256:original": true, "example/qa:new": true}},
 		{name: "retained sibling missing", image: "sha256:original 2", protected: map[string]bool{"sha256:original": true, "example/qa:missing": true}, issue: "cleanup-protected"},
 		{name: "invalid tag count", image: "sha256:original 0", issue: "cleanup-protected"},
-		{name: "image is referenced by a container", image: "sha256:original 1", containers: "abc\n", issue: "cleanup-protected"},
+		{name: "image is referenced by a container", image: "sha256:original 1", containers: "abc\n", containerRef: present, issue: "cleanup-protected"},
+		{name: "sibling tag referenced by container allows removing obsolete tag", image: "sha256:original 2", containers: "abc\n", containerRef: "example/qa:new"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			run := func(args ...string) ([]byte, error) {
@@ -72,8 +73,10 @@ func TestRemainingCleanupTagsChecksOriginalImageAndReferences(t *testing.T) {
 					return []byte(test.image + "\n"), nil
 				case slices.Equal(args, []string{"docker", "image", "inspect", "--format", "{{json .RepoTags}}", "--", "sha256:original"}):
 					return []byte(`["example/qa:remaining","example/qa:new"]`), nil
-				case slices.Equal(args, []string{"docker", "ps", "-aq", "--filter", "ancestor=sha256:original"}):
+				case slices.Equal(args, []string{"docker", "container", "ls", "--all", "--quiet", "--filter", "ancestor=sha256:original"}):
 					return []byte(test.containers), nil
+				case len(args) >= 6 && args[1] == "container" && args[2] == "inspect":
+					return []byte(`{"Image":"sha256:original","Ref":"` + test.containerRef + `"}`), nil
 				default:
 					t.Fatalf("unexpected command: %v", args)
 					return nil, nil

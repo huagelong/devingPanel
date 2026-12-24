@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -14,29 +15,121 @@ import (
 	"github.com/huagelong/devingPanel/internal/localstate"
 )
 
-func readUsedImages(client *ssh.Client, containers []dockerContainer) map[string]bool {
+type containerImageRef struct {
+	Image string `json:"Image"`
+	Ref   string `json:"Ref"`
+}
+
+func containerImageTagRef(imageID, ref string) (string, bool) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" || strings.Contains(ref, "@") || strings.HasPrefix(ref, "sha256:") {
+		return "", false
+	}
+	if strings.LastIndexByte(ref, ':') <= strings.LastIndexByte(ref, '/') {
+		if len(ref) >= 12 && strings.HasPrefix(strings.TrimPrefix(imageID, "sha256:"), strings.ToLower(ref)) {
+			return "", false
+		}
+		ref += ":latest"
+	}
+	return canonicalArchiveTag(ref), true
+}
+
+func readUsedImages(client *ssh.Client, containers []dockerContainer) (map[string]bool, map[string]map[string]bool) {
 	used := make(map[string]bool)
+	refs := make(map[string]map[string]bool)
 	for start := 0; start < len(containers); start += 100 {
-		args := []string{"docker", "container", "inspect", "--format", "{{.Image}}", "--"}
-		for _, container := range containers[start:min(start+100, len(containers))] {
+		batch := containers[start:min(start+100, len(containers))]
+		args := []string{"docker", "container", "inspect", "--format", `{"Image":{{json .Image}},"Ref":{{json .Config.Image}}}`, "--"}
+		for _, container := range batch {
 			args = append(args, container.ID)
 		}
 		output, err := remoteCommand(client, args...)
 		if err != nil {
-			return nil
+			return nil, nil
 		}
-		ids := strings.Fields(string(output))
-		if len(ids) != min(100, len(containers)-start) {
-			return nil
+		var rows []containerImageRef
+		if !decodeDockerRows(output, &rows) || len(rows) != len(batch) {
+			return nil, nil
 		}
-		for _, id := range ids {
-			if !validImageID(id) {
-				return nil
+		for _, row := range rows {
+			if !validImageID(row.Image) {
+				return nil, nil
 			}
-			used[id] = true
+			used[row.Image] = true
+			if tag, ok := containerImageTagRef(row.Image, row.Ref); ok {
+				if refs[row.Image] == nil {
+					refs[row.Image] = make(map[string]bool)
+				}
+				refs[row.Image][tag] = true
+			}
 		}
 	}
-	return used
+	return used, refs
+}
+
+func (inventory *containerInventory) containerUses(image dockerImage) bool {
+	if !inventory.usedImages[image.ID] {
+		return false
+	}
+	if image.untagged() {
+		return true
+	}
+	if protectedImageTag(inventory.usedImageRefs[image.ID], image.reference()) {
+		return true
+	}
+	// 同镜像 ID 下至少还有一个标签正被容器直接引用时，其余标签可安全摘除。
+	return !inventory.usedTagIDs[image.ID]
+}
+
+func containerBlocksTagRemoval(id, ref string, run func(...string) ([]byte, error)) (bool, error) {
+	output, err := run("docker", "container", "ls", "--all", "--quiet", "--filter", "ancestor="+id)
+	if err != nil {
+		return true, err
+	}
+	ids := strings.Fields(string(output))
+	if len(ids) == 0 {
+		return false, nil
+	}
+	usedRefs := make(map[string]bool)
+	for start := 0; start < len(ids); start += 100 {
+		batch := ids[start:min(start+100, len(ids))]
+		args := []string{"docker", "container", "inspect", "--format", `{"Image":{{json .Image}},"Ref":{{json .Config.Image}}}`, "--"}
+		args = append(args, batch...)
+		data, err := run(args...)
+		if err != nil {
+			return true, err
+		}
+		var rows []containerImageRef
+		if !decodeDockerRows(data, &rows) || len(rows) != len(batch) {
+			return true, errors.New("container inspect failed")
+		}
+		for _, row := range rows {
+			if row.Image != id {
+				continue
+			}
+			if tag, ok := containerImageTagRef(row.Image, row.Ref); ok {
+				usedRefs[tag] = true
+			}
+		}
+	}
+	if protectedImageTag(usedRefs, ref) {
+		return true, nil
+	}
+	data, err := run("docker", "image", "inspect", "--format", "{{json .RepoTags}}", "--", id)
+	if err != nil {
+		return true, err
+	}
+	var tags []string
+	if err := json.Unmarshal(data, &tags); err != nil {
+		return true, err
+	}
+	target := canonicalArchiveTag(ref)
+	for _, other := range tags {
+		if canonicalArchiveTag(other) != target && protectedImageTag(usedRefs, other) {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 func (image dockerImage) untagged() bool {
@@ -108,7 +201,7 @@ func (a *App) imageProtectionReason(image dockerImage, inventory *containerInven
 	switch {
 	case inventory.imageProtection == nil || inventory.usedImages == nil:
 		reason = a.t("无法确认镜像引用", "Image references could not be checked")
-	case inventory.usedImages[image.ID]:
+	case inventory.containerUses(image):
 		reason = a.t("容器正在引用", "Referenced by a container")
 	case inventory.releaseProtects(image):
 		reason = a.t("发布保护中", "Protected by a release")
@@ -122,11 +215,17 @@ func (a *App) imageProtectionReason(image dockerImage, inventory *containerInven
 
 func (a *App) imageRowActions(host localstate.Host, image dockerImage, inventory *containerInventory) {
 	reason := a.imageProtectionReason(image, inventory)
+	disabled := func() bool {
+		return inventory.updating() || reason != "" || a.containerBusy.Get() || a.releaseWorkInProgress()
+	}
 	a.iconAction(ui.ButtonBase().Style(ghostStyle), "delete", func() string { return a.t("删除镜像", "Delete image") + " · " + image.reference() }).
-		Disabled(func() bool {
-			return inventory.updating() || reason != "" || a.containerBusy.Get() || a.releaseWorkInProgress()
-		}).
-		Style(s.AlignSelf(s.Start), s.TextColor(s.Palette.Danger)).OnClick(func() { a.requestImageDeletion(host, inventory.instance, image) })
+		Disabled(disabled).
+		Style(s.AlignSelf(s.Start), s.Dynamic(func() s.Attr {
+			if disabled() {
+				return s.TextColor(s.Palette.TextMuted)
+			}
+			return s.TextColor(s.Palette.Danger)
+		})).OnClick(func() { a.requestImageDeletion(host, inventory.instance, image) })
 }
 
 func (a *App) imageSelectionCell(ref string, checked *ui.Signal[bool], inventory *containerInventory) {
@@ -137,7 +236,7 @@ func (a *App) imageSelectionCell(ref string, checked *ui.Signal[bool], inventory
 		} else {
 			ui.Box().Style(s.Width(16))
 		}
-		ui.Text(ref).Style(s.BreakAll(true), s.MinWidth(0), s.Shrink(1))
+		ui.Text(ref).Style(s.Font("monospace"), s.FontSize(12), s.BreakAll(true), s.MinWidth(0), s.Shrink(1))
 	})
 }
 
@@ -170,7 +269,7 @@ func (a *App) imageSelectionBar(host localstate.Host, inventory *containerInvent
 			all.Set(ui.CheckMixed)
 		}
 	})
-	ui.Row().Style(s.Align(s.Center), s.Gap(12), s.Wrap(true), s.Padding(0, 14, 12)).Children(func() {
+	ui.Row().Style(s.Align(s.Center), s.Gap(12), s.Wrap(true), s.Padding(10, 14), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border)).Children(func() {
 		ui.CheckboxState(all, a.t("全选未使用镜像", "Select all unused images")).
 			Disabled(func() bool { return inventory.updating() || a.containerBusy.Get() || a.releaseWorkInProgress() }).OnChange(func() {
 			selectAll := all.Get() == ui.CheckOn
@@ -180,11 +279,17 @@ func (a *App) imageSelectionBar(host localstate.Host, inventory *containerInvent
 				}
 			}
 		})
-		a.iconAction(ui.Button(""), "delete", func() string { return fmt.Sprintf(a.t("批量删除（%d）", "Delete selected (%d)"), count.Get()) }).
-			Style(s.TextColor(s.Palette.Danger)).
-			Disabled(func() bool {
-				return inventory.updating() || count.Get() == 0 || a.containerBusy.Get() || a.releaseWorkInProgress()
-			}).OnClick(func() {
+		disabled := func() bool {
+			return inventory.updating() || count.Get() == 0 || a.containerBusy.Get() || a.releaseWorkInProgress()
+		}
+		a.namedAction(ui.Button(""), "delete", func() string { return fmt.Sprintf(a.t("批量删除（%d）", "Delete selected (%d)"), count.Get()) }).
+			Style(s.NoShrink(true), s.Dynamic(func() s.Attr {
+				if disabled() {
+					return s.TextColor(s.Palette.TextMuted)
+				}
+				return s.TextColor(s.Palette.Danger)
+			})).
+			Disabled(disabled).OnClick(func() {
 			var images []dockerImage
 			for i, checked := range selection {
 				if checked != nil && checked.Get() {
@@ -233,11 +338,11 @@ func deleteImageTag(image dockerImage, references func() (map[string]bool, error
 	if !allowed {
 		return "protected"
 	}
-	containers, err := run("docker", "container", "ls", "--all", "--quiet", "--filter", "ancestor="+image.ID)
+	blocked, err := containerBlocksTagRemoval(image.ID, ref, run)
 	if err != nil {
 		return "failed"
 	}
-	if len(strings.TrimSpace(string(containers))) > 0 {
+	if blocked {
 		return "protected"
 	}
 	actualID, err := run("docker", "image", "inspect", "--format", "{{.Id}}", "--", ref)

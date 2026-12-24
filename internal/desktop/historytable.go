@@ -50,15 +50,15 @@ func (a *App) releaseHistoryTable(records [][]localstate.ReleaseTask, showProjec
 			s.Fr(2.3).Min(92), s.Fr(1.2).Min(48), s.Fixed(108),
 		}
 	}
-	table := ui.Column().Style(s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border), s.Gap(0), s.MinWidth(0))
+	table := ui.Column().Style(panel, s.Padding(0), s.Gap(0), s.MinWidth(0))
 	size := table.Size()
 	window := ui.Current().Size()
 	table.Children(func() {
 		ui.DynamicOn(func() bool { return window.Get().Width >= 1024 && size.Get().Width >= 650 }, func(wide bool) {
-			rowStyle := s.Of(s.Padding(10, 0), s.GapX(12), s.GapY(8), s.Align(s.Center), s.MinWidth(0))
+			rowStyle := s.Of(s.Padding(10, 14), s.GapX(12), s.GapY(8), s.Align(s.Center), s.MinWidth(0))
 			if wide {
 				rowStyle = s.Of(rowStyle, s.Columns(s.Tracks(tracks...)))
-				ui.Box().Style(rowStyle, s.MinHeight(40)).Children(func() {
+				ui.Box().Style(rowStyle, s.MinHeight(40), s.Background(s.Palette.Surface)).Children(func() {
 					for i, label := range labels {
 						cell := ui.Text(label).Style(muted, s.FontSize(12))
 						if i == len(labels)-1 {
@@ -72,7 +72,8 @@ func (a *App) releaseHistoryTable(records [][]localstate.ReleaseTask, showProjec
 			for index, record := range records {
 				task := record[0]
 				label, tone := a.historyResult(record)
-				values := []string{task.CreatedAt, task.Tag, fmt.Sprintf(a.t("%d 台", "%d hosts"), len(record)), label, releaseElapsed(record)}
+				tag := shortReleaseTag(task.Tag)
+				values := []string{task.CreatedAt, tag, fmt.Sprintf(a.t("%d 台", "%d hosts"), len(record)), label, releaseElapsed(record)}
 				if showProject {
 					values = slices.Insert(values, 1, task.Project)
 				}
@@ -87,7 +88,7 @@ func (a *App) releaseHistoryTable(records [][]localstate.ReleaseTask, showProjec
 							if showProject {
 								ui.Text(task.Project).Style(s.FontWeight(s.Semibold), s.BreakAll(true))
 							}
-							ui.Text(task.Tag).Style(s.Font("monospace"), s.FontSize(12), s.BreakAll(true))
+							ui.Text(tag).Style(s.Font("monospace"), s.FontSize(12), s.BreakAll(true)).Tooltip(task.Tag)
 						})
 						ui.Row().Style(s.Justify(s.End), s.MinWidth(0)).Children(func() { a.historyResultBadge(label, tone) })
 					} else {
@@ -102,7 +103,7 @@ func (a *App) releaseHistoryTable(records [][]localstate.ReleaseTask, showProjec
 									text.Style(s.FontWeight(s.Semibold))
 								}
 								if i == len(values)-4 {
-									text.Style(s.Font("monospace"), s.FontSize(12), s.BreakAll(true))
+									text.Style(s.Font("monospace"), s.FontSize(12), s.SingleLine(true)).Tooltip(task.Tag)
 								}
 							})
 						}

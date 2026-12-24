@@ -44,20 +44,27 @@ func (a *App) hostDetail(host localstate.Host) {
 		})
 	}
 	actions := func() {
-		ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
-			a.primaryIcon("terminal", "连接", "Connect").
-				OnClick(func() { a.openHostTerminal(host) })
-			a.refreshControl(func() string { return a.t("刷新", "Refresh") }, func() { a.refreshHostRow(host) }, func() bool { return a.hosts.refreshing.Get()[host.ID] })
-			a.secondaryIcon("edit", "编辑", "Edit").Disabled(a.releaseWorkInProgress).
-				OnClick(func() { a.hosts.form.Set(newHostForm(host)) })
-			projectRowButton(shellIcons["more"], func() string { return a.t("更多操作", "More actions") }).PopoverMenuButton(func(menu *ui.Menu) {
-				menu.Item(a.t("测试连接", "Test connection")).OnClick(func() { a.openHostTest(host) })
-				a.hostListMenu(menu, host)
+		ui.Row().Style(s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				a.namedAction(ui.PrimaryButton(""), "terminal", func() string { return a.t("连接", "Connect") }).
+					OnClick(func() { a.openHostTerminal(host) })
+				a.namedAction(ui.Button(""), "edit", func() string { return a.t("编辑", "Edit") }).Disabled(a.releaseWorkInProgress).
+					OnClick(func() { a.hosts.form.Set(newHostForm(host)) })
 			})
-			a.toolIcon("box", "打开容器管理", "Open container management").
-				OnClick(func() { a.openHostContainers(host, false) })
-			a.toolIcon("layers", "镜像管理", "Image management").
-				OnClick(func() { a.openHostContainers(host, true) })
+			ui.Show(func() bool { return !a.compact.Get() }, func() {
+				ui.Box().Style(s.Width(1), s.Height(20), s.Background(s.Palette.Border))
+			})
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				a.refreshControl(func() string { return a.t("刷新", "Refresh") }, func() { a.refreshHostRow(host) }, func() bool { return a.hosts.refreshing.Get()[host.ID] })
+				a.toolIcon("box", "打开容器管理", "Open container management").
+					OnClick(func() { a.openHostContainers(host, false) })
+				a.toolIcon("layers", "镜像管理", "Image management").
+					OnClick(func() { a.openHostContainers(host, true) })
+				a.toolIcon("more", "更多操作", "More actions").PopoverMenuButton(func(menu *ui.Menu) {
+					menu.Item(a.t("测试连接", "Test connection")).OnClick(func() { a.openHostTest(host) })
+					a.hostListMenu(menu, host)
+				})
+			})
 		})
 	}
 	ui.Dynamic(func() {

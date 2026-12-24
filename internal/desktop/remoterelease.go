@@ -14,6 +14,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
@@ -26,8 +27,40 @@ import (
 func (a *App) deployArchive(ctx context.Context, store *localstate.Store, task localstate.ReleaseTask,
 	host localstate.Host, manifest projectconfig.Manifest, check releaseCheck, expectedArchiveDigest string, finish func(localstate.ReleaseTask, string)) {
 	sources := check.sources
+	var (
+		sshClient    *ssh.Client
+		existingTags map[string]bool
+		loadedImages bool
+	)
 	complete := func(task localstate.ReleaseTask, phase, result string) {
 		task.Phase, task.Result = phase, result
+		if ctx.Err() == nil && sshClient != nil && check.dockerID != "" {
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			run := func(args ...string) ([]byte, error) { return remoteCommand(sshClient, args...) }
+			refs := func() (map[string]bool, error) {
+				return store.ProtectedImageReferences(cleanupCtx, check.dockerID, task.ID)
+			}
+			if result == "failed" && loadedImages {
+				var newlyAdded []string
+				for _, tag := range task.Images {
+					if !existingTags[tag] {
+						newlyAdded = append(newlyAdded, tag)
+					}
+				}
+				cleanupUnreferencedReleaseTags(newlyAdded, nil, refs, run)
+			} else if result == "healthy" || result == "started" {
+				if failedTags, err := store.FailedReleaseTags(cleanupCtx, task.ProjectID, host.ID, check.dockerID); err == nil && len(failedTags) > 0 {
+					exclude := make(map[string]bool)
+					for _, tag := range task.Images {
+						for _, alias := range imageTagAliases(tag) {
+							exclude[alias] = true
+						}
+					}
+					cleanupUnreferencedReleaseTags(failedTags, exclude, refs, run)
+				}
+			}
+		}
 		finish(task, "")
 	}
 	if !check.targetMatches(ctx, store, host) {
@@ -44,6 +77,7 @@ func (a *App) deployArchive(ctx context.Context, store *localstate.Store, task l
 		complete(task, "connection", "failed")
 		return
 	}
+	sshClient = client
 	defer disconnect()
 	if task.RegistryRef != "" {
 		cleanupExpiredRegistryAuth(ctx, store, client, host)
@@ -126,7 +160,7 @@ func (a *App) deployArchive(ctx context.Context, store *localstate.Store, task l
 	if !a.deployPhase(ctx, store, &task, finish, loadPhase) {
 		return
 	}
-	conflict, err = remoteImageConflict(client, task.Images, acceptImage)
+	existingTags, conflict, err = remoteImageStatus(client, task.Images, acceptImage)
 	if err != nil {
 		complete(task, "remote-tag-check", "failed")
 		return
@@ -141,13 +175,17 @@ func (a *App) deployArchive(ctx context.Context, store *localstate.Store, task l
 			complete(task, "registry-settings", "failed")
 			return
 		}
+		loadedImages = true
 		if err := pullRegistryImages(ctx, store, client, host, task, config); err != nil {
 			complete(task, "registry-pull", "unknown")
 			return
 		}
-	} else if _, err := remoteCommand(client, "docker", "image", "load", "--input", path.Join(dir, "images.tar")); err != nil {
-		complete(task, "loading", remoteOutcome(ctx, err))
-		return
+	} else {
+		loadedImages = true
+		if _, err := remoteCommand(client, "docker", "image", "load", "--input", path.Join(dir, "images.tar")); err != nil {
+			complete(task, "loading", remoteOutcome(ctx, err))
+			return
+		}
 	}
 	evidence, err := saveDeploymentEvidence(ctx, store, client, task, host, key, dir, manifest, archiveIDs)
 	if err != nil {
@@ -229,17 +267,67 @@ func imageTagQuery(image string) []string {
 	return []string{"image", "ls", "--no-trunc", "--filter", "reference=" + image, "--format", "{{.ID}}"}
 }
 
-func remoteImageConflict(client *ssh.Client, images []string, accepts func(string, string) bool) (bool, error) {
+func remoteImageStatus(client *ssh.Client, images []string, accepts func(string, string) bool) (map[string]bool, bool, error) {
+	existing := make(map[string]bool)
 	for _, image := range images {
 		found, err := remoteCommand(client, append([]string{"docker"}, imageTagQuery(image)...)...)
 		if err != nil {
-			return false, err
+			return nil, false, err
 		}
-		if id := strings.TrimSpace(string(found)); id != "" && !accepts(image, id) {
-			return true, nil
+		if id := strings.TrimSpace(string(found)); id != "" {
+			if !accepts(image, id) {
+				return nil, true, nil
+			}
+			existing[image] = true
 		}
 	}
-	return false, nil
+	return existing, false, nil
+}
+
+func remoteImageConflict(client *ssh.Client, images []string, accepts func(string, string) bool) (bool, error) {
+	_, conflict, err := remoteImageStatus(client, images, accepts)
+	return conflict, err
+}
+
+func cleanupUnreferencedReleaseTags(tags []string, exclude map[string]bool, references func() (map[string]bool, error), run func(...string) ([]byte, error)) {
+	if len(tags) == 0 {
+		return
+	}
+	output, err := run("docker", "image", "ls", "--no-trunc", "--format", "{{.Repository}}:{{.Tag}}\t{{.ID}}")
+	if err != nil {
+		return
+	}
+	present := make(map[string]dockerImage)
+	for line := range strings.SplitSeq(strings.TrimSpace(string(output)), "\n") {
+		repoTag, id, ok := strings.Cut(strings.TrimSpace(line), "\t")
+		if !ok || !validImageID(id) {
+			continue
+		}
+		separator := strings.LastIndexByte(repoTag, ':')
+		if separator <= strings.LastIndexByte(repoTag, '/') || separator == len(repoTag)-1 {
+			continue
+		}
+		repo, tagPart := repoTag[:separator], repoTag[separator+1:]
+		if repo == "" || tagPart == "" || repo == "<none>" || tagPart == "<none>" {
+			continue
+		}
+		present[canonicalArchiveTag(repoTag)] = dockerImage{ID: id, Repository: repo, Tag: tagPart}
+	}
+	if len(present) == 0 {
+		return
+	}
+	for _, tag := range tags {
+		if tag == "" || protectedImageTag(exclude, tag) {
+			continue
+		}
+		key := canonicalArchiveTag(tag)
+		image, ok := present[key]
+		if !ok {
+			continue
+		}
+		delete(present, key)
+		deleteImageTag(image, references, run)
+	}
 }
 
 var errReleaseArchiveChanged = errors.New("image archive changed")

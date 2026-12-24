@@ -128,11 +128,11 @@ func remainingCleanupTags(tags []string, evidence localstate.ReleaseEvidence, pr
 		if !allowed {
 			return nil, "cleanup-protected"
 		}
-		containers, err := run("docker", "ps", "-aq", "--filter", "ancestor="+id)
+		blocked, err := containerBlocksTagRemoval(id, tag, run)
 		if err != nil {
 			return nil, "cleanup-unknown"
 		}
-		if strings.TrimSpace(string(containers)) != "" {
+		if blocked {
 			return nil, "cleanup-protected"
 		}
 		remaining = append(remaining, dockerImage{ID: id, Repository: tag[:separator], Tag: tag[separator+1:]})

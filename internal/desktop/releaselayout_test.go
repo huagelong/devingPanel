@@ -216,7 +216,7 @@ func TestReleaseConfirmationTargets(t *testing.T) {
 			if got := a.release.batchHosts.Get(); !slices.Equal(got, bound[:1]) || a.release.host.Get() != first {
 				t.Fatalf("adjusted hosts = %v, want only %v", got, first)
 			}
-			if err := tester.Click("按绑定顺序选择全部主机"); err != nil {
+			if err := tester.Click("全选主机"); err != nil {
 				t.Fatal(err)
 			}
 			if got := a.release.batchHosts.Get(); !slices.Equal(got, bound) {

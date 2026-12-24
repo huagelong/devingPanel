@@ -309,3 +309,34 @@ func TestImageUsageAndCleanup(t *testing.T) {
 		tester.Close()
 	}
 }
+
+func TestSharedImageIDContainerReferenceByTag(t *testing.T) {
+	a := New(t.Context())
+	a.wide.Set(true)
+	a.containerImages.Set(true)
+	shared := "sha256:" + strings.Repeat("e", 64)
+	inventory := &containerInventory{
+		instance:        "engine",
+		imageProtection: map[string]bool{},
+		usedImages:      map[string]bool{shared: true},
+		usedImageRefs:   map[string]map[string]bool{shared: {"docker.io/library/app:live": true}},
+		images: []dockerImage{
+			{ID: shared, Repository: "app", Tag: "live"},
+			{ID: shared, Repository: "app", Tag: "old"},
+		},
+	}
+	host := localstate.Host{Name: "web-1", Address: "203.0.113.10", Port: 22}
+	result := ui.NewSignal(inventory)
+	tester := ui.NewTester(func() {
+		a.containerInventoryView(func() localstate.Host { return host }, result, func() {}, func() {})
+		a.confirmationDialog()
+	}, 1200, 720)
+	defer tester.Close()
+	tester.Frame()
+	if !tester.HasText("容器正在引用") || !tester.HasText("未使用") {
+		t.Fatalf("expected sibling tag to stay unused: %v", tester.Texts())
+	}
+	if err := tester.Click("选择镜像 · app:old"); err != nil {
+		t.Fatalf("failed tag sharing image ID should be selectable: %v", err)
+	}
+}

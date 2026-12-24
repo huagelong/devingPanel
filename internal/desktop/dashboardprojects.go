@@ -227,7 +227,7 @@ func (a *App) dashboardProjectRow(row dashboardProject) {
 				})
 			})
 		})
-		a.secondaryIcon("rocket", "发布", "Release").Style(s.NoShrink(true)).
+		a.namedAction(ui.Button(""), "rocket", func() string { return a.t("发布", "Release") }).Style(s.NoShrink(true)).
 			Label(func() string { return a.t("发布", "Release") + " · " + name }).
 			Disabled(func() bool {
 				return a.projectIssue(row) != "" || a.projects.busy.Get() || a.releaseSelectionLocked()

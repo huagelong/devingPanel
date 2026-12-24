@@ -420,6 +420,63 @@ func TestRetentionRanksRemainingVersionsAfterCleanup(t *testing.T) {
 	}
 }
 
+func TestFailedReleaseTags(t *testing.T) {
+	ctx := t.Context()
+	store, err := Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	add := func(projectID, hostID int64, dockerID, tag, result string, images []string, rollbackOf int64) ReleaseTask {
+		t.Helper()
+		task := ReleaseTask{
+			ProjectID: projectID, HostID: hostID, Tag: tag, Result: result, Images: images, RollbackOf: rollbackOf,
+		}
+		if rollbackOf != 0 {
+			created, err := store.CreateRollbackTask(ctx, task, ReleaseEvidence{
+				HostID: hostID, Fingerprint: "qa", ProjectKey: "qa", Directory: "/release/" + tag,
+				DockerID: dockerID, ServiceImages: map[string]string{"web": "sha256:test"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return created
+		}
+		created, err := store.CreateReleaseTask(ctx, task)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.SetReleaseRemote(ctx, created.ID, Host{ID: hostID}, "qa", "/release/"+tag); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.SaveReleaseEvidence(ctx, created.ID, dockerID, map[string]string{"web": "sha256:test"}); err != nil {
+			t.Fatal(err)
+		}
+		return created
+	}
+	first := add(1, 1, "engine-a", "f1", "failed", []string{"app:f1", "app:dup"}, 0)
+	add(1, 1, "engine-a", "ok", "healthy", []string{"app:ok"}, 0)
+	add(1, 1, "engine-a", "run", "running", []string{"app:run"}, 0)
+	add(1, 1, "engine-a", "rb", "failed", []string{"app:rb"}, first.ID)
+	add(2, 1, "engine-a", "other-proj", "failed", []string{"app:other-proj"}, 0)
+	add(1, 2, "engine-a", "other-host", "failed", []string{"app:other-host"}, 0)
+	add(1, 1, "engine-b", "other-engine", "failed", []string{"app:other-engine"}, 0)
+	add(1, 1, "engine-a", "f2", "failed", []string{"app:f2", "app:dup"}, 0)
+
+	got, err := store.FailedReleaseTags(ctx, 1, 1, "engine-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"app:f2", "app:dup", "app:f1"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	empty, err := store.FailedReleaseTags(ctx, 0, 1, "engine-a")
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("expected empty tags for invalid project ID: %v, %v", empty, err)
+	}
+}
+
 func TestResolveConfirmedHealthFailure(t *testing.T) {
 	ctx := t.Context()
 	store, err := Open(ctx, t.TempDir())

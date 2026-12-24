@@ -113,6 +113,9 @@ func (a *App) liveReleaseLog(id int64, targets func() []localstate.ReleaseTask, 
 		if failed.Get() && body.Get() == "" {
 			return s.Of(s.Height(0), s.Padding(0))
 		}
+		if showHeading {
+			return s.Height(380)
+		}
 		return s.Height(260)
 	})).Children(func() {
 		ui.Text(func() string {
@@ -123,7 +126,12 @@ func (a *App) liveReleaseLog(id int64, targets func() []localstate.ReleaseTask, 
 				return a.t("暂无发布日志。", "No release logs yet.")
 			}
 			return ""
-		}).Style(s.Width(s.Fill), s.Font("monospace"), s.FontSize(12), s.BreakAll(true)).Selectable()
+		}).Style(s.Width(s.Fill), s.Font("monospace"), s.FontSize(12), s.Dynamic(func() s.Attr {
+			if a.compact.Get() {
+				return s.BreakAll(true)
+			}
+			return s.Of()
+		})).Selectable()
 	})
 }
 

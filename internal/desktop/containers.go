@@ -38,6 +38,8 @@ type containerInventory struct {
 	imageProtection    map[string]bool
 	retainedTagIDs     map[string]bool
 	usedImages         map[string]bool
+	usedImageRefs      map[string]map[string]bool
+	usedTagIDs         map[string]bool
 	usage              map[string]dockerContainerUsage
 	status             hostcheck.Status
 	err                string
@@ -76,7 +78,7 @@ func readContainerInventory(ctx context.Context, store *localstate.Store, host l
 		if err != nil || !decodeDockerRows(images, &inventory.images) {
 			return containerInventory{err: "images"}
 		}
-		inventory.usedImages = readUsedImages(client, inventory.containers)
+		inventory.usedImages, inventory.usedImageRefs = readUsedImages(client, inventory.containers)
 		inventory.cleanupUnavailable = !inventory.addDanglingImages(func(args ...string) ([]byte, error) { return remoteCommand(client, args...) })
 		if len(inventory.images) > 0 {
 			inventory.instance, _ = dockerCleanupInstance(client)
@@ -136,8 +138,8 @@ func (a *App) containerHeading(cleanup func()) {
 	ui.Row().Style(s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
 		ui.Text(func() string { return a.t("容器", "Containers") }).Style(title, s.Grow(1))
 		if cleanup != nil {
-			a.secondaryIcon("clean", "清理所选主机磁盘", "Clean up selected host").
-				Disabled(func() bool { return a.containerBusy.Get() || a.releaseWorkInProgress() }).OnClick(cleanup)
+			a.namedAction(ui.Button(""), "clean", func() string { return a.t("清理所选主机磁盘", "Clean up selected host") }).
+				Style(s.NoShrink(true)).Disabled(func() bool { return a.containerBusy.Get() || a.releaseWorkInProgress() }).OnClick(cleanup)
 		}
 	})
 }
@@ -220,22 +222,23 @@ func (a *App) containerInventoryView(selectedHost func() localstate.Host, result
 		if inventory != nil && (inventory.status != "" || inventory.err != "") {
 			ui.Column().Style(panel, s.Align(s.Center)).Children(func() {
 				a.renderContainerInventory(inventory, nil)
-				a.secondaryIcon("refresh", "重试", "Retry").OnClick(refresh)
+				a.namedAction(ui.Button(""), "refresh", func() string { return a.t("重试", "Retry") }).OnClick(refresh)
 			})
 			return
 		}
 		a.renderContainerInventory(inventory, func() {
 			host := selectedHost()
 			if a.containerImages.Get() {
-				ui.Column().Style(panel, s.Padding(0), s.Gap(0)).Children(func() {
-					ui.Row().Style(s.Gap(12), s.Wrap(true), s.Padding(16), s.Align(s.Center)).Children(func() {
-						ui.Column().Style(s.Grow(1), s.Basis(320), s.MinWidth(0), s.Gap(6)).Children(func() {
+				ui.Column().Style(s.Gap(12)).Children(func() {
+					ui.Row().Style(s.Gap(12), s.Wrap(true), s.Align(s.Center)).Children(func() {
+						ui.Column().Style(s.Grow(1), s.Basis(320), s.MinWidth(0), s.Gap(4)).Children(func() {
 							ui.Text(a.t("镜像", "Images")).Style(section)
 							ui.Text(func() string {
 								return fmt.Sprintf(a.t("每个项目在此主机保留最近 %s 个可回滚版本。勾选未使用的标签可批量删除。", "Each project keeps its latest %s rollback versions on this host. Select unused tags to delete them."), a.retention.count.Get())
 							}).Style(muted)
 						})
-						a.toolIcon("clean", "清理悬空镜像", "Prune dangling images").
+						a.namedAction(ui.Button(""), "clean", func() string { return a.t("清理悬空镜像", "Prune dangling images") }).
+							Style(s.NoShrink(true)).
 							Disabled(func() bool { return inventory.updating() || a.containerBusy.Get() || a.releaseWorkInProgress() }).
 							OnClick(func() { a.requestImageCleanup(host, inventory) })
 					})
@@ -252,12 +255,16 @@ func (a *App) containerInventoryView(selectedHost func() localstate.Host, result
 
 func (a *App) filteredImageList(inventory *containerInventory, host localstate.Host, query *ui.Signal[string], filter *ui.Signal[int]) {
 	inventory.retainedTagIDs = make(map[string]bool)
+	inventory.usedTagIDs = make(map[string]bool)
 	for _, image := range inventory.images {
 		if !image.untagged() && protectedImageTag(inventory.imageProtection, image.reference()) {
 			inventory.retainedTagIDs[image.ID] = true
 		}
+		if !image.untagged() && protectedImageTag(inventory.usedImageRefs[image.ID], image.reference()) {
+			inventory.usedTagIDs[image.ID] = true
+		}
 	}
-	ui.Column().Style(s.Padding(0, 16, 12), s.Gap(8)).Children(func() {
+	ui.Column().Style(s.Padding(0), s.Gap(10)).Children(func() {
 		a.inventorySearch(query, func() string { return a.t("搜索镜像名、标签或 ID", "Search image name, tag or ID") })
 		labels := []string{a.t("全部", "All"), a.t("已引用", "Referenced"), a.t("未使用", "Unused"), a.t("悬空", "Dangling"), a.t("其他", "Other")}
 		categories := make([]int, len(inventory.images))
@@ -266,7 +273,7 @@ func (a *App) filteredImageList(inventory *containerInventory, host localstate.H
 		for index, image := range inventory.images {
 			category := 4
 			switch {
-			case inventory.usedImages[image.ID] || inventory.releaseProtects(image):
+			case inventory.containerUses(image) || inventory.releaseProtects(image):
 				category = 1
 			case image.untagged():
 				category = 3
@@ -486,20 +493,23 @@ func (a *App) containerInventoryRows(inventory *containerInventory, images bool,
 			ui.Text(name).Style(s.BreakAll(true), s.MinWidth(0), s.Shrink(1), s.TextColor(a.linkColor))
 		})
 	}
-	table := ui.Column().Style(panel, s.Padding(0), s.Gap(0))
-	if images {
-		table.Style(s.BorderWidth(0))
+	tracks := []s.Track{s.Fr(1.2).Min(80), s.Fr(1.2).Min(90), s.Fr(2.2).Min(0), s.Fr(1.8).Min(0), s.Fixed(64), s.Fr(1.1).Min(80), s.Fixed(84)}
+	if summary {
+		tracks = []s.Track{s.Fr(1.3).Min(80), s.Fr(2.4).Min(0), s.Fr(0.9).Min(72), s.Fixed(64), s.Fr(1.1).Min(80), s.Fixed(84)}
+	} else if images {
+		tracks = []s.Track{s.Fr(3.2).Min(0), s.Fixed(76), s.Fr(1.5).Min(110), s.Fr(1.1).Min(96), s.Fixed(56)}
 	}
+	table := ui.Column().Style(panel, s.Padding(0), s.Gap(0))
 	table.Children(func() {
 		if images {
 			a.imageSelectionBar(host, inventory, selection)
 		}
 		if wide {
-			ui.Row().Style(s.Gap(12), s.Padding(10, 14), s.Background(s.Palette.Surface)).Children(func() {
+			ui.Box().Style(s.Columns(s.Tracks(tracks...)), s.GapX(12), s.Padding(10, 14), s.Align(s.Center), s.Background(s.Palette.Surface)).Children(func() {
 				for _, label := range labels {
-					ui.Text(label).Style(muted, s.Grow(1), s.Basis(0), s.MinWidth(0))
+					ui.Text(label).Style(muted, s.FontSize(12), s.MinWidth(0))
 				}
-				ui.Row().Style(s.Width(108), s.Justify(s.End)).Children(func() { ui.Text(a.t("操作", "Actions")).Style(muted) })
+				ui.Text(a.t("操作", "Actions")).Style(muted, s.FontSize(12), s.JustifySelf(s.End))
 			})
 		}
 		for i, row := range rows {
@@ -530,12 +540,12 @@ func (a *App) containerInventoryRows(inventory *containerInventory, images bool,
 			}
 			actions := func() {
 				if images {
-					ui.Row().Style(s.Width(108), s.Justify(s.End)).Children(func() { a.imageRowActions(host, inventory.images[i], inventory) })
+					ui.Row().Style(s.Justify(s.End)).Children(func() { a.imageRowActions(host, inventory.images[i], inventory) })
 					return
 				}
 				container := list[i]
 				target := containerLogTarget{host, container}
-				ui.Row().Style(s.Width(108), s.Gap(4), s.Justify(s.End), s.Wrap(true)).Children(func() {
+				ui.Row().Style(s.Gap(4), s.Justify(s.End), s.Wrap(true)).Children(func() {
 					a.iconAction(ui.ButtonBase().Style(ghostStyle), "logs", func() string { return a.t("日志", "Logs") + " · " + container.Names }).
 						OnClick(openLogs)
 					projectRowButton(shellIcons["more"], func() string { return a.t("更多操作", "More actions") + " · " + container.Names }).
@@ -556,9 +566,9 @@ func (a *App) containerInventoryRows(inventory *containerInventory, images bool,
 				})
 			}
 			if wide {
-				ui.Row().Style(style, s.Gap(12)).Children(func() {
+				ui.Box().Style(style, s.Columns(s.Tracks(tracks...)), s.GapX(12), s.Align(s.Center)).Children(func() {
 					for index, value := range row {
-						ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
+						ui.Column().Style(s.MinWidth(0)).Children(func() {
 							if images && index == 0 {
 								a.imageSelectionCell(value, selection[i], inventory)
 							} else if !images && index == 0 {
@@ -568,7 +578,10 @@ func (a *App) containerInventoryRows(inventory *containerInventory, images bool,
 							} else if !images && ((!summary && index == 1) || (summary && index == 2)) {
 								status()
 							} else {
-								ui.Text(value).Style(s.BreakAll(true))
+								text := ui.Text(value).Style(s.BreakAll(true))
+								if !images && ((!summary && (index == 2 || index == 3)) || (summary && index == 1)) {
+									text.Style(s.Font("monospace"), s.FontSize(12))
+								}
 							}
 						})
 					}

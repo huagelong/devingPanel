@@ -104,7 +104,7 @@ func (a *App) resourcePane(drawer bool) {
 					}).Disabled(a.hostChangesBlocked)
 				case projects:
 					iconControl(func() *ui.SVG { return shellIcons["plus"] }, func() string { return a.t("新建项目", "New project") }, a.newProjectFromPane).Disabled(a.projectChangesBlocked)
-					a.toolIcon("import", "导入", "Import").Disabled(a.projectChangesBlocked).OnClick(a.importFromPane)
+					a.toolIcon("folderImport", "导入", "Import").Disabled(a.projectChangesBlocked).OnClick(a.importFromPane)
 				}
 			})
 			query := a.resources.queries[dest]
@@ -153,6 +153,7 @@ func (a *App) resourcePane(drawer bool) {
 							a.release.history.Set(true)
 							a.menuOpen.Set(false)
 						})
+						ui.Box().Style(s.Height(1), s.Background(s.Palette.Border), s.Margin(4, 6))
 					}
 					if dest == overview {
 						ui.Show(func() bool { return !split() || !projectTab.Get() }, func() { a.hostResources(dest, query) })

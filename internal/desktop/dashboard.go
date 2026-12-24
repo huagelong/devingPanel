@@ -306,15 +306,19 @@ func (a *App) dashboardAttention(result *ui.Signal[*dashboardHistory]) {
 
 var dashboardDetailsIcon = svg(`<path d="M9 5l7 7-7 7"/>`)
 
+func shortReleaseTag(tag string) string {
+	runes := []rune(tag)
+	if len(runes) > 28 {
+		return string(runes[:8]) + "…" + string(runes[len(runes)-15:])
+	}
+	return tag
+}
+
 func (a *App) dashboardReleaseRow(record []localstate.ReleaseTask, last bool) {
 	task := record[0]
 	label, tone := a.historyResult(record)
 	color := func() s.Color { return a.historyResultColor(tone) }
-	version := []rune(task.Tag)
-	tag := task.Tag
-	if len(version) > 28 {
-		tag = string(version[:8]) + "…" + string(version[len(version)-15:])
-	}
+	tag := shortReleaseTag(task.Tag)
 	ui.ButtonBase().Style(s.Align(s.Stretch), s.Justify(s.Start), s.Gap(12), s.Padding(0, 8), s.Radius(6), s.Hover(s.Background(s.Palette.Surface))).
 		Label(func() string {
 			return a.t("详情", "Details") + " · " + task.Project + " · " + task.Tag + " · " + label

@@ -339,6 +339,32 @@ func (a *App) workspaceView() {
 		ui.Show(func() bool { return !a.compact.Get() }, func() { a.navigation(false, openQuickJump) })
 		ui.Show(func() bool { return !a.resources.temporary.Get() && !a.collapsed.Get() }, func() { a.resourcePane(false) })
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Stretch), s.Justify(s.Start)).Children(func() {
+			ui.DynamicOn(func() *projectEditor {
+				if a.page.Get() != projects {
+					return nil
+				}
+				return a.projects.editor.Get()
+			}, func(editor *projectEditor) {
+				if editor == nil {
+					return
+				}
+				padding := s.Dynamic(func() s.Attr {
+					if a.compact.Get() {
+						return s.Padding(16, 16, 0, 16)
+					}
+					return s.Padding(24, 32, 0, 32)
+				})
+				ui.Column().Style(s.Width(s.Fill), padding).Children(func() {
+					header := ui.Column().Style(s.Width(s.Fill), s.MaxWidth(projectContentWidth), s.AlignSelf(s.Center), s.Gap(16))
+					size := header.Size()
+					header.Children(func() {
+						a.projectHeader(editor)
+						a.projectTabs(editor, func() bool {
+							return a.compact.Get() || size.Get().Width < 600 || (a.english.Get() && size.Get().Width < 820)
+						})
+					})
+				})
+			})
 			ui.ScrollView().Style(s.Grow(1), s.MinHeight(0)).Children(func() {
 				// 缩放窗口只更新边距，重建页面会触发表单的凭据清理。
 				padding := s.Dynamic(func() s.Attr {
@@ -421,7 +447,7 @@ func (a *App) renderPage(current page) {
 		}
 		ui.Text(func() string { return a.t(name[0], name[1]) }).Style(heading, s.Grow(1))
 		if current == overview {
-			a.primaryIcon("rocket", "去发布", "Go to Releases").OnClick(func() { a.release.history.Set(false); a.navigate(deploy) })
+			a.namedAction(ui.PrimaryButton(""), "rocket", func() string { return a.t("去发布", "Go to Releases") }).Style(s.NoShrink(true), s.Padding(8, 16)).OnClick(func() { a.release.history.Set(false); a.navigate(deploy) })
 		}
 	})
 	switch current {

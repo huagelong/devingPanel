@@ -151,29 +151,31 @@ func (a *App) chooseRelease(entry projectSummary) {
 }
 
 func (a *App) releasePage() {
-	ui.Row().Style(s.Gap(16), s.Align(s.Center), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border)).Children(func() {
-		ui.Text(func() string { return a.t("发布", "Releases") }).Style(title, s.Grow(1))
-		for i, label := range [][2]string{{"执行", "Execution"}, {"历史", "History"}} {
-			history := i == 1
-			text := func() string { return a.t(label[0], label[1]) }
-			underlineTab(text, func() bool { return a.release.history.Get() == history }, func() {
-				if history {
-					a.release.historyDetails.Set(0)
-					a.release.historyProject.Set(a.releaseSelection(a.projects.entries.Get()).ID)
-				}
-				a.release.history.Set(history)
-			})
-		}
-	})
-	ui.Show(a.release.history, func() {
-		ui.DynamicOn(a.release.historyProject.Get, func(id int64) {
-			if id == 0 {
-				a.releaseHistory()
-			} else {
-				a.projectReleaseHistory(id)
+	ui.Column().Style(s.Width(s.Fill), s.MaxWidth(projectContentWidth), s.AlignSelf(s.Center), s.Gap(20)).Children(func() {
+		ui.Row().Style(s.Gap(16), s.Align(s.Center), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border)).Children(func() {
+			ui.Text(func() string { return a.t("发布", "Releases") }).Style(title, s.Grow(1))
+			for i, label := range [][2]string{{"执行", "Execution"}, {"历史", "History"}} {
+				history := i == 1
+				text := func() string { return a.t(label[0], label[1]) }
+				underlineTab(text, func() bool { return a.release.history.Get() == history }, func() {
+					if history {
+						a.release.historyDetails.Set(0)
+						a.release.historyProject.Set(a.releaseSelection(a.projects.entries.Get()).ID)
+					}
+					a.release.history.Set(history)
+				})
 			}
 		})
-	}, a.releaseExecution)
+		ui.Show(a.release.history, func() {
+			ui.DynamicOn(a.release.historyProject.Get, func(id int64) {
+				if id == 0 {
+					a.releaseHistory()
+				} else {
+					a.projectReleaseHistory(id)
+				}
+			})
+		}, a.releaseExecution)
+	})
 }
 
 func (a *App) releaseExecution() {
@@ -447,32 +449,36 @@ func (a *App) releaseTargets() {
 		for _, host := range targets {
 			byID[host.ID] = host
 		}
-		a.hostPicker(targets, func() []int64 {
-			batch := a.release.batchHosts.Get()
-			ids := make([]int64, len(batch))
-			for index, host := range batch {
-				ids[index] = host.ID
-			}
-			return ids
-		}, func(ids []int64) {
-			ordered := make([]localstate.Host, 0, len(ids))
-			for _, id := range ids {
-				ordered = append(ordered, byID[id])
-			}
-			a.setReleaseBatchTargets(ordered)
-		}, a.release.busy.Get)
-		if len(targets) <= hostPickerThreshold {
-			ui.Text(func() string {
-				count := strconv.Itoa(len(a.release.batchHosts.Get()))
-				return a.t("已选 "+count+" 台", count+" selected")
-			}).Style(muted)
-		}
-		if len(targets) > 1 && len(targets) <= hostPickerThreshold {
-			a.secondaryIcon("all", "按绑定顺序选择全部主机", "Select all hosts in binding order").
-				Disabled(a.release.busy).Style(s.AlignSelf(s.Start)).OnClick(func() {
-				a.setReleaseBatchTargets(slices.Clone(targets))
+		ui.Column().Style(reviewSection).Children(func() {
+			ui.Row().Style(s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Text(a.t("目标主机", "Target hosts")).Style(section, s.Grow(1))
+				if len(targets) > 1 && len(targets) <= hostPickerThreshold {
+					ui.Button(a.t("全选主机", "Select all hosts")).Disabled(a.release.busy).OnClick(func() {
+						a.setReleaseBatchTargets(slices.Clone(targets))
+					})
+				}
 			})
-		}
+			a.hostPicker(targets, func() []int64 {
+				batch := a.release.batchHosts.Get()
+				ids := make([]int64, len(batch))
+				for index, host := range batch {
+					ids[index] = host.ID
+				}
+				return ids
+			}, func(ids []int64) {
+				ordered := make([]localstate.Host, 0, len(ids))
+				for _, id := range ids {
+					ordered = append(ordered, byID[id])
+				}
+				a.setReleaseBatchTargets(ordered)
+			}, a.release.busy.Get)
+			if len(targets) <= hostPickerThreshold {
+				ui.Text(func() string {
+					count := strconv.Itoa(len(a.release.batchHosts.Get()))
+					return a.t("已选 "+count+" 台", count+" selected")
+				}).Style(muted)
+			}
+		})
 		if len(targets) > 1 {
 			ui.Dynamic(func() {
 				selection := a.release.batchHosts.Get()
@@ -746,7 +752,9 @@ func (a *App) releaseConfirmation() {
 		}, func() {
 			a.namedAction(ui.Button(""), "refresh", func() string { return a.t("换新标签", "New tag") }).OnClick(func() { a.reviewReleaseVersion(true) })
 		})
-		a.toolIcon("back", "返回版本预览", "Back to version preview").Disabled(a.release.busy).OnClick(func() {
+		a.namedAction(ui.Button(""), "back", func() string { return a.t("返回", "Back") }).
+			Tooltip(func() string { return a.t("返回版本预览", "Back to version preview") }).
+			Disabled(a.release.busy).OnClick(func() {
 			a.release.message.Set("")
 			a.release.step.Set(releaseProjectStep)
 		})

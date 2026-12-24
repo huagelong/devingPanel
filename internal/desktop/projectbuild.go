@@ -108,7 +108,7 @@ func (a *App) projectBuildForm(editor *projectEditor) {
 							label := func() string { return a.t("目标平台（auto 按主机）", "Target platform (auto uses the host)") }
 							ui.Text(label)
 							ui.Select(build.platform, []string{"auto", "linux/amd64", "linux/arm64"}).
-								Label(label).Disabled(a.projectChangesBlocked)
+								Style(a.projectFieldStyle(), s.Width(s.Fill)).Label(label).Disabled(a.projectChangesBlocked)
 						})
 					})
 					a.projectBuildArgs(build)
