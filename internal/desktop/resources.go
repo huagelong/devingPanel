@@ -217,7 +217,7 @@ func (a *App) resourceRow(icon string, label, detail func() string, selected fun
 		height = 54
 	}
 	return ui.ButtonBase().Label(label).Style(ghostStyle, s.Width(s.Fill), s.Height(height), s.Justify(s.Start), s.Padding(0, 10), a.resourceSelection(selected, s.Palette.Text)).OnClick(choose).Children(func() {
-		ui.Icon(shellIcons[icon]).Style(s.Width(16), s.Height(16), s.NoShrink(true))
+		ui.Icon(actionIcon(icon)).Style(s.Width(16), s.Height(16), s.NoShrink(true))
 		ui.Column().Style(s.MinWidth(0), s.Grow(1), s.Gap(3)).Children(func() {
 			ui.Text(label).Style(s.FontWeight(s.Medium), s.SingleLine(true)).TooltipTruncated()
 			if detail != nil {
@@ -509,6 +509,7 @@ func (a *App) settingsSections() []settingsItem {
 		{"镜像仓库", "Image registry", "server", a.registrySettings}, {"备份与恢复", "Backup and restore", "box", a.backupSettings},
 		{"本地环境", "Local environment", "settings", a.localEnvironmentSettings}, {"安全", "Security", "lock", a.securitySettings},
 		{"MCP", "MCP", "server", a.mcpSettings},
+		{"关于与更新", "About & Updates", "info", a.updateSettings},
 	}
 }
 func (a *App) settingsPage() {

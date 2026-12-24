@@ -32,6 +32,9 @@ func (a *App) leaveProject(next func()) {
 }
 
 func (a *App) handleClose(event *mygo.CloseEvent) {
+	if a.updater.relaunching {
+		return
+	}
 	editor := a.projects.editor.Peek()
 	unsaved := editor != nil && (editor.record.ID == 0 || editor.dirty())
 	active := a.releaseWorkInProgress() || a.releaseRunning() || a.projects.busy.Peek()

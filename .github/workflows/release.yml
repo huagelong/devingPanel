@@ -13,6 +13,7 @@ jobs:
   verify:
     name: Verify version and tag
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     outputs:
       version: ${{ steps.meta.outputs.version }}
     steps:
@@ -48,6 +49,9 @@ jobs:
       - run: go test -count=1 ./...
       - run: go vet ./...
       - name: Build Windows targets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
         run: go tool mygo build -platform windows/amd64,windows/arm64 -o build/release
       - name: Package and verify Windows artifacts
         shell: pwsh
@@ -71,7 +75,10 @@ jobs:
             New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
             try {
               Get-ChildItem -Path $srcDir -Force | Where-Object {
-                $_.Name -ne $installerName -and $_.Name -ne '.mygo-files'
+                $_.Name -ne $installerName -and
+                $_.Name -notlike '*.tar.gz' -and
+                $_.Name -notlike '*.delta' -and
+                $_.Name -notlike 'update-*.json'
               } | ForEach-Object {
                 Copy-Item $_.FullName -Destination $stageDir -Recurse
               }
@@ -84,9 +91,19 @@ jobs:
             } finally {
               Remove-Item $stageDir -Recurse -Force -ErrorAction SilentlyContinue
             }
+
+            foreach ($extra in Get-ChildItem -Path $srcDir -File | Where-Object {
+              $_.Name -like '*.tar.gz' -or $_.Name -like '*.delta' -or $_.Name -like 'update-*.json'
+            }) {
+              if ($extra.Length -le 0) {
+                throw "Empty update artifact: $($extra.FullName)"
+              }
+              Copy-Item $extra.FullName -Destination "dist/$($extra.Name)"
+              $expected += "dist/$($extra.Name)"
+            }
           }
-          if ($expected.Count -ne 4) {
-            throw "Expected 4 Windows artifacts, got $($expected.Count)"
+          if ($expected.Count -lt 4) {
+            throw "Expected at least 4 Windows artifacts, got $($expected.Count)"
           }
           Get-ChildItem dist | Format-Table Name, Length
       - uses: actions/upload-artifact@v4
@@ -109,6 +126,9 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Build macOS targets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
         run: go tool mygo build -platform darwin/amd64,darwin/arm64 -o build/release
       - name: Verify and stage macOS artifacts
         shell: bash
@@ -117,10 +137,16 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
+          shopt -s nullglob
           for arch in amd64 arm64; do
-            dmg="build/release/darwin-${arch}/devingpanel-${VERSION}-${arch}.dmg"
+            src="build/release/darwin-${arch}"
+            dmg="${src}/devingpanel-${VERSION}-${arch}.dmg"
             test -s "$dmg"
             cp "$dmg" dist/
+            for extra in "${src}"/*.tar.gz "${src}"/*.delta "${src}"/update-*.json; do
+              test -s "$extra"
+              cp "$extra" dist/
+            done
           done
           ls -lh dist/
       - uses: actions/upload-artifact@v4
@@ -143,6 +169,9 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Build Linux targets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
         run: go tool mygo build -platform linux/amd64,linux/arm64 -o build/release
       - name: Verify and stage Linux artifacts
         shell: bash
@@ -151,15 +180,17 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
+          shopt -s nullglob
           for arch in amd64 arm64; do
             if [ "$arch" = "amd64" ]; then
               rpm_arch="x86_64"
             else
               rpm_arch="aarch64"
             fi
-            deb="build/release/linux-${arch}/devingpanel_${VERSION}_${arch}.deb"
-            rpm="build/release/linux-${arch}/devingpanel-${VERSION}-1.${rpm_arch}.rpm"
-            tarball="build/release/linux-${arch}/devingpanel-${VERSION}-linux-${arch}.tar.gz"
+            src="build/release/linux-${arch}"
+            deb="${src}/devingpanel_${VERSION}_${arch}.deb"
+            rpm="${src}/devingpanel-${VERSION}-1.${rpm_arch}.rpm"
+            tarball="${src}/devingpanel-${VERSION}-linux-${arch}.tar.gz"
             test -s "$deb"
             test -s "$rpm"
             test -s "$tarball"
@@ -168,6 +199,10 @@ jobs:
             test -x "$package_root/opt/devingpanel/devingpanel"
             rm -rf "$package_root"
             cp "$deb" "$rpm" "$tarball" dist/
+            for extra in "${src}"/*.delta "${src}"/update-*.json; do
+              test -s "$extra"
+              cp "$extra" dist/
+            done
           done
           ls -lh dist/
       - uses: actions/upload-artifact@v4
@@ -182,9 +217,16 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [verify, build-windows, build-macos, build-linux]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
       - uses: actions/download-artifact@v4
         with:
           pattern: release-*
@@ -201,20 +243,29 @@ jobs:
             "devingpanel-setup-${VERSION}-arm64.exe"
             "devingpanel-${VERSION}-windows-amd64-portable.zip"
             "devingpanel-${VERSION}-windows-arm64-portable.zip"
+            "devingpanel-${VERSION}-windows-amd64.tar.gz"
+            "devingpanel-${VERSION}-windows-arm64.tar.gz"
             "devingpanel-${VERSION}-amd64.dmg"
             "devingpanel-${VERSION}-arm64.dmg"
+            "devingpanel-${VERSION}-darwin-amd64.tar.gz"
+            "devingpanel-${VERSION}-darwin-arm64.tar.gz"
             "devingpanel_${VERSION}_amd64.deb"
             "devingpanel_${VERSION}_arm64.deb"
             "devingpanel-${VERSION}-1.x86_64.rpm"
             "devingpanel-${VERSION}-1.aarch64.rpm"
             "devingpanel-${VERSION}-linux-amd64.tar.gz"
             "devingpanel-${VERSION}-linux-arm64.tar.gz"
+            "update-windows-amd64.json"
+            "update-windows-arm64.json"
+            "update-darwin-amd64.json"
+            "update-darwin-arm64.json"
+            "update-linux-amd64.json"
+            "update-linux-arm64.json"
           )
           for file in "${expected[@]}"; do
             test -s "dist/${file}"
           done
-          test "$(find dist -maxdepth 1 -type f | wc -l)" -eq 12
-          (cd dist && sha256sum "${expected[@]}") > SHA256SUMS.txt
+          (cd dist && find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -printf '%P\n' | LC_ALL=C sort | xargs -d '\n' sha256sum) > SHA256SUMS.txt
           mv SHA256SUMS.txt dist/SHA256SUMS.txt
           cat dist/SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
@@ -222,3 +273,21 @@ jobs:
           files: dist/*
           fail_on_unmatched_files: true
           generate_release_notes: true
+      - name: Mirror release files and manifests to Cloudflare R2
+        shell: bash
+        env:
+          RELEASE_R2_ACCESS_KEY_ID: ${{ secrets.RELEASE_R2_ACCESS_KEY_ID }}
+          RELEASE_R2_SECRET_ACCESS_KEY: ${{ secrets.RELEASE_R2_SECRET_ACCESS_KEY }}
+          RELEASE_R2_ENDPOINT: ${{ vars.RELEASE_R2_ENDPOINT }}
+          RELEASE_R2_BUCKET: ${{ vars.RELEASE_R2_BUCKET }}
+          RELEASE_DOWNLOAD_ORIGIN: ${{ vars.RELEASE_DOWNLOAD_ORIGIN }}
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          for name in RELEASE_R2_ACCESS_KEY_ID RELEASE_R2_SECRET_ACCESS_KEY RELEASE_R2_ENDPOINT RELEASE_R2_BUCKET RELEASE_DOWNLOAD_ORIGIN; do
+            if [[ -z "${!name:-}" ]]; then
+              echo "Missing R2 release configuration: $name" >&2
+              exit 1
+            fi
+          done
+          go run ./cmd/publish-r2 --dir dist

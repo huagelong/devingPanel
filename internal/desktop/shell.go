@@ -2,7 +2,6 @@ package desktop
 
 import (
 	"fmt"
-	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/command"
@@ -210,9 +209,7 @@ func (a *App) shellFooter() {
 		}).Style(muted, s.FontSize(12))
 		ui.Show(a.releaseRunning, func() { ui.Text(a.releaseRunningLabel).Style(muted) })
 		ui.Box().Style(s.Grow(1))
-		if version := mygo.App.Version(); version != "" {
-			ui.Text("v"+version).Style(muted, s.FontSize(12))
-		}
+		a.footerVersionControl()
 	})
 }
 

@@ -1,6 +1,10 @@
 {
   "name": "devingPanel",
   "identifier": "com.devinghub.devingpanel",
-  "version": "0.2.0",
-  "out": "build"
+  "version": "0.2.1",
+  "out": "build",
+  "updates": {
+    "publicKey": "KY7bFUcnDuG1wCr3VSSMp3ZzIsA+/EIj/jmH5aujpCI=",
+    "github": "huagelong/devingPanel"
+  }
 }

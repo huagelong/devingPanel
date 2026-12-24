@@ -79,6 +79,7 @@ type App struct {
 	scanFailures            map[string]time.Time
 	resourceInterval        *ui.Signal[int]
 	resourceIntervalUpdates chan int
+	updater                 updateState
 }
 
 func New(ctx context.Context) *App {
@@ -113,12 +114,14 @@ func New(ctx context.Context) *App {
 			count: ui.NewSignal("3"), message: ui.NewSignal(""), automatic: ui.NewSignal(false),
 			schedule: ui.NewSignal(localstate.CleanupSchedule{}),
 		},
+		updater: newUpdateState(),
 	}
 }
 
 func (a *App) Start(window *mygo.Window) {
 	a.window = window
 	window.OnClose(a.handleClose)
+	mygo.Updater.SetSource(a.updater.source)
 	a.screenLock.checking.Set(true)
 	a.watchScreenLock(window)
 	resize := func() {
@@ -171,6 +174,7 @@ func (a *App) loadSettings() {
 	retention, retentionErr := store.RetentionCount(ctx)
 	schedule, scheduleErr := store.CleanupSchedule(ctx)
 	resourceSeconds, _ := store.HostCollectionSeconds(ctx)
+	updaterPrefs := store.UpdaterSettings(ctx)
 	summaries := readProjectSummaries(entries)
 	adopted := false
 	mygo.RunOnMain(func() {
@@ -180,6 +184,8 @@ func (a *App) loadSettings() {
 		adopted = true
 		a.setScreenLock(lock, lockErr)
 		a.resourceInterval.Set(resourceSeconds)
+		a.updater.source.SetSource(updaterPrefs.Source)
+		a.updater.settings.Set(updaterPrefs)
 		a.english.Set(language == "en")
 		a.themeMode.Set(themeMode)
 		a.updateTheme()
@@ -214,6 +220,7 @@ func (a *App) loadSettings() {
 		mygo.RunOnMain(func() { a.scanFailures = failures; a.resourceScanGeneration.Set(a.resourceScanGeneration.Peek() + 1) })
 	})
 	a.watchAutomaticCleanup()
+	a.watchUpdates()
 }
 
 func (a *App) settingsLoadFailed() {
@@ -335,6 +342,7 @@ func (a *App) workspaceView() {
 	})
 	openQuickJump := a.shellToolbar()
 	a.confirmationDialog()
+	a.renderUpdateDialog()
 	ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Align(s.Stretch), s.Justify(s.Start)).Children(func() {
 		ui.Show(func() bool { return !a.compact.Get() }, func() { a.navigation(false, openQuickJump) })
 		ui.Show(func() bool { return !a.resources.temporary.Get() && !a.collapsed.Get() }, func() { a.resourcePane(false) })
@@ -600,6 +608,7 @@ const (
 	settingsEnvironment = 4
 	settingsSecurity    = 5
 	settingsMCP         = 6
+	settingsUpdates     = 7
 )
 
 func (a *App) databaseLocation() {

@@ -103,6 +103,9 @@ func (a *App) lockScreen() {
 	a.containerLog.Set(nil)
 	a.release.openReleaseLog.Set(0)
 	a.menuOpen.Set(false)
+	if a.updater.dialogOpen.Peek() && a.updater.dialogMode.Peek() != updateDialogInstalling {
+		a.updater.dialogOpen.Set(false)
+	}
 	a.feedback.Set(nil)
 	a.projects.message.Set(projectNoMessage)
 	a.screenLock.locked.Set(true)
@@ -164,6 +167,7 @@ func (a *App) unlockForm() {
 				if a.screenLock.config.Peek() == config {
 					a.screenLock.started = time.Now()
 					a.screenLock.locked.Set(false)
+					a.resumePendingUpdateDialog()
 				}
 			})
 		}()
