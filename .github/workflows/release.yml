@@ -1,0 +1,224 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify version and tag
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Read version and verify tag
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(jq -r '.version // empty' mygo.json)"
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            test "$GITHUB_REF_NAME" = "v$version"
+            git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+            git merge-base --is-ancestor HEAD refs/remotes/origin/main
+          fi
+
+  build-windows:
+    name: Build Windows packages
+    needs: verify
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: go test -count=1 ./...
+      - run: go vet ./...
+      - name: Build Windows targets
+        run: go tool mygo build -platform windows/amd64,windows/arm64 -o build/release
+      - name: Package and verify Windows artifacts
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $expected = @()
+          foreach ($arch in @('amd64', 'arm64')) {
+            $srcDir = "build/release/windows-$arch"
+            $installerName = "devingpanel-setup-$env:VERSION-$arch.exe"
+            $installerPath = Join-Path $srcDir $installerName
+            if (-not (Test-Path $installerPath) -or (Get-Item $installerPath).Length -le 0) {
+              throw "Missing or empty installer: $installerPath"
+            }
+            Copy-Item $installerPath -Destination "dist/$installerName"
+            $expected += "dist/$installerName"
+
+            $stageDir = Join-Path ([System.IO.Path]::GetTempPath()) "devingpanel-portable-$arch-$([guid]::NewGuid().ToString('N'))"
+            New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+            try {
+              Get-ChildItem -Path $srcDir -Force | Where-Object {
+                $_.Name -ne $installerName -and $_.Name -ne '.mygo-files'
+              } | ForEach-Object {
+                Copy-Item $_.FullName -Destination $stageDir -Recurse
+              }
+              $zipPath = "dist/devingpanel-$env:VERSION-windows-$arch-portable.zip"
+              Compress-Archive -Path (Join-Path $stageDir '*') -DestinationPath $zipPath -CompressionLevel Optimal
+              if (-not (Test-Path $zipPath) -or (Get-Item $zipPath).Length -le 0) {
+                throw "Missing or empty portable zip: $zipPath"
+              }
+              $expected += $zipPath
+            } finally {
+              Remove-Item $stageDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+          }
+          if ($expected.Count -ne 4) {
+            throw "Expected 4 Windows artifacts, got $($expected.Count)"
+          }
+          Get-ChildItem dist | Format-Table Name, Length
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  build-macos:
+    name: Build macOS packages
+    needs: verify
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Build macOS targets
+        run: go tool mygo build -platform darwin/amd64,darwin/arm64 -o build/release
+      - name: Verify and stage macOS artifacts
+        shell: bash
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for arch in amd64 arm64; do
+            dmg="build/release/darwin-${arch}/devingpanel-${VERSION}-${arch}.dmg"
+            test -s "$dmg"
+            cp "$dmg" dist/
+          done
+          ls -lh dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  build-linux:
+    name: Build Linux packages
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Build Linux targets
+        run: go tool mygo build -platform linux/amd64,linux/arm64 -o build/release
+      - name: Verify and stage Linux artifacts
+        shell: bash
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for arch in amd64 arm64; do
+            if [ "$arch" = "amd64" ]; then
+              rpm_arch="x86_64"
+            else
+              rpm_arch="aarch64"
+            fi
+            deb="build/release/linux-${arch}/devingpanel_${VERSION}_${arch}.deb"
+            rpm="build/release/linux-${arch}/devingpanel-${VERSION}-1.${rpm_arch}.rpm"
+            tarball="build/release/linux-${arch}/devingpanel-${VERSION}-linux-${arch}.tar.gz"
+            test -s "$deb"
+            test -s "$rpm"
+            test -s "$tarball"
+            package_root=$(mktemp -d)
+            dpkg-deb -x "$deb" "$package_root"
+            test -x "$package_root/opt/devingpanel/devingpanel"
+            rm -rf "$package_root"
+            cp "$deb" "$rpm" "$tarball" dist/
+          done
+          ls -lh dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [verify, build-windows, build-macos, build-linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: Verify release files and generate checksums
+        shell: bash
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          expected=(
+            "devingpanel-setup-${VERSION}-amd64.exe"
+            "devingpanel-setup-${VERSION}-arm64.exe"
+            "devingpanel-${VERSION}-windows-amd64-portable.zip"
+            "devingpanel-${VERSION}-windows-arm64-portable.zip"
+            "devingpanel-${VERSION}-amd64.dmg"
+            "devingpanel-${VERSION}-arm64.dmg"
+            "devingpanel_${VERSION}_amd64.deb"
+            "devingpanel_${VERSION}_arm64.deb"
+            "devingpanel-${VERSION}-1.x86_64.rpm"
+            "devingpanel-${VERSION}-1.aarch64.rpm"
+            "devingpanel-${VERSION}-linux-amd64.tar.gz"
+            "devingpanel-${VERSION}-linux-arm64.tar.gz"
+          )
+          for file in "${expected[@]}"; do
+            test -s "dist/${file}"
+          done
+          test "$(find dist -maxdepth 1 -type f | wc -l)" -eq 12
+          (cd dist && sha256sum "${expected[@]}") > SHA256SUMS.txt
+          mv SHA256SUMS.txt dist/SHA256SUMS.txt
+          cat dist/SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          fail_on_unmatched_files: true
+          generate_release_notes: true
