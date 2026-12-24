@@ -656,6 +656,48 @@ func formatBytes(bytes int64) string {
 	}
 }
 
+func (a *App) hasAvailableUpdate() bool {
+	info := a.updater.available.Get()
+	return info != nil && info.Version != a.updater.settings.Get().SkippedVersion
+}
+
+func (a *App) sidebarUpdateButton(drawer bool) {
+	_ = drawer
+	label := func() string {
+		if a.hasAvailableUpdate() {
+			return fmt.Sprintf(a.t("有新版本 v%s，点击更新", "Update v%s available"), a.updater.available.Get().Version)
+		}
+		if a.updater.checking.Get() {
+			return a.t("正在检查更新…", "Checking for updates…")
+		}
+		return a.t("检查更新", "Check for updates")
+	}
+	ui.ButtonBase().Label(label).Tooltip(label).Style(ghostStyle, s.Width(36), s.Height(36), s.Padding(0), s.Dynamic(func() s.Attr {
+		if a.hasAvailableUpdate() {
+			color := a.historyResultColor("success")
+			return s.Of(
+				s.TextColor(color),
+				s.Background(color.Alpha(0.14)),
+				s.Hover(s.Background(color.Alpha(0.22))),
+				s.BorderWidth(1),
+				s.BorderColor(color.Alpha(0.35)),
+			)
+		}
+		return s.TextColor(s.Palette.TextMuted)
+	})).Disabled(func() bool {
+		return a.updater.checking.Get() || a.updater.dialogMode.Get() == updateDialogInstalling
+	}).OnClick(func() {
+		a.menuOpen.Set(false)
+		a.openUpdateDialog()
+	}).Children(func() {
+		ui.Icon(actionIcon("download")).Style(s.Width(19), s.Height(19))
+		ui.Show(a.hasAvailableUpdate, func() {
+			ui.Box().Style(s.Position(s.Absolute), s.Top(5), s.Right(5), s.Width(6), s.Height(6), s.Radius(3),
+				s.Background(func() s.Color { return a.historyResultColor("success") }))
+		})
+	})
+}
+
 func (a *App) footerVersionControl() {
 	version := a.currentAppVersion()
 	if version == "" || version == "0.0.0" {
@@ -666,18 +708,17 @@ func (a *App) footerVersionControl() {
 		}
 	}
 	ui.ButtonBase().Label(func() string {
-		if info := a.updater.available.Get(); info != nil && info.Version != a.updater.settings.Get().SkippedVersion {
-			return fmt.Sprintf(a.t("有更新 v%s", "Update v%s"), info.Version)
+		if a.hasAvailableUpdate() {
+			return fmt.Sprintf(a.t("有更新 v%s", "Update v%s"), a.updater.available.Get().Version)
 		}
 		return fmt.Sprintf(a.t("检查更新（v%s）", "Check for updates (v%s)"), version)
 	}).Tooltip(func() string {
 		return a.t("点击检查或查看应用更新", "Click to check or view app updates")
 	}).Style(ghostStyle, s.Height(24), s.Padding(0, 8), s.Gap(6)).OnClick(a.openUpdateDialog).Children(func() {
 		ui.Dynamic(func() {
-			info := a.updater.available.Get()
-			if info != nil && info.Version != a.updater.settings.Get().SkippedVersion {
+			if a.hasAvailableUpdate() {
 				ui.Icon(actionIcon("download")).Style(s.Width(13), s.Height(13), s.TextColor(a.linkColor()))
-				ui.Text(fmt.Sprintf(a.t("有更新 v%s", "Update v%s"), info.Version)).Style(s.FontSize(12), s.TextColor(a.linkColor()))
+				ui.Text(fmt.Sprintf(a.t("有更新 v%s", "Update v%s"), a.updater.available.Get().Version)).Style(s.FontSize(12), s.TextColor(a.linkColor()))
 				return
 			}
 			ui.Text("v"+version).Style(muted, s.FontSize(12))

@@ -69,6 +69,7 @@ func (a *App) navigation(drawer bool, quickJump func()) {
 				if drawer {
 					iconControl(func() *ui.SVG { return shellIcons["search"] }, func() string { return a.t("快速跳转", "Quick jump") }, quickJump).Style(muted)
 				}
+				a.sidebarUpdateButton(drawer)
 			}
 			ui.ButtonBase().Label(label).Tooltip(label).Style(ghostStyle, s.Width(36), s.Height(36), s.Padding(0), a.resourceSelection(func() bool { return a.page.Get() == dest }, s.Palette.TextMuted)).OnClick(func() {
 				a.navigate(dest)
@@ -505,7 +506,7 @@ type settingsItem struct {
 
 func (a *App) settingsSections() []settingsItem {
 	return []settingsItem{
-		{"发布保留策略", "Release retention", "box", a.retentionPanel}, {"外观", "Appearance", "sun", a.appearanceSettings},
+		{"发布保留策略", "Release retention", "box", a.retentionPanel}, {"外观与窗口", "Appearance & Window", "sun", a.appearanceSettings},
 		{"镜像仓库", "Image registry", "server", a.registrySettings}, {"备份与恢复", "Backup and restore", "box", a.backupSettings},
 		{"本地环境", "Local environment", "settings", a.localEnvironmentSettings}, {"安全", "Security", "lock", a.securitySettings},
 		{"MCP", "MCP", "server", a.mcpSettings},

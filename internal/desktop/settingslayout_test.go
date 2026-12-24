@@ -24,7 +24,7 @@ func TestSettingsCategoryLayout(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := tester.Click("外观"); err != nil {
+			if err := tester.Click("外观与窗口"); err != nil {
 				t.Fatal(err)
 			}
 			if a.settingsSection.Get() != 1 {

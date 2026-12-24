@@ -80,6 +80,7 @@ type App struct {
 	resourceInterval        *ui.Signal[int]
 	resourceIntervalUpdates chan int
 	updater                 updateState
+	windowBehavior          windowBehaviorState
 }
 
 func New(ctx context.Context) *App {
@@ -114,7 +115,8 @@ func New(ctx context.Context) *App {
 			count: ui.NewSignal("3"), message: ui.NewSignal(""), automatic: ui.NewSignal(false),
 			schedule: ui.NewSignal(localstate.CleanupSchedule{}),
 		},
-		updater: newUpdateState(),
+		updater:        newUpdateState(),
+		windowBehavior: newWindowBehaviorState(),
 	}
 }
 
@@ -175,6 +177,7 @@ func (a *App) loadSettings() {
 	schedule, scheduleErr := store.CleanupSchedule(ctx)
 	resourceSeconds, _ := store.HostCollectionSeconds(ctx)
 	updaterPrefs := store.UpdaterSettings(ctx)
+	windowPrefs := store.WindowBehavior(ctx)
 	summaries := readProjectSummaries(entries)
 	adopted := false
 	mygo.RunOnMain(func() {
@@ -187,6 +190,7 @@ func (a *App) loadSettings() {
 		a.updater.source.SetSource(updaterPrefs.Source)
 		a.updater.settings.Set(updaterPrefs)
 		a.english.Set(language == "en")
+		a.applyWindowBehavior(windowPrefs)
 		a.themeMode.Set(themeMode)
 		a.updateTheme()
 		a.dataStatus.Set("ready")
@@ -230,6 +234,7 @@ func (a *App) settingsLoadFailed() {
 }
 
 func (a *App) Close() {
+	a.cleanupWindowBehavior()
 	a.stopMCP()
 	if a.stopTheme != nil {
 		a.stopTheme()
@@ -240,6 +245,7 @@ func (a *App) Close() {
 		if err := a.store.SaveWorkspace(ctx, a.workspace()); err != nil {
 			log.Print(err)
 		}
+		a.flushWindowBehavior(ctx)
 		_ = a.store.Close()
 	}
 }
@@ -635,7 +641,7 @@ var settingsDivider = s.Of(s.Padding(0, 0, 16, 0), s.BorderWidth(0, 0, 1, 0), s.
 func (a *App) appearanceSettings() {
 	ui.Column().Style(panel, s.Padding(24), s.Gap(16)).Children(func() {
 		ui.Column().Style(s.Gap(4), settingsDivider).Children(func() {
-			ui.Text(func() string { return a.t("外观", "Appearance") }).Style(section)
+			ui.Text(func() string { return a.t("外观与窗口", "Appearance & Window") }).Style(section)
 			ui.Text(func() string {
 				return a.t("也可在顶部栏切换主题。", "You can also switch themes from the toolbar.")
 			}).Style(muted)
@@ -672,6 +678,7 @@ func (a *App) appearanceSettings() {
 				return a.t("语言仅影响界面；项目数据和日志保持原文。", "Language applies to the interface. Project data and logs keep their original text.")
 			}).Style(muted)
 		})
+		a.windowBehaviorSettings()
 		ui.DynamicOn(a.dataStatus.Get, func(state string) {
 			switch state {
 			case "loading":
@@ -726,6 +733,7 @@ func (a *App) setLanguage(value string) {
 				return
 			}
 			a.english.Set(value == "en")
+			a.refreshTrayMenu()
 			a.dataStatus.Set("ready")
 			a.notify(a.t("语言设置已保存。", "Language setting saved."), true)
 		})

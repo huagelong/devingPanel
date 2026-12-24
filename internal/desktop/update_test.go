@@ -368,6 +368,96 @@ func TestUpdateSettingsAndFooterAndScreenLock(t *testing.T) {
 	}
 }
 
+func TestSidebarUpdateButtonStatesAndClick(t *testing.T) {
+	t.Run("wide light and dark states", func(t *testing.T) {
+		app, _, queue := newUpdateTestApp(t)
+		app.page.Set(settings)
+		app.settingsSection.Set(settingsUpdates)
+		var checks atomic.Int32
+		app.updater.checkFn = func(context.Context, *updater.DualSource, string) (*updater.Info, error) {
+			checks.Add(1)
+			return sampleUpdateInfo(true), nil
+		}
+
+		tester := ui.NewTester(app.View, 1200, 720)
+		defer tester.Close()
+		tester.Frame()
+		tester.Advance(200 * time.Millisecond)
+
+		captureDesktopLayout(t, tester, "sidebar-update-idle-1200.png")
+		if err := tester.Click("检查更新"); err != nil {
+			t.Fatalf("idle sidebar update button click failed: %v", err)
+		}
+		waitUntil(t, queue, func() bool { return !app.updater.checking.Get() })
+		tester.Frame()
+		tester.Advance(200 * time.Millisecond)
+		if checks.Load() != 1 || !app.updater.dialogOpen.Get() {
+			t.Fatalf("expected check to run and open dialog: checks=%d open=%v", checks.Load(), app.updater.dialogOpen.Get())
+		}
+
+		// Close dialog and verify highlighted button sits above Settings.
+		app.updater.dialogOpen.Set(false)
+		tester.Frame()
+		tester.Advance(200 * time.Millisecond)
+		captureDesktopLayout(t, tester, "sidebar-update-highlight-1200.png")
+		updateBounds, hasUpdate := tester.Find("有新版本 v0.3.0，点击更新")
+		settingsBounds, hasSettings := tester.Find("设置")
+		if !hasUpdate || !hasSettings || updateBounds.Y >= settingsBounds.Y {
+			t.Fatalf("expected highlighted update button above Settings: update=%v settings=%v", updateBounds, settingsBounds)
+		}
+
+		// Dark theme screenshot for contrast check against active Settings icon.
+		app.theme.Set(desktopTheme(true))
+		tester.Frame()
+		tester.Advance(200 * time.Millisecond)
+		captureDesktopLayout(t, tester, "sidebar-update-highlight-dark-1200.png")
+
+		// Clicking highlighted button opens dialog without re-running check.
+		if err := tester.Click("有新版本 v0.3.0，点击更新"); err != nil {
+			t.Fatalf("highlighted update button click failed: %v", err)
+		}
+		if checks.Load() != 1 || !app.updater.dialogOpen.Get() {
+			t.Fatalf("highlighted click should open dialog directly: checks=%d open=%v", checks.Load(), app.updater.dialogOpen.Get())
+		}
+
+		// Skipping the version returns sidebar button to idle state.
+		app.skipAvailableUpdate()
+		tester.Frame()
+		if _, stillHighlighted := tester.Find("有新版本 v0.3.0，点击更新"); stillHighlighted {
+			t.Fatal("skipped version kept sidebar button highlighted")
+		}
+		if _, hasIdle := tester.Find("检查更新"); !hasIdle {
+			t.Fatal("sidebar button did not return to idle label after skip")
+		}
+	})
+
+	t.Run("narrow drawer shows highlighted update button", func(t *testing.T) {
+		app, _, _ := newUpdateTestApp(t)
+		app.page.Set(settings)
+		app.settingsSection.Set(settingsUpdates)
+		app.compact.Set(true)
+		app.updater.available.Set(sampleUpdateInfo(true))
+		app.menuOpen.Set(true)
+
+		tester := ui.NewTester(app.View, 390, 640)
+		defer tester.Close()
+		tester.Frame()
+		tester.Advance(300 * time.Millisecond)
+		captureDesktopLayout(t, tester, "sidebar-update-drawer-390.png")
+
+		bounds, ok := tester.Find("有新版本 v0.3.0，点击更新")
+		if !ok || bounds.X < 0 || bounds.Y < 0 || bounds.X+bounds.W > 390 || bounds.Y+bounds.H > 640 {
+			t.Fatalf("drawer update button missing or clipped: %v", bounds)
+		}
+		if err := tester.Click("有新版本 v0.3.0，点击更新"); err != nil {
+			t.Fatalf("drawer update button click failed: %v", err)
+		}
+		if app.menuOpen.Get() || !app.updater.dialogOpen.Get() {
+			t.Fatalf("drawer click should close drawer and open update dialog: menu=%v dialog=%v", app.menuOpen.Get(), app.updater.dialogOpen.Get())
+		}
+	})
+}
+
 func waitUntil(t *testing.T, queue *testMainQueue, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)

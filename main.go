@@ -33,6 +33,18 @@ func main() {
 		window.Show()
 		window.Focus()
 	})
+	mygo.App.OnActivate(func(hasVisibleWindows bool) {
+		if !hasVisibleWindows {
+			app.ShowWindow()
+		}
+	})
+	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
+		if e.SessionEnding {
+			app.BeginForceQuit()
+		} else {
+			app.RequestQuit()
+		}
+	})
 	mygo.App.OnWindowAllClosed(mygo.App.Quit)
 	mygo.App.WhenReady(func() {
 		window = mygo.NewWindow(mygo.WindowOptions{
@@ -47,6 +59,7 @@ func main() {
 			log.Printf("set window icon: %v", err)
 		}
 		window.OnClosed(func() { window = nil; mygo.App.Quit() })
+		app.SetIcon(appIcon)
 		app.Start(window)
 	})
 	if err := mygo.App.Run(); err != nil {

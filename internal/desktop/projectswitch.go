@@ -32,8 +32,16 @@ func (a *App) leaveProject(next func()) {
 }
 
 func (a *App) handleClose(event *mygo.CloseEvent) {
-	if a.updater.relaunching {
+	quitRequested := a.windowBehavior.quitRequested
+	a.windowBehavior.quitRequested = false
+	if a.updater.relaunching || a.windowBehavior.forceQuit {
 		return
+	}
+	if a.windowBehavior.settings.Peek().MinimizeToTray && !quitRequested {
+		if a.hideToTray() {
+			event.PreventDefault()
+			return
+		}
 	}
 	editor := a.projects.editor.Peek()
 	unsaved := editor != nil && (editor.record.ID == 0 || editor.dirty())
