@@ -2,6 +2,21 @@
 
 All notable changes to devingPanel are documented in this file.
 
+## 0.2.4
+
+### 新功能
+
+- 项目支持按发布方式自动定位固定配置文件（`devingpanel.docker.yaml` / `devingpanel.direct.yaml` / `devingpanel.mixed.yaml`，兼容读取 `devingpanel.yaml`），同一目录支持多环境主机分组独立配置并在发布页切换。
+- 项目编辑页重构为「基本信息 / 构建配置 / 发布历史」三页签，右侧提供可点击的「发布就绪清单」；内联 Compose 文件至「构建配置」，混合发布将 Docker Compose（镜像构建 + Compose 文件）合并为可排序、可折叠/删除的统一卡片。
+- 部署环境跟随主机分组管理：在「基本信息」或「发布就绪清单」点击分组「编辑」弹框维护该分组共用的环境变量，选中分组即自动包含组内全部主机；「选择主机分组」弹窗支持搜索、批量勾选与「只看已选」。
+- 直传组件新增 3 项运行能力：持久化目录（`persist`，自动软链至 `<部署目录>/shared/` 并设运行账号属主，同时设置 `HOME`）、启动前命令（`pre_start`，写入 systemd `ExecStartPre=`，支持 `-` 忽略失败）以及 `custom` 组件可选运行时与参数（支持 Python/PHP 等脚本服务）。
+
+### 优化与修复
+
+- 组件「本机构建命令」升级为固定高度可滚动多行文本域，「测试构建」改为弹窗实时流式展示完整日志（移除 64 KiB 截断，支持终止、复制和清空）。
+- 修复 Windows 打包版（`<activeCodePage>UTF-8</activeCodePage>`）下子进程 GBK 中文日志乱码，按行独立解码 UTF-8 与系统 OEM 代码页。
+- 完善「注入环境变量（可选）」说明文案，修复折行重叠与发布确认页「本次发布到 N 台主机 / 预检通过 / 调整目标」对齐问题。
+
 ## 0.2.3
 
 ### 优化与修复
