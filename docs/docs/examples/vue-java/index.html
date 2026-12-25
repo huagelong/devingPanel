@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="generator" content="Docusaurus v3.10.2">
 <title data-rh="true">同时发布 Vue 网站和 Java 接口 | devingPanel</title><meta data-rh="true" name="viewport" content="width=device-width,initial-scale=1"><meta data-rh="true" name="twitter:card" content="summary_large_image"><meta data-rh="true" property="og:url" content="https://devingpanel.devinghub.com/docs/examples/vue-java/"><meta data-rh="true" property="og:locale" content="zh_Hans"><meta data-rh="true" name="docusaurus_locale" content="zh-Hans"><meta data-rh="true" name="docsearch:language" content="zh-Hans"><meta data-rh="true" name="docusaurus_version" content="current"><meta data-rh="true" name="docusaurus_tag" content="docs-default-current"><meta data-rh="true" name="docsearch:version" content="current"><meta data-rh="true" name="docsearch:docusaurus_tag" content="docs-default-current"><meta data-rh="true" property="og:title" content="同时发布 Vue 网站和 Java 接口 | devingPanel"><meta data-rh="true" name="description" content="假设已有两个能独立构建的子项目。浏览器请求 /api/orders 时，Nginx 把请求转给同机的 Java 服务。直接打开 /orders 时，Nginx 返回 Vue 首页，再由前端路由显示订单页面。"><meta data-rh="true" property="og:description" content="假设已有两个能独立构建的子项目。浏览器请求 /api/orders 时，Nginx 把请求转给同机的 Java 服务。直接打开 /orders 时，Nginx 返回 Vue 首页，再由前端路由显示订单页面。"><link data-rh="true" rel="icon" href="/icon.png"><link data-rh="true" rel="canonical" href="https://devingpanel.devinghub.com/docs/examples/vue-java/"><link data-rh="true" rel="alternate" href="https://devingpanel.devinghub.com/docs/examples/vue-java/" hreflang="zh-Hans"><link data-rh="true" rel="alternate" href="https://devingpanel.devinghub.com/docs/examples/vue-java/" hreflang="x-default"><script data-rh="true" type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Vue、Java 与 Nginx","item":"https://devingpanel.devinghub.com/docs/examples/vue-java"}]}</script><link rel="stylesheet" href="/assets/css/styles.7e5ce657.css">
-<script src="/assets/js/runtime~main.1daa8b3c.js" defer="defer"></script>
+<script src="/assets/js/runtime~main.929f79ab.js" defer="defer"></script>
 <script src="/assets/js/main.35a6cd31.js" defer="defer"></script>
 </head>
 <body>
@@ -23,7 +23,7 @@
 <h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="3-先发布再接入站点">3. 先发布，再接入站点<a href="#3-先发布再接入站点" class="hash-link" aria-label="3. 先发布，再接入站点的直接链接" title="3. 先发布，再接入站点的直接链接" translate="no">​</a></h2>
 <ol>
 <li class="">在面板导入 <code>store</code>，分别测试构建。确认能找到 <code>backend/target/store.jar</code> 和 <code>frontend/dist/index.html</code>。</li>
-<li class="">保存目标主机绑定。选择 <code>api</code> 和 <code>web</code>，预检后核对命令。只有 <code>api</code> 提供 systemd 服务文件。开始发布后，接口通过检查才会切换网站。</li>
+<li class="">在「基本信息 → 部署主机分组」勾选测试机所在的命名分组。选择 <code>api</code> 和 <code>web</code>，预检后核对命令。只有 <code>api</code> 提供 systemd 服务文件。开始发布后，接口通过检查才会切换网站。</li>
 <li class="">在服务器运行 <code>curl -fsS http://127.0.0.1:8080/api/health</code> 和 <code>test -r /opt/apps/shop/store-web/current/app/index.html &amp;&amp; echo OK</code>。确认接口和文件各自可用后，再配置 Nginx。</li>
 </ol>
 <h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="4-让-nginx-读取网站和转发接口">4. 让 Nginx 读取网站和转发接口<a href="#4-让-nginx-读取网站和转发接口" class="hash-link" aria-label="4. 让 Nginx 读取网站和转发接口的直接链接" title="4. 让 Nginx 读取网站和转发接口的直接链接" translate="no">​</a></h2>

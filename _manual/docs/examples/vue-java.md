@@ -47,7 +47,7 @@ components:
 ## 3. 先发布，再接入站点
 
 1. 在面板导入 `store`，分别测试构建。确认能找到 `backend/target/store.jar` 和 `frontend/dist/index.html`。
-2. 保存目标主机绑定。选择 `api` 和 `web`，预检后核对命令。只有 `api` 提供 systemd 服务文件。开始发布后，接口通过检查才会切换网站。
+2. 在「基本信息 → 部署主机分组」勾选测试机所在的命名分组。选择 `api` 和 `web`，预检后核对命令。只有 `api` 提供 systemd 服务文件。开始发布后，接口通过检查才会切换网站。
 3. 在服务器运行 `curl -fsS http://127.0.0.1:8080/api/health` 和 `test -r /opt/apps/shop/store-web/current/app/index.html && echo OK`。确认接口和文件各自可用后，再配置 Nginx。
 
 ## 4. 让 Nginx 读取网站和转发接口

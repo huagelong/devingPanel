@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="generator" content="Docusaurus v3.10.2">
 <title data-rh="true">添加主机与查看服务 | devingPanel</title><meta data-rh="true" name="viewport" content="width=device-width,initial-scale=1"><meta data-rh="true" name="twitter:card" content="summary_large_image"><meta data-rh="true" property="og:url" content="https://devingpanel.devinghub.com/docs/guide/hosts/"><meta data-rh="true" property="og:locale" content="zh_Hans"><meta data-rh="true" name="docusaurus_locale" content="zh-Hans"><meta data-rh="true" name="docsearch:language" content="zh-Hans"><meta data-rh="true" name="docusaurus_version" content="current"><meta data-rh="true" name="docusaurus_tag" content="docs-default-current"><meta data-rh="true" name="docsearch:version" content="current"><meta data-rh="true" name="docsearch:docusaurus_tag" content="docs-default-current"><meta data-rh="true" property="og:title" content="添加主机与查看服务 | devingPanel"><meta data-rh="true" name="description" content="主机列表里的一条记录对应一个服务器地址、端口和 SSH 登录账号。同一台机器有多个账号时，用别名区分，发布前再核对实际登录账号。"><meta data-rh="true" property="og:description" content="主机列表里的一条记录对应一个服务器地址、端口和 SSH 登录账号。同一台机器有多个账号时，用别名区分，发布前再核对实际登录账号。"><link data-rh="true" rel="icon" href="/icon.png"><link data-rh="true" rel="canonical" href="https://devingpanel.devinghub.com/docs/guide/hosts/"><link data-rh="true" rel="alternate" href="https://devingpanel.devinghub.com/docs/guide/hosts/" hreflang="zh-Hans"><link data-rh="true" rel="alternate" href="https://devingpanel.devinghub.com/docs/guide/hosts/" hreflang="x-default"><script data-rh="true" type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"添加主机与查看日志","item":"https://devingpanel.devinghub.com/docs/guide/hosts"}]}</script><link rel="stylesheet" href="/assets/css/styles.7e5ce657.css">
-<script src="/assets/js/runtime~main.1daa8b3c.js" defer="defer"></script>
+<script src="/assets/js/runtime~main.929f79ab.js" defer="defer"></script>
 <script src="/assets/js/main.35a6cd31.js" defer="defer"></script>
 </head>
 <body>
@@ -15,17 +15,17 @@
 <p>主机列表里的一条记录对应一个服务器地址、端口和 SSH 登录账号。同一台机器有多个账号时，用别名区分，发布前再核对实际登录账号。</p>
 <h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="需要准备什么">需要准备什么<a href="#需要准备什么" class="hash-link" aria-label="需要准备什么的直接链接" title="需要准备什么的直接链接" translate="no">​</a></h2>
 <p>可以先完成下方的连接测试，再打开远端终端按<a class="" href="/docs/guide/server-setup/">服务器准备指南</a>逐项检查。</p>
-<table><thead><tr><th>用途</th><th>在服务器上准备什么</th></tr></thead><tbody><tr><td>上传应用或网站</td><td>Linux、SSH 和 SFTP、Bash、GNU tar、sha256sum、readlink、realpath，以及部署目录的写权限</td></tr><tr><td>安装面板管理的后台服务</td><td>正在运行的 systemd、root SSH 登录账号、已存在的非 root 运行账号。部署目录及其已有上级目录由 root 拥有，组和其他用户不可写</td></tr><tr><td>启动 Java 或 Node.js 服务</td><td>兼容的运行时。用 <code>command -v java</code> 或 <code>command -v node</code> 查询实际路径</td></tr><tr><td>检查应用是否可用</td><td>HTTP 和 HTTPS 检查需要 curl，TCP 检查需要 Bash 和 timeout</td></tr><tr><td>部署容器</td><td>可用的 Docker 和 Compose，SSH 账号有操作 Docker 的权限</td></tr></tbody></table>
+<table><thead><tr><th>用途</th><th>在服务器上准备什么</th></tr></thead><tbody><tr><td>上传应用、网站或一次性任务</td><td>Linux、SSH 和 SFTP、Bash、GNU tar、sha256sum、readlink、realpath，以及部署目录的写权限（静态网站和无 systemd 一次性任务不需要 <code>root</code> 或 systemd；使用绝对路径运行时或钩子时须有可执行权限）</td></tr><tr><td>安装面板管理的后台服务</td><td>正在运行的 systemd、root SSH 登录账号、已存在的非 root 运行账号。部署目录及其已有上级目录由 root 拥有，组和其他用户不可写</td></tr><tr><td>启动 Java 或 Node.js 服务</td><td>兼容的运行时。用 <code>command -v java</code> 或 <code>command -v node</code> 查询实际路径</td></tr><tr><td>检查应用是否可用</td><td>HTTP 和 HTTPS 检查需要 curl，TCP 检查需要 Bash 和 timeout</td></tr><tr><td>部署容器</td><td>可用的 Docker 和 Compose，SSH 账号有操作 Docker 的权限</td></tr></tbody></table>
 <h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="ssh-登录账号和程序运行账号怎么填">SSH 登录账号和程序运行账号怎么填？<a href="#ssh-登录账号和程序运行账号怎么填" class="hash-link" aria-label="SSH 登录账号和程序运行账号怎么填？的直接链接" title="SSH 登录账号和程序运行账号怎么填？的直接链接" translate="no">​</a></h2>
 <p>以发布一个 Java 服务为例，安装服务和运行程序要用两个不同的账号。</p>
 <table><thead><tr><th>在哪里填</th><th>本例填什么</th><th>这个账号做什么</th></tr></thead><tbody><tr><td>「添加主机」中的 SSH 登录账号</td><td><code>root</code></td><td>上传文件，在 Linux 上安装和管理后台服务</td></tr><tr><td>「构建配置」中的「运行账号（须已存在）」</td><td><code>shop</code></td><td>系统服务管理器 systemd 用它启动程序，预览的服务文件中应有 <code>User=shop</code></td></tr></tbody></table>
 <p>发布 Java、Go、Node.js 或自定义常驻程序前，请管理员先<a class="" href="/docs/guide/server-setup/#2-%E5%87%86%E5%A4%87%E8%B4%A6%E5%8F%B7%E5%92%8C%E9%83%A8%E7%BD%B2%E7%9B%AE%E5%BD%95">创建普通账号并检查目录权限</a>。面板不会创建 <code>shop</code>。只上传静态文件时，SSH 账号有目录写权限即可。只发容器时，登录账号需要有操作 Docker 的权限。</p>
 <h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="添加并验证">添加并验证<a href="#添加并验证" class="hash-link" aria-label="添加并验证的直接链接" title="添加并验证的直接链接" translate="no">​</a></h2>
 <ol>
-<li class="">打开「主机 → 添加主机」，填写别名、地址、端口和登录账号，选择认证方式。使用跳板机时，先添加并验证每一跳。</li>
+<li class="">打开「主机 → 添加主机」，填写别名、地址、端口、登录账号和<strong>命名主机分组</strong>（项目通过分组绑定主机，不包含「默认（未分组）」），选择认证方式。使用跳板机时，先添加并验证每一跳。</li>
 <li class="">点「测试连接」。首次连接会显示主机指纹，即服务器身份的校验值。通过云控制台或管理员提供的独立记录核对，完全一致后再点「确认指纹并继续测试」。</li>
 <li class="">保存主机。打开详情，检查连接状态。需要核对实际账号和系统架构时，点「连接」，运行 <code>id -un</code> 和 <code>uname -m</code>。</li>
-<li class="">已有项目时，到<a class="" href="/docs/guide/projects/">项目的目标主机页</a>保存绑定。首次使用还没建项目，可以先回到<a class="" href="/docs/guide/quick-start/#2-%E5%9C%A8%E6%9C%AC%E6%9C%BA%E5%88%9B%E5%BB%BA%E4%B8%A4%E4%B8%AA%E6%96%87%E4%BB%B6">入门教程</a>。添加主机不会自动把它加入项目。</li>
+<li class="">已有项目时，到<a class="" href="/docs/guide/projects/">项目的「基本信息 → 部署主机分组」</a>勾选对应分组。首次使用还没建项目，可以先回到<a class="" href="/docs/guide/quick-start/#2-%E5%9C%A8%E6%9C%AC%E6%9C%BA%E5%88%9B%E5%BB%BA%E4%B8%A4%E4%B8%AA%E6%96%87%E4%BB%B6">入门教程</a>。添加主机不会自动把它加入项目（但主机所属分组已被项目选中时会自动同步）。</li>
 </ol>
 <p>指纹发生变化时，先核查服务器是否重装或更换密钥。无法确认原因时停止发布。SSH 正常但 Docker 未安装时，仍可发布纯应用或静态网站。</p>
 <h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="查看进程和日志">查看进程和日志<a href="#查看进程和日志" class="hash-link" aria-label="查看进程和日志的直接链接" title="查看进程和日志的直接链接" translate="no">​</a></h2>

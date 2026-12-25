@@ -44,7 +44,7 @@ B   api → gateway（Compose）→ worker → web
 | `worker` | 有可构建的 Go 主程序 | `dist/app` |
 | `frontend` | 有 npm 锁文件和 build 脚本 | `dist/index.html` |
 
-在根目录放一份完整的 `devingpanel.yaml`。只需要应用时，移除 `docker_index`、`builds` 和 `deploy` 三个顶层字段。
+在根目录放一份完整的 `devingpanel.mixed.yaml`（兼容旧版 `devingpanel.yaml`）。只需要应用时，在「构建配置」切换到「直接编译发布」（使用 `devingpanel.direct.yaml`）。混合发布中，Docker Compose（镜像构建与 Compose 文件）会合并为一张卡片，与编译组件排在同一有序列表中并支持「编辑 / 收起」。
 
 ```yaml
 version: 1
@@ -92,7 +92,7 @@ deploy:
 ## 第一次发到两台主机
 
 1. 确认两台机器架构相同，都具备[应用和容器所需的环境](hosts.md)。示例要求 `shop` 已存在、Java 位于 `/usr/bin/java`，8080 和 18080 端口可用。
-2. 导入 `shop`，逐个测试应用构建。绑定两台主机，把测试机 A 排在前面，点「保存本机绑定」。在项目「环境变量」中以项目通用范围分别保存 `API_PORT` 和 `APP_MODE`，值填 `8080` 和 `prod`。确认两台主机没有其他同名值覆盖它们。
+2. 导入 `shop`，逐个测试应用构建。确认两台主机都在同一个命名分组（如 `测试`）中，在「基本信息 → 部署主机分组」点「+ 添加主机分组」勾选该分组，再点分组行「编辑」打开「部署环境」弹框，分别保存 `API_PORT`（`8080`）和 `APP_MODE`（`prod`）。
 3. 打开「发布 → 执行」，选中四项。按上面的方式选主机和并行度，再点「完成调整」。
 4. 混合发布使用 SSH 直传。镜像必须有有效健康检查，Compose 中不能使用 `healthcheck.disable: true` 或 `test: ["NONE"]` 关闭检查。单独勾选 Compose 时沿用镜像传输设置。
 5. 预检通过后，按顺序检查构建命令、部署目录和服务文件。确认命令可信，勾选「我信任构建命令并确认远端配置」，点「开始发布」。

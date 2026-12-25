@@ -13,9 +13,9 @@
 
 | 面板里的词 | 在这个例子中指什么 |
 | --- | --- |
-| 项目 | 本机的 `shop` 目录。根目录有一份 `devingpanel.yaml` |
-| 组件 | 可单独更新的一部分，例如接口 `api` 或网站 `web`。多项 Docker 服务由 Compose 一起更新 |
-| 绑定主机 | 把 A、B 加到项目的可选服务器列表并保存顺序。添加绑定不会部署 |
+| 项目 | 本机的 `shop` 目录，按发布方式对应 `devingpanel.docker.yaml`（兼容 `devingpanel.yaml`）、`devingpanel.direct.yaml` 或 `devingpanel.mixed.yaml` |
+| 组件 | 可单独更新的一部分，例如接口 `api`、网站 `web` 或一次性任务。多项 Docker 服务由 Compose 一起更新 |
+| 主机分组 | 在「项目 → 基本信息 → 部署主机分组」勾选命名分组，选中即包含该组全部主机。同一分组共用环境变量。添加分组不会部署 |
 | 构建命令 | 在电脑上运行的命令，例如 `mvn clean package` |
 | 产物 | 要传给服务器的文件或目录，例如 `target/shop.jar` |
 | 环境变量 | 服务启动时读取的值。可让两台服务器使用同一个 JAR，分别连接不同数据库 |
