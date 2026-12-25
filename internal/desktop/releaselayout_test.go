@@ -3,6 +3,7 @@ package desktop
 import (
 	"fmt"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -84,8 +85,8 @@ func TestReleaseProjectClickStartsChecksOnlyInExecution(t *testing.T) {
 	app.dataStatus.Set("ready")
 	app.docker.Set(dockerStatus{version: "test"})
 	app.projects.busy.Set(true)
-	first := projectSummary{Project: localstate.Project{ID: 1}, name: "shop"}
-	second := projectSummary{Project: localstate.Project{ID: 2}, name: "catalog"}
+	first := projectSummary{Project: localstate.Project{ID: 1, Directory: t.TempDir()}, name: "shop"}
+	second := projectSummary{Project: localstate.Project{ID: 2, Directory: t.TempDir()}, name: "catalog"}
 	app.projects.entries.Set([]projectSummary{first, second})
 	app.release.project.Set(first)
 	app.release.history.Set(true)
@@ -375,6 +376,53 @@ func TestReleaseResultTracksHealthAndUnverifiedHosts(t *testing.T) {
 			captureDesktopLayout(t, tester, fmt.Sprintf("release-dark-success-%d.png", width))
 			if err := tester.Click("准备下一次发布"); err != nil || app.release.active.Get() != nil || app.release.step.Get() != releaseProjectStep {
 				t.Fatalf("cannot return to the preview: %v", err)
+			}
+		})
+	}
+}
+
+func TestReleaseTargetHeaderAlignment(t *testing.T) {
+	for _, width := range []float32{1200, 390} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			app := New(t.Context())
+			app.compact.Set(width < 768)
+			host := localstate.Host{
+				ID:       1,
+				Name:     "node-1",
+				Endpoint: hostcheck.Endpoint{Address: "192.0.2.10", Port: 22, User: "deploy"},
+			}
+			app.release.targets.Set([]localstate.Host{host})
+			target := batchTarget{Host: host, Check: releaseCheck{phase: "ready", platform: "linux/amd64"}}
+			targets := []batchTarget{target}
+			review := &releaseReview{host: host, check: target.Check, batch: targets}
+
+			tester := ui.NewTester(func() {
+				app.releaseTargetFacts(targets, review)
+			}, width, 300)
+			defer tester.Close()
+			tester.Frame()
+
+			title, ok1 := tester.Find("本次发布到 1 台主机")
+			badge, ok2 := tester.Find("预检通过")
+			adjust, ok3 := tester.Find("调整目标")
+			if !ok1 || !ok2 || !ok3 {
+				t.Fatalf("missing header elements: title=%v badge=%v adjust=%v texts=%v", ok1, ok2, ok3, tester.Texts())
+			}
+			for name, rect := range map[string]ui.Rect{"title": title, "badge": badge, "adjust": adjust} {
+				if rect.X < 0 || rect.X+rect.W > width+1 {
+					t.Fatalf("%s out of bounds at width %.0f: %+v", name, width, rect)
+				}
+			}
+			if width >= 1200 {
+				if !(title.X < badge.X && badge.X < adjust.X) {
+					t.Fatalf("expected order title < badge < adjust: title=%+v badge=%+v adjust=%+v", title, badge, adjust)
+				}
+				titleCY := title.Y + title.H/2
+				badgeCY := badge.Y + badge.H/2
+				adjustCY := adjust.Y + adjust.H/2
+				if math.Abs(float64(badgeCY-titleCY)) > 3 || math.Abs(float64(badgeCY-adjustCY)) > 3 {
+					t.Fatalf("vertical centers misaligned: titleCY=%.1f badgeCY=%.1f adjustCY=%.1f", titleCY, badgeCY, adjustCY)
+				}
 			}
 		})
 	}

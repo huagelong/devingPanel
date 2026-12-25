@@ -54,4 +54,26 @@ func TestHostGroupLifecyclePreservesTargets(t *testing.T) {
 		t.Fatalf("deleted a populated group: %v", err)
 	}
 	must(store.DeleteHostGroup(ctx, "Empty"))
+
+	// 环境代号自动填充、显式设置、判重及重命名保留。
+	_, err = store.CreateHostGroup(ctx, "prod")
+	must(err)
+	codes, err := store.HostGroupEnvCodes(ctx)
+	must(err)
+	if codes["prod"] != "prod" {
+		t.Fatalf("expected auto env_code prod, got %+v", codes)
+	}
+	_, err = store.CreateHostGroup(ctx, "测试环境")
+	must(err)
+	if err := store.SetHostGroupEnvCode(ctx, "测试环境", "prod"); !errors.Is(err, ErrHostGroupEnvCode) {
+		t.Fatalf("expected duplicate env_code error, got %v", err)
+	}
+	must(store.SetHostGroupEnvCode(ctx, "测试环境", "test"))
+	_, err = store.RenameHostGroup(ctx, "测试环境", "QA 环境")
+	must(err)
+	codes, err = store.HostGroupEnvCodes(ctx)
+	must(err)
+	if codes["QA 环境"] != "test" {
+		t.Fatalf("rename dropped env_code: %+v", codes)
+	}
 }

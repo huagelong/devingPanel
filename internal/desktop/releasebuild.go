@@ -143,7 +143,7 @@ func refreshBuildInputs(parent context.Context, store *localstate.Store, project
 	if err != nil || !slices.Contains(targets, review.host.ID) || review.boundIDs != nil && !slices.Equal(targets, review.boundIDs) {
 		return projectconfig.Manifest{}, "target"
 	}
-	manifest, source, err := projectconfig.Load(project.Directory)
+	manifest, source, err := projectconfig.LoadFile(project.Directory, project.ManifestFile())
 	if err != nil || !bytes.Equal(source, review.source) {
 		return projectconfig.Manifest{}, "manifest-changed"
 	}

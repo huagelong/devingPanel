@@ -26,7 +26,7 @@ func (a *App) projectIssue(row dashboardProject) string {
 	switch {
 	case row.needsReview:
 		return a.t("恢复后待复核", "Review restored project")
-	case editor != nil && editor.record.ID == row.entry.ID && editor.dirty():
+	case editor != nil && editor.dirtyForProject(row.entry.ID):
 		return a.t("请先保存项目修改", "Save project changes first")
 	case row.entry.timedOut:
 		return a.t("读取超时，请打开项目重试", "Read timed out. Open the project to retry.")
@@ -44,7 +44,7 @@ type projectListStatus struct {
 	err      error
 }
 
-func checkProjectFiles(ctx context.Context, entries []projectSummary, load func(string) (string, bool)) {
+func checkProjectFiles(ctx context.Context, entries []projectSummary, load func(projectSummary) (string, bool)) {
 	jobs := make(chan int, len(entries))
 	for index, entry := range entries {
 		if time.Since(entry.checkedAt) >= time.Minute {
@@ -65,7 +65,7 @@ func checkProjectFiles(ctx context.Context, entries []projectSummary, load func(
 					return
 				}
 				row := &results[index]
-				row.name, row.valid = load(row.Directory)
+				row.name, row.valid = load(*row)
 				row.timedOut = false
 				row.checkedAt = time.Now()
 				completed <- index
@@ -112,8 +112,8 @@ func (a *App) watchProjectListStatus() *ui.Signal[*projectListStatus] {
 			defer done()
 			statuses, err := store.ProjectStatuses(ctx)
 			if err == nil {
-				checkProjectFiles(ctx, entries, func(directory string) (string, bool) {
-					manifest, _, loadErr := projectconfig.Load(directory)
+				checkProjectFiles(ctx, entries, func(entry projectSummary) (string, bool) {
+					manifest, _, loadErr := projectconfig.LoadFile(entry.Directory, entry.ManifestFile())
 					return manifest.Name, loadErr == nil
 				})
 			}
@@ -223,7 +223,11 @@ func (a *App) dashboardProjectRow(row dashboardProject) {
 				})
 				ui.Row().Style(s.Gap(8)).Children(func() {
 					ui.Text(func() string { return fmt.Sprintf(a.t("%d 台主机", "%d hosts"), row.targets) }).Style(muted, s.FontSize(12), s.NoShrink(true))
-					ui.Text(entry.Directory).Style(muted, s.FontSize(12), s.SingleLine(true), s.MinWidth(0)).TooltipTruncated()
+					pathText := entry.Directory
+					if cfg := projectConfigDisplay(entry.Project, false); cfg != "" {
+						pathText += " · " + cfg
+					}
+					ui.Text(pathText).Style(muted, s.FontSize(12), s.SingleLine(true), s.MinWidth(0)).TooltipTruncated()
 				})
 			})
 		})

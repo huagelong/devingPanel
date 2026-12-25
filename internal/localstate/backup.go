@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/plugins/sqlite"
+	"github.com/huagelong/devingPanel/internal/projectconfig"
 )
 
 var ErrBackupInvalid = errors.New("invalid configuration backup")
@@ -41,20 +42,23 @@ type BackupProject struct {
 	Scopes      []BackupKeyScope `json:"scopes,omitempty"`
 	ID          int64            `json:"id"`
 	Directory   string           `json:"directory"`
+	HostGroup   string           `json:"hostGroup,omitempty"`
+	ConfigFile  string           `json:"configFile,omitempty"`
 	Targets     []int64          `json:"targets"`
 	Environment []string         `json:"environment"`
 	BuildArgs   []string         `json:"buildArgs"`
 }
 
 type BackupConfig struct {
-	Version           int             `json:"version"`
-	Hosts             []BackupHost    `json:"hosts"`
-	Groups            []string        `json:"groups"`
-	Projects          []BackupProject `json:"projects"`
-	Keep              int             `json:"keep"`
-	CollectionSeconds int             `json:"collectionSeconds"`
-	AutoCleanup       bool            `json:"autoCleanup"`
-	Theme             string          `json:"theme"`
+	Version           int               `json:"version"`
+	Hosts             []BackupHost      `json:"hosts"`
+	Groups            []string          `json:"groups"`
+	GroupEnvCodes     map[string]string `json:"groupEnvCodes,omitempty"`
+	Projects          []BackupProject   `json:"projects"`
+	Keep              int               `json:"keep"`
+	CollectionSeconds int               `json:"collectionSeconds"`
+	AutoCleanup       bool              `json:"autoCleanup"`
+	Theme             string            `json:"theme"`
 }
 
 // BackupSnapshot reads only the fields that belong in a backup, in one SQLite snapshot.
@@ -64,7 +68,8 @@ func (s *Store) BackupSnapshot(ctx context.Context) (BackupConfig, error) {
 		'hosts',(SELECT json_group_array(json_object('id',id,'name',name,'address',address,'user',username,'port',port,
 			'group',host_group,'auth',auth,'proxyKind',proxy_kind,'proxyAddress',proxy_address,'proxyPort',proxy_port,'proxyUser',proxy_user,'jumpIDs',jump_ids)) FROM hosts),
 		'groups',(SELECT json_group_array(name) FROM host_groups),
-		'projects',(SELECT json_group_array(json_object('id',p.id,'directory',p.directory,
+		'groupEnvCodes',coalesce((SELECT json_group_object(name,env_code) FROM host_groups WHERE env_code<>''),json('{}')),
+		'projects',(SELECT json_group_array(json_object('id',p.id,'directory',p.directory,'hostGroup',p.host_group,'configFile',p.config_file,
 			'scopes',(SELECT json_group_array(json(value)) FROM (
 				SELECT CASE WHEN host_id=0 THEN json_object('name',name) ELSE json_object('name',name,'hostID',host_id) END AS value FROM project_environment WHERE project_id=p.id
 				AND (host_id=0 OR host_id IN (SELECT host_id FROM project_targets WHERE project_id=p.id))
@@ -105,6 +110,22 @@ func (b BackupConfig) Validate() error {
 		}
 		groups[group] = true
 	}
+	seenEnvCodes := map[string]bool{}
+	for group, rawCode := range b.GroupEnvCodes {
+		if group == "" || group == "未分组" || !groups[group] {
+			return ErrBackupInvalid
+		}
+		code, err := projectconfig.NormalizeEnvCode(rawCode)
+		if err != nil {
+			return ErrBackupInvalid
+		}
+		if code != "" {
+			if seenEnvCodes[code] {
+				return ErrBackupInvalid
+			}
+			seenEnvCodes[code] = true
+		}
+	}
 	hosts := make(map[int64]bool, len(b.Hosts))
 	endpoints := make(map[[3]string]bool, len(b.Hosts))
 	for _, host := range b.Hosts {
@@ -137,14 +158,21 @@ func (b BackupConfig) Validate() error {
 		}
 	}
 	projects := make(map[int64]bool, len(b.Projects))
-	paths := make(map[string]bool, len(b.Projects))
+	paths := make(map[[2]string]bool, len(b.Projects))
 	for _, project := range b.Projects {
-		path := filepath.Clean(project.Directory)
-		if project.ID <= 0 || projects[project.ID] || paths[path] || !validBackupText(project.Directory) ||
+		if _, err := projectconfig.NormalizeConfigFile(project.ConfigFile); err != nil {
+			return ErrBackupInvalid
+		}
+		hostGroup := canonicalHostGroup(project.HostGroup)
+		if hostGroup != "" && !groups[hostGroup] {
+			return ErrBackupInvalid
+		}
+		key := [2]string{strings.ToLower(filepath.Clean(project.Directory)), strings.ToLower(hostGroup)}
+		if project.ID <= 0 || projects[project.ID] || paths[key] || !validBackupText(project.Directory) ||
 			project.Targets == nil || project.Environment == nil || project.BuildArgs == nil {
 			return ErrBackupInvalid
 		}
-		projects[project.ID], paths[path] = true, true
+		projects[project.ID], paths[key] = true, true
 		seen := make(map[int64]bool, len(project.Targets))
 		for _, id := range project.Targets {
 			if !hosts[id] || seen[id] {
@@ -207,7 +235,13 @@ func (s *Store) RestoreBackup(ctx context.Context, backup BackupConfig) error {
 		statements = append(statements, sqlite.Statement{SQL: "DELETE FROM " + table})
 	}
 	for _, group := range backup.Groups {
-		statements = append(statements, sqlite.Statement{SQL: "INSERT INTO host_groups(name) VALUES (?)", Args: []any{group}})
+		envCode := ""
+		if backup.GroupEnvCodes != nil {
+			if code, err := projectconfig.NormalizeEnvCode(backup.GroupEnvCodes[group]); err == nil {
+				envCode = code
+			}
+		}
+		statements = append(statements, sqlite.Statement{SQL: "INSERT INTO host_groups(name, env_code) VALUES (?, ?)", Args: []any{group, envCode}})
 	}
 	for _, host := range backup.Hosts {
 		statements = append(statements, sqlite.Statement{
@@ -218,11 +252,15 @@ func (s *Store) RestoreBackup(ctx context.Context, backup BackupConfig) error {
 		})
 	}
 	for _, project := range backup.Projects {
+		configFile, err := projectconfig.NormalizeConfigFile(project.ConfigFile)
+		if err != nil {
+			return ErrBackupInvalid
+		}
 		environment, _ := json.Marshal(project.Environment)
 		arguments, _ := json.Marshal(project.BuildArgs)
 		scopes, _ := json.Marshal(append([]BackupKeyScope{}, project.Scopes...))
 		statements = append(statements,
-			sqlite.Statement{SQL: "INSERT INTO projects(id,directory) VALUES (?,?)", Args: []any{project.ID, project.Directory}},
+			sqlite.Statement{SQL: "INSERT INTO projects(id,directory,host_group,config_file) VALUES (?,?,?,?)", Args: []any{project.ID, project.Directory, canonicalHostGroup(project.HostGroup), configFile}},
 			sqlite.Statement{SQL: "INSERT INTO project_restore_review(project_id) VALUES (?)", Args: []any{project.ID}},
 			sqlite.Statement{SQL: "INSERT INTO project_restore_keys(project_id,environment,build_args) VALUES (?,?,?)", Args: []any{project.ID, string(environment), string(arguments)}},
 			sqlite.Statement{SQL: "INSERT INTO project_restore_scopes(project_id,scopes) VALUES (?,?)", Args: []any{project.ID, string(scopes)}},

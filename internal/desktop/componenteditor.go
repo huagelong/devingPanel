@@ -1,13 +1,17 @@
 package desktop
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 
+	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/huagelong/devingPanel/internal/projectconfig"
@@ -19,6 +23,10 @@ type componentInput struct {
 	Name, Workdir, Command, Output, Directory *ui.Signal[string]
 	Unit, User, Runtime, Entry, Options, Args *ui.Signal[string]
 	Environment, Health, Timeout              *ui.Signal[string]
+	Persist, PreStart                         *ui.Signal[string]
+	advancedOpen                              *ui.Signal[bool]
+	testStatus, testSummary, testLog          *ui.Signal[string]
+	testCancel                                context.CancelFunc
 }
 
 var validUnitPrefix = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{0,95}$`)
@@ -31,6 +39,17 @@ func applicationPrefix(name, directory string) string {
 	return fmt.Sprintf("project-%x", digest[:6])
 }
 
+func parsePreStartLines(raw string) []string {
+	var lines []string
+	normalized := strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(raw)
+	for line := range strings.SplitSeq(normalized, "\n") {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			lines = append(lines, trimmed)
+		}
+	}
+	return lines
+}
+
 func componentInputs(items []projectconfig.Component) []*componentInput {
 	var rows []*componentInput
 	for _, c := range items {
@@ -40,7 +59,13 @@ func componentInputs(items []projectconfig.Component) []*componentInput {
 			Directory: ui.NewSignal(c.Directory), Unit: ui.NewSignal(c.Unit), User: ui.NewSignal(c.User),
 			Runtime: ui.NewSignal(c.Runtime), Entry: ui.NewSignal(c.Entry), Options: ui.NewSignal(c.Options),
 			Args: ui.NewSignal(c.Args), Environment: ui.NewSignal(c.Environment), Health: ui.NewSignal(c.Health),
-			Timeout: ui.NewSignal(c.Timeout),
+			Timeout:      ui.NewSignal(c.Timeout),
+			Persist:      ui.NewSignal(c.Persist),
+			PreStart:     ui.NewSignal(strings.Join(c.PreStart, "\n")),
+			advancedOpen: ui.NewSignal(c.Persist != "" || len(c.PreStart) > 0),
+			testStatus:   ui.NewSignal(""),
+			testSummary:  ui.NewSignal(""),
+			testLog:      ui.NewSignal(""),
 		})
 	}
 	return rows
@@ -52,12 +77,14 @@ func (row *componentInput) value() projectconfig.Component {
 		Command: row.Command.Get(), Output: row.Output.Get(), Directory: row.Directory.Get(),
 		Unit: row.Unit.Get(), User: row.User.Get(), Runtime: row.Runtime.Get(),
 		Entry: row.Entry.Get(), Options: row.Options.Get(), Args: row.Args.Get(),
-		Environment: row.Environment.Get(), Health: row.Health.Get(), Timeout: row.Timeout.Get(),
+		Environment: row.Environment.Get(), Persist: strings.TrimSpace(row.Persist.Get()),
+		PreStart: parsePreStartLines(row.PreStart.Get()),
+		Health:   row.Health.Get(), Timeout: row.Timeout.Get(),
 	}
 }
 
 func (e *projectEditor) componentChanges() bool {
-	return e.dockerIndex.Get() != e.manifest.DockerIndex || !slices.EqualFunc(e.components.Get(), e.manifest.Components, func(row *componentInput, c projectconfig.Component) bool { return row.value() == c })
+	return e.dockerIndex.Get() != e.manifest.DockerIndex || !slices.EqualFunc(e.components.Get(), e.manifest.Components, func(row *componentInput, c projectconfig.Component) bool { return row.value().Equal(c) })
 }
 
 func (e *projectEditor) applyComponents(m *projectconfig.Manifest) {
@@ -105,6 +132,113 @@ func newApplication(kind string) projectconfig.Component {
 	return c
 }
 
+func (a *App) buildCommandField(value *ui.Signal[string], zh, en string) {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(6), s.MinWidth(0)).Children(func() {
+		label := func() string { return a.t(zh, en) }
+		ui.Text(label)
+		ui.TextArea(value).Label(label).Disabled(a.projectChangesBlocked).
+			Style(controlMotion, s.Width(s.Fill), s.Height(104), s.NoShrink(true), s.Padding(8, 10), s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.TextMuted), s.Focused(s.BorderColor(s.Palette.Focus)), s.Radius(6), s.Font("monospace"), s.FontSize(13))
+		ui.Text(func() string {
+			return a.t("长命令自动折行显示；多步命令请用 && 连接（不含换行符）。", "Long commands wrap automatically. Chain steps with && on one line.")
+		}).Style(muted, s.FontSize(12))
+	})
+}
+
+func (a *App) componentTestLogDialog() {
+	ui.DialogFor(a.projects.testLogDialog, func(row *componentInput, body ui.Element) {
+		closeDialog := func() { a.projects.testLogDialog.Set(nil) }
+		a.renderDialog(body, dialogLayout{
+			terminal:    true,
+			title:       func() string { return a.t("测试构建日志", "Test build logs") + " · " + row.Name.Get() },
+			cancelLabel: func() string { return a.t("关闭", "Close") },
+			close:       closeDialog,
+			summary: func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
+					ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.NoShrink(true), s.Background(func() s.Color {
+						switch row.testStatus.Get() {
+						case "success":
+							return s.Palette.Success
+						case "error":
+							return s.Palette.Danger
+						default:
+							return s.Palette.Warning
+						}
+					}))
+					ui.Text(row.testSummary.Get).Style(s.FontWeight(s.Medium), s.FontSize(13), s.Grow(1), s.MinWidth(0), s.BreakAll(true))
+				})
+			},
+			content: func() {
+				ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(12, 14), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6)).Children(func() {
+					ui.Text(func() string {
+						text := row.testLog.Get()
+						if text == "" && row.testStatus.Get() == "running" {
+							return a.t("等待输出…", "Waiting for output…")
+						}
+						return text
+					}).Style(s.Font("monospace"), s.FontSize(12), s.BreakAll(true))
+				})
+			},
+			actions: func() {
+				ui.Show(func() bool { return row.testStatus.Get() == "running" }, func() {
+					a.namedAction(ui.Button(""), "close", func() string { return a.t("终止", "Stop") }).
+						OnClick(func() {
+							if row.testCancel != nil {
+								row.testCancel()
+							}
+						})
+				}, func() {
+					ui.Show(func() bool { return row.testLog.Get() != "" }, func() {
+						ui.Button(func() string { return a.t("复制日志", "Copy logs") }).
+							OnClick(func() {
+								if err := mygo.Clipboard.Write(transfer.TextData(row.testLog.Peek())); err != nil {
+									a.notify(a.t("无法复制日志，请检查剪贴板。", "Could not copy logs. Check the clipboard."), false)
+									return
+								}
+								a.notify(a.t("已复制测试日志。", "Test log copied."), true)
+							})
+					})
+					ui.Button(func() string { return a.t("清空", "Clear") }).
+						OnClick(func() {
+							row.testStatus.Set("")
+							row.testSummary.Set("")
+							row.testLog.Set("")
+							closeDialog()
+						})
+				})
+			},
+		})
+	})
+}
+
+func (a *App) componentTestControls(dir string, row *componentInput) {
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true), s.MinWidth(0)).Children(func() {
+		a.namedAction(ui.Button(""), "verify", func() string { return a.t("测试构建", "Test build") }).
+			Disabled(func() bool { return a.projectChangesBlocked() || dir == "" }).
+			OnClick(func() { a.testComponent(dir, row) })
+		ui.Show(func() bool {
+			return row.testStatus != nil && (row.testStatus.Get() != "" || row.testLog.Get() != "")
+		}, func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.MinWidth(0), s.Grow(1)).Children(func() {
+				ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.NoShrink(true), s.Background(func() s.Color {
+					switch row.testStatus.Get() {
+					case "success":
+						return s.Palette.Success
+					case "error":
+						return s.Palette.Danger
+					default:
+						return s.Palette.Warning
+					}
+				}))
+				ui.Text(row.testSummary.Get).Style(muted, s.FontSize(12), s.SingleLine(true), s.MinWidth(0)).TooltipTruncated()
+			})
+			ui.ButtonBase().Label(func() string { return a.t("查看日志", "View logs") }).
+				Style(ghostStyle, s.Padding(0, 10)).
+				OnClick(func() { a.projects.testLogDialog.Set(row) }).
+				Children(func() { ui.Text(func() string { return a.t("查看日志", "View logs") }).Style(s.TextColor(a.linkColor())) })
+		})
+	})
+}
+
 func (a *App) componentForm(e *projectEditor) {
 	ui.Text(func() string { return a.t("发布组件", "Release components") }).Style(section)
 	ui.Text(func() string {
@@ -128,29 +262,54 @@ func (a *App) componentForm(e *projectEditor) {
 				row := componentInputs([]projectconfig.Component{c})[0]
 				row.expanded.Set(true)
 				e.components.Set(append(slices.Clone(e.components.Get()), row))
-				// 新建项目自带一个空镜像占位行，首次添加普通组件时去掉它。
-				if builds := e.builds.Get(); e.baseline == nil && len(builds) == 1 && builds[0].image.Get() == "" && builds[0].service.Get() == "web" && builds[0].dockerfile.Get() == "Dockerfile" && len(builds[0].args.Get()) == 0 && builds[0].platform.Get() == "auto" && slices.Equal(e.composeFiles(), []string{"compose.yaml"}) {
-					e.builds.Set(nil)
-					e.compose.Set(nil)
-				}
 			})
 		}
 	})
 	ui.Dynamic(func() {
 		rows := e.components.Get()
-		if len(rows) == 0 {
+		showDocker := e.releaseMode.Get() == "mixed"
+		if len(rows) == 0 && !showDocker {
 			return
 		}
-		if len(e.builds.Get()) > 0 {
-			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
-				ui.Text(func() string {
-					return "Docker Compose · " + a.t("顺序 ", "Position ") + strconv.Itoa(e.dockerIndex.Get()+1)
+		dockerPos := min(max(e.dockerIndex.Get(), 0), len(rows))
+		for i := 0; i <= len(rows); i++ {
+			if showDocker && i == dockerPos {
+				ui.Column().Style(panel, s.Padding(14), s.MinWidth(0), s.Gap(12)).Children(func() {
+					ui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Gap(8)).Children(func() {
+						ui.Text(func() string {
+							detail := fmt.Sprintf(a.t("%d 个服务 · %d 个文件", "%d services · %d files"), len(e.builds.Get()), len(e.compose.Get()))
+							return strconv.Itoa(dockerPos+1) + " · Docker Compose · " + detail
+						}).Style(s.FontWeight(s.Semibold), s.Grow(1), s.MinWidth(0), s.BreakAll(true))
+						ui.Button(func() string {
+							if e.dockerExpanded.Get() {
+								return a.t("收起", "Collapse")
+							}
+							return a.t("编辑", "Edit")
+						}).Label(func() string {
+							if e.dockerExpanded.Get() {
+								return a.t("收起 Docker Compose", "Collapse Docker Compose")
+							}
+							return a.t("编辑 Docker Compose", "Edit Docker Compose")
+						}).OnClick(func() { e.dockerExpanded.Set(!e.dockerExpanded.Get()) })
+						projectRowButton(projectUp, func() string { return a.t("提前部署 Compose", "Move Compose earlier") }).Disabled(func() bool { return dockerPos == 0 || a.projectChangesBlocked() }).OnClick(func() { e.dockerIndex.Set(dockerPos - 1) })
+						projectRowButton(projectDown, func() string { return a.t("推后部署 Compose", "Move Compose later") }).Disabled(func() bool { return dockerPos >= len(rows) || a.projectChangesBlocked() }).OnClick(func() { e.dockerIndex.Set(dockerPos + 1) })
+						projectRowButton(projectRemove, func() string { return a.t("移除 Docker Compose", "Remove Docker Compose") }).Disabled(func() bool { return len(rows) == 0 || a.projectChangesBlocked() }).OnClick(func() {
+							e.builds.Set(nil)
+							e.compose.Set(nil)
+							e.dockerIndex.Set(0)
+							e.dockerExpanded.Set(false)
+							e.releaseMode.Set("direct")
+						})
+					})
+					ui.Show(e.dockerExpanded.Get, func() {
+						a.projectDockerComposeContent(e)
+					})
 				})
-				projectRowButton(projectUp, func() string { return a.t("提前部署 Compose", "Move Compose earlier") }).Disabled(func() bool { return e.dockerIndex.Get() == 0 || a.projectChangesBlocked() }).OnClick(func() { e.dockerIndex.Set(e.dockerIndex.Get() - 1) })
-				projectRowButton(projectDown, func() string { return a.t("推后部署 Compose", "Move Compose later") }).Disabled(func() bool { return e.dockerIndex.Get() >= len(rows) || a.projectChangesBlocked() }).OnClick(func() { e.dockerIndex.Set(e.dockerIndex.Get() + 1) })
-			})
-		}
-		for i, row := range rows {
+			}
+			if i >= len(rows) {
+				continue
+			}
+			row := rows[i]
 			ui.Column().Style(panel, s.Padding(14), s.MinWidth(0), s.Gap(10)).Children(func() {
 				move := func(to int) {
 					items := slices.Clone(rows)
@@ -160,7 +319,7 @@ func (a *App) componentForm(e *projectEditor) {
 				ui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Gap(8)).Children(func() {
 					ui.Text(func() string {
 						n := i + 1
-						if len(e.builds.Get()) > 0 && i >= e.dockerIndex.Get() {
+						if showDocker && i >= dockerPos {
 							n++
 						}
 						return strconv.Itoa(n) + " · " + row.Name.Get() + " / " + row.kind
@@ -194,7 +353,7 @@ func (a *App) componentForm(e *projectEditor) {
 							}
 						})
 					}
-					a.buildField(row.Command, "本机构建命令", "Local build command")
+					a.buildCommandField(row.Command, "本机构建命令", "Local build command")
 					a.buildField(row.Output, "产物路径（相对于工作目录）", "Output relative to working directory")
 					a.buildField(row.Directory, "远端部署目录", "Deployment directory")
 					if row.kind == "static" {
@@ -208,16 +367,96 @@ func (a *App) componentForm(e *projectEditor) {
 							a.buildField(row.Runtime, "运行时绝对路径", "Runtime path")
 							a.buildField(row.Options, "运行时参数", "Runtime options")
 						}
+						if row.kind == "custom" {
+							a.buildField(row.Runtime, "运行时绝对路径（可选）", "Runtime path (optional)")
+							a.buildField(row.Options, "运行时参数（可选）", "Runtime options (optional)")
+							ui.Text(func() string {
+								return a.t(
+									"留空直接执行 Linux 二进制；填写解释器路径（如 /usr/bin/python3）可运行脚本程序。",
+									"Leave blank to run a Linux binary directly, or set an interpreter path (e.g. /usr/bin/python3) for scripts.",
+								)
+							}).Style(muted, s.FontSize(12), s.Width(s.Fill), s.BreakAll(true))
+						}
 						if row.kind == "node" || row.kind == "custom" {
 							a.buildField(row.Entry, "产物目录内的启动文件", "Entry in output folder")
 						}
 						a.buildField(row.Args, "程序参数（空格分隔）", "Arguments separated by spaces")
-						a.buildField(row.Environment, "变量名或映射，如 PORT=API_PORT LOG_LEVEL", "Variable names or mappings, e.g. PORT=API_PORT LOG_LEVEL")
+						ui.Column().Style(s.Width(s.Fill), s.Gap(6), s.MinWidth(0), s.NoShrink(true)).Children(func() {
+							label := func() string { return a.t("注入环境变量（可选）", "Injected environment variables (optional)") }
+							ui.Text(label)
+							ui.TextInput(row.Environment).
+								Placeholder(func() string { return a.t("如 LOG_LEVEL PORT=API_PORT", "e.g. LOG_LEVEL PORT=API_PORT") }).
+								Style(a.projectFieldStyle()).
+								Label(label).
+								Disabled(a.projectChangesBlocked).
+								Style(s.Width(s.Fill))
+							ui.Text(func() string {
+								return a.t(
+									"只填变量名（不填值），多个用空格分隔；改名写成「程序变量名=分组变量名」。实际值在「基本信息 → 主机分组 → 编辑」中配置，留空表示不注入。",
+									"Enter variable names only (no values), separated by spaces; rename with APP_KEY=GROUP_KEY. Values are configured under General → Host group → Edit. Leave blank to inject none.",
+								)
+							}).Style(muted, s.FontSize(12), s.Width(s.Fill), s.BreakAll(true))
+						})
 					}
 					a.buildField(row.Health, "健康检查（可选）", "Health check (optional)")
 					ui.Text("http://127.0.0.1:8080/health  ·  tcp://127.0.0.1:8080").Style(muted, s.BreakAll(true))
 					a.buildField(row.Timeout, "超时秒数（1–600）", "Timeout in seconds (1–600)")
-					a.secondaryIcon("verify", "测试构建", "Test build").Disabled(func() bool { return a.projectChangesBlocked() || e.record.Directory == "" }).OnClick(func() { a.testComponent(e.record.Directory, row.value()) })
+					if row.kind != "static" {
+						ui.Column().Style(s.Width(s.Fill), s.Gap(10), s.MinWidth(0), s.NoShrink(true)).Children(func() {
+							ui.ButtonBase().Label(func() string { return a.t("高级启动选项", "Advanced startup options") }).
+								Style(ghostStyle, s.Width(s.Fill), s.Height(0), s.MinHeight(36), s.Padding(6, 8), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6), s.Align(s.Center), s.Gap(8)).
+								OnClick(func() { row.advancedOpen.Set(!row.advancedOpen.Get()) }).
+								Children(func() {
+									ui.Text(func() string { return a.t("高级启动选项", "Advanced startup options") }).Style(s.FontWeight(s.Medium), s.FontSize(13), s.Grow(1), s.MinWidth(0))
+									ui.Show(func() bool {
+										return strings.TrimSpace(row.Persist.Get()) != "" || strings.TrimSpace(row.PreStart.Get()) != ""
+									}, func() {
+										ui.Text(func() string { return a.t("已配置", "Configured") }).Style(muted, s.FontSize(12), s.NoShrink(true))
+									})
+									ui.Text(func() string {
+										if row.advancedOpen.Get() {
+											return a.t("收起", "Hide")
+										}
+										return a.t("展开", "Show")
+									}).Style(s.TextColor(a.linkColor()), s.FontSize(12), s.NoShrink(true))
+								})
+							ui.Show(row.advancedOpen.Get, func() {
+								ui.Column().Style(s.Width(s.Fill), s.Gap(12), s.MinWidth(0), s.NoShrink(true), s.Padding(12), s.Radius(6), s.Background(s.Palette.Surface)).Children(func() {
+									ui.Column().Style(s.Width(s.Fill), s.Gap(6), s.MinWidth(0), s.NoShrink(true)).Children(func() {
+										label := func() string { return a.t("持久化目录（可选）", "Persistent paths (optional)") }
+										ui.Text(label)
+										ui.TextInput(row.Persist).
+											Placeholder(func() string { return a.t("如 logs data uploads manifest/config", "e.g. logs data uploads manifest/config") }).
+											Style(a.projectFieldStyle()).
+											Label(label).
+											Disabled(a.projectChangesBlocked).
+											Style(s.Width(s.Fill))
+										ui.Text(func() string {
+											return a.t(
+												"空格分隔相对路径。部署时软链到持久化目录 shared/，归属运行账号可写，发版与回滚不丢失。",
+												"Space-separated relative paths. Linked to shared/ owned by the service user and preserved across releases and rollbacks.",
+											)
+										}).Style(muted, s.FontSize(12), s.Width(s.Fill), s.BreakAll(true))
+									})
+									ui.Column().Style(s.Width(s.Fill), s.Gap(6), s.MinWidth(0), s.NoShrink(true)).Children(func() {
+										label := func() string { return a.t("启动前命令（可选，每行一条）", "Pre-start commands (optional, one per line)") }
+										ui.Text(label)
+										ui.TextArea(row.PreStart).Label(label).Disabled(a.projectChangesBlocked).
+											Style(controlMotion, s.Width(s.Fill), s.Height(84), s.NoShrink(true), s.Font("monospace"), s.FontSize(13),
+												s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.TextMuted),
+												s.Focused(s.BorderColor(s.Palette.Focus)), s.Radius(6), s.Padding(8, 10))
+										ui.Text(func() string {
+											return a.t(
+												"按顺序写入 systemd ExecStartPre，须以 ./ 或绝对路径开头（如 ./app migrate:up）；行首加 - 可忽略失败（如 -./app unpack）。",
+												"Written to systemd ExecStartPre in order. Start with ./ or an absolute path (e.g. ./app migrate:up); prefix with - to ignore failure (e.g. -./app unpack).",
+											)
+										}).Style(muted, s.FontSize(12), s.Width(s.Fill), s.BreakAll(true))
+									})
+								})
+							})
+						})
+					}
+					a.componentTestControls(e.record.Directory, row)
 				})
 			})
 		}

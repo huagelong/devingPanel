@@ -53,7 +53,7 @@ func TestLargeInventoryNavigation(t *testing.T) {
 	if err := tester.Click("项目 48"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tester.Click("搜索项目名或路径"); err != nil {
+	if err := tester.Click("搜索项目名、路径或配置"); err != nil {
 		t.Fatal(err)
 	}
 	tester.Type("web 48")
@@ -187,7 +187,7 @@ func TestSlowHostDoesNotBlockNextSample(t *testing.T) {
 
 func TestProjectCacheSkipsFreshFilesAndIsolatesFailures(t *testing.T) {
 	entries := []projectSummary{{name: "cached", valid: true, checkedAt: time.Now()}, {Project: localstate.Project{Directory: "broken"}}, {Project: localstate.Project{Directory: "good"}}}
-	checkProjectFiles(t.Context(), entries, func(path string) (string, bool) { return path, path == "good" })
+	checkProjectFiles(t.Context(), entries, func(entry projectSummary) (string, bool) { return entry.Directory, entry.Directory == "good" })
 	if entries[0].name != "cached" || entries[1].valid || !entries[2].valid {
 		t.Fatal(entries)
 	}
@@ -200,16 +200,16 @@ func TestProjectTimeoutDoesNotInvalidateReadyProjects(t *testing.T) {
 		unblock := make(chan struct{})
 		defer close(unblock)
 		entries := []projectSummary{{Project: localstate.Project{Directory: "slow"}}, {Project: localstate.Project{Directory: "fast"}}}
-		checkProjectFiles(ctx, entries, func(path string) (string, bool) {
-			if path == "slow" {
+		checkProjectFiles(ctx, entries, func(entry projectSummary) (string, bool) {
+			if entry.Directory == "slow" {
 				<-unblock
 			}
-			return path, true
+			return entry.Directory, true
 		})
 		if !entries[0].timedOut || entries[0].valid || !entries[1].valid || entries[1].timedOut {
 			t.Fatal(entries)
 		}
-		checkProjectFiles(t.Context(), entries, func(path string) (string, bool) { return "retried", true })
+		checkProjectFiles(t.Context(), entries, func(entry projectSummary) (string, bool) { return "retried", true })
 		if !entries[0].timedOut || entries[1].name != "fast" {
 			t.Fatal("immediate retry after timeout")
 		}

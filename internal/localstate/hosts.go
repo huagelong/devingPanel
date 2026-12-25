@@ -136,6 +136,18 @@ func (s *Store) AddHost(ctx context.Context, host Host) (Host, error) {
 }
 
 func (s *Store) UpdateHost(ctx context.Context, previous, host Host) error {
+	if canonicalHostGroup(previous.Group) != canonicalHostGroup(host.Group) {
+		inUse, err := s.db.Query(ctx, `SELECT 1 FROM project_targets pt
+			JOIN projects p ON p.id=pt.project_id
+			WHERE pt.host_id=? AND (p.host_group<>'' OR (SELECT count(*) FROM project_targets pt2 WHERE pt2.project_id=p.id)>1)
+			LIMIT 1`, previous.ID)
+		if err != nil {
+			return err
+		}
+		if len(inUse.Values) > 0 {
+			return ErrHostGroupInUse
+		}
+	}
 	results, err := s.db.Transaction(ctx, []sqlite.Statement{
 		{SQL: `UPDATE hosts
 		SET name=?, address=?, port=?, username=?, host_group=?, note=?, auth=?, credential_ref=?, fingerprint=?,

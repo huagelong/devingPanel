@@ -172,6 +172,7 @@ func (a *App) loadSettings() {
 		}
 	}
 	hostGroups, groupErr := store.HostGroups(ctx)
+	groupEnvCodes, _ := store.HostGroupEnvCodes(ctx)
 	tasks, taskErr := store.LoadReleaseTasks(ctx)
 	retention, retentionErr := store.RetentionCount(ctx)
 	schedule, scheduleErr := store.CleanupSchedule(ctx)
@@ -197,6 +198,9 @@ func (a *App) loadSettings() {
 		a.projects.entries.Set(summaries)
 		a.hosts.entries.Set(hostEntries)
 		a.hosts.groups.Set(hostGroups)
+		if groupEnvCodes != nil {
+			a.hosts.groupEnvCodes.Set(groupEnvCodes)
+		}
 		a.release.tasks.Set(tasks)
 		if retentionErr == nil {
 			a.retention.count.Set(strconv.Itoa(retention))

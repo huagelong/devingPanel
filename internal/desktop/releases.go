@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -244,7 +246,86 @@ func (a *App) releaseProjects() {
 		project := func() projectSummary { return a.releaseSelection(entries) }
 		a.releaseProjectHeading(func() string { return projectName(project()) })
 		ui.DynamicOn(project, func(entry projectSummary) {
-			manifest, _, err := projectconfig.Load(entry.Directory)
+			var envs []projectSummary
+			var namedEnvs []projectSummary
+			targetDir := strings.ToLower(filepath.Clean(entry.Directory))
+			for _, candidate := range entries {
+				if strings.ToLower(filepath.Clean(candidate.Directory)) == targetDir {
+					envs = append(envs, candidate)
+					if normalizedHostGroup(candidate.HostGroup) != "" {
+						namedEnvs = append(namedEnvs, candidate)
+					}
+				}
+			}
+			if len(namedEnvs) > 0 {
+				envs = namedEnvs
+				if normalizedHostGroup(entry.HostGroup) == "" {
+					entry = namedEnvs[0]
+				}
+			}
+			if len(envs) > 1 || entry.HostGroup != "" || len(a.hosts.groups.Get()) > 0 {
+				envLabel := func(env projectSummary) string {
+					label := a.hostGroupDisplay(env.HostGroup)
+					if a.projectStatuses != nil {
+						if status := a.projectStatuses.Get(); status != nil && status.err == nil {
+							if row, ok := status.byID[env.ID]; ok {
+								label += " · " + strconv.Itoa(row.targets) + a.t(" 台", "")
+							}
+						}
+					}
+					return label
+				}
+				ui.Column().Style(s.Gap(6)).Children(func() {
+					if len(envs) > 8 {
+						labels := make([]string, 0, len(envs))
+						byLabel := make(map[string]projectSummary, len(envs))
+						selectedLabel := ""
+						for _, env := range envs {
+							lbl := envLabel(env)
+							labels = append(labels, lbl)
+							byLabel[lbl] = env
+							if env.ID == entry.ID {
+								selectedLabel = lbl
+							}
+						}
+						choice := ui.NewSignal(selectedLabel)
+						ui.Column().Style(s.Gap(6)).Children(func() {
+							ui.Text(a.t("主机分组", "Host group")).Style(muted, s.FontSize(12))
+							hostDropdown(choice, labels, len(labels)-1).
+								Label(func() string { return a.t("主机分组", "Host group") }).
+								Style(a.projectFieldStyle(), s.Width(s.Fill), s.MaxWidth(360)).
+								OnChange(func() {
+									if target, ok := byLabel[choice.Peek()]; ok {
+										a.chooseRelease(target)
+									}
+								})
+						})
+					} else {
+						ui.Row().Style(s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
+							ui.Text(a.t("主机分组", "Host group")).Style(muted, s.FontSize(12))
+							for _, env := range envs {
+								current := env
+								active := func() bool { return current.ID == entry.ID }
+								label := envLabel(current)
+								ui.ButtonBase().Label(label).
+									Style(ghostStyle, s.Padding(6, 12), s.BorderWidth(1), s.Radius(6),
+										s.Dynamic(func() s.Attr {
+											if active() {
+												return s.Of(s.BorderColor(a.linkColor()), s.Background(a.theme.Get().Background.Mix(a.linkColor(), .12)), s.TextColor(a.linkColor()))
+											}
+											return s.Of(s.BorderColor(s.Palette.Border), s.TextColor(s.Palette.Text))
+										})).
+									OnClick(func() { a.chooseRelease(current) }).
+									Children(func() { ui.Text(label) })
+							}
+						})
+					}
+					if len(envs) == 1 && len(a.hosts.groups.Get()) > 0 {
+						ui.Text(a.t("可在「项目 → 基本信息」添加更多主机分组", "Add more host groups in Projects → General")).Style(muted, s.FontSize(12))
+					}
+				})
+			}
+			manifest, _, err := projectconfig.LoadFile(entry.Directory, entry.ManifestFile())
 			if err != nil {
 				ui.Text(a.t("请检查项目目录和配置文件。", "Check the project folder and configuration.")).Style(s.TextColor(s.Palette.Warning))
 				return
@@ -255,6 +336,10 @@ func (a *App) releaseProjects() {
 				return
 			}
 			ui.Column().Style(reviewSection).Children(func() {
+				if entry.HostGroup != "" || len(envs) > 1 || len(a.hosts.groups.Get()) > 0 {
+					a.releaseReviewFact("主机分组", "Host group", a.hostGroupDisplay(entry.HostGroup))
+				}
+				a.releaseReviewFact("配置文件", "Config file", entry.ManifestFile())
 				a.releaseReviewFact("预计版本", "Estimated version", tag)
 				ui.Dynamic(func() {
 					if a.projectStatuses == nil {
@@ -320,8 +405,16 @@ func (a *App) selectForRelease(project projectSummary, only string, hostID int64
 		ctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
 		defer cancel()
 		ids, err := store.ProjectTargets(ctx, project.ID)
+		if err == nil && project.HostGroup != "" {
+			expected := groupHostIDs(hosts, project.HostGroup)
+			if !slices.Equal(ids, expected) {
+				if syncErr := store.SaveProjectTargets(ctx, project.ID, expected); syncErr == nil {
+					ids = expected
+				}
+			}
+		}
 		targets := orderedTargets(ids, hosts)
-		manifest, source, _ := projectconfig.Load(project.Directory)
+		manifest, source, _ := projectconfig.LoadFile(project.Directory, project.ManifestFile())
 		mygo.RunOnMain(func() {
 			a.release.readingTargets.Set(false)
 			a.release.busy.Set(false)
@@ -530,7 +623,7 @@ func (a *App) setReleaseBatchTargets(selection []localstate.Host) {
 
 func (a *App) releaseProjectDirty(projectID int64) bool {
 	editor := a.projects.editor.Get()
-	return a.projects.busy.Get() || (editor != nil && editor.record.ID == projectID && editor.dirty())
+	return a.projects.busy.Get() || (editor != nil && editor.dirtyForProject(projectID))
 }
 
 func (a *App) reviewRelease() {
@@ -601,7 +694,7 @@ func (a *App) reviewReleaseVersion(fresh bool) {
 			a.finishReleaseReview(nil, "target")
 			return
 		}
-		manifest, source, err := projectconfig.Load(project.Directory)
+		manifest, source, err := projectconfig.LoadFile(project.Directory, project.ManifestFile())
 		if err != nil {
 			a.finishReleaseReview(nil, "manifest")
 			return

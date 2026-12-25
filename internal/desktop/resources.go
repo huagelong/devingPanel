@@ -101,7 +101,7 @@ func (a *App) resourcePane(drawer bool) {
 					iconControl(func() *ui.SVG { return shellIcons["plus"] }, func() string { return a.t("添加主机", "Add host") }, func() { a.menuOpen.Set(false); a.hosts.form.Set(newHostForm(localstate.Host{})) }).Disabled(a.hostChangesBlocked)
 					iconControl(func() *ui.SVG { return shellIcons["more"] }, func() string { return a.t("管理分组", "Manage groups") }, func() {
 						a.menuOpen.Set(false)
-						a.hosts.groupDialog.Set(&hostGroupDialog{name: ui.NewSignal(""), editing: ui.NewSignal(""), rename: ui.NewSignal(""), issue: ui.NewSignal(""), busy: ui.NewSignal(false)})
+						a.hosts.groupDialog.Set(&hostGroupDialog{name: ui.NewSignal(""), editing: ui.NewSignal(""), rename: ui.NewSignal(""), envCode: ui.NewSignal(""), issue: ui.NewSignal(""), busy: ui.NewSignal(false)})
 					}).Disabled(a.hostChangesBlocked)
 				case projects:
 					iconControl(func() *ui.SVG { return shellIcons["plus"] }, func() string { return a.t("新建项目", "New project") }, a.newProjectFromPane).Disabled(a.projectChangesBlocked)
@@ -127,7 +127,7 @@ func (a *App) resourcePane(drawer bool) {
 					}
 					a.inventorySearch(activeQuery, func() string {
 						if dest == projects || dest == deploy || split() && projectTab.Get() {
-							return a.t("搜索项目名或路径", "Project name or path")
+							return a.t("搜索项目名、路径或配置", "Name, path or config")
 						}
 						if dest == overview && !split() {
 							return a.t("搜索主机或项目", "Hosts or projects")
@@ -417,18 +417,63 @@ func (a *App) projectResources(dest page, query *ui.Signal[string]) {
 		entries := a.projects.entries.Get()
 		filter := strings.ToLower(strings.TrimSpace(query.Get()))
 		terms := strings.Fields(filter)
-		names := make(map[string]int, len(entries))
+		type dirGroup struct {
+			key  string
+			envs []projectSummary
+		}
+		var groups []dirGroup
+		groupIndex := make(map[string]int, len(entries))
 		for _, entry := range entries {
-			names[projectName(entry)]++
+			key := strings.ToLower(filepath.Clean(entry.Directory))
+			if idx, ok := groupIndex[key]; ok {
+				groups[idx].envs = append(groups[idx].envs, entry)
+			} else {
+				groupIndex[key] = len(groups)
+				groups = append(groups, dirGroup{key: key, envs: []projectSummary{entry}})
+			}
+		}
+		names := make(map[string]int, len(groups))
+		for _, g := range groups {
+			names[projectName(g.envs[0])]++
 		}
 		found := false
-		for _, entry := range entries {
-			name := projectName(entry)
-			if !matchesInventory(name+" "+entry.Directory, terms) {
+		activeID := activeProject.Get()
+		for _, g := range groups {
+			entry := g.envs[0]
+			foundActive := false
+			for _, candidate := range g.envs {
+				if candidate.ID == activeID {
+					entry = candidate
+					foundActive = true
+					break
+				}
+			}
+			if !foundActive && normalizedHostGroup(entry.HostGroup) == "" {
+				for _, candidate := range g.envs {
+					if normalizedHostGroup(candidate.HostGroup) != "" {
+						entry = candidate
+						break
+					}
+				}
+			}
+			searchText := entry.Directory
+			for _, env := range g.envs {
+				searchText += " " + projectName(env) + " " + env.ManifestFile() + " " + a.hostGroupDisplay(env.HostGroup)
+			}
+			if !matchesInventory(searchText, terms) {
 				continue
 			}
 			found = true
-			selected := func() bool { return activeProject.Get() == entry.ID }
+			name := projectName(entry)
+			selected := func() bool {
+				id := activeProject.Get()
+				for _, env := range g.envs {
+					if env.ID == id {
+						return true
+					}
+				}
+				return false
+			}
 			choose := func() {
 				if dest == deploy {
 					if a.release.history.Get() {
@@ -437,7 +482,9 @@ func (a *App) projectResources(dest page, query *ui.Signal[string]) {
 						a.menuOpen.Set(false)
 						return
 					}
-					if a.release.step.Get() == releaseProjectStep || a.release.project.Get().ID != entry.ID {
+					if len(g.envs) > 1 {
+						a.chooseRelease(entry)
+					} else if a.release.step.Get() == releaseProjectStep || a.release.project.Get().ID != entry.ID {
 						a.selectReleaseProject(entry)
 					} else {
 						a.menuOpen.Set(false)
@@ -450,14 +497,35 @@ func (a *App) projectResources(dest page, query *ui.Signal[string]) {
 			if names[name] > 1 {
 				label += fmt.Sprintf(" · #%d", entry.ID)
 			}
+			tooltip := entry.Directory
+			if len(g.envs) == 1 {
+				tooltip += " · " + entry.ManifestFile()
+			}
 			row := a.resourceRow("folder", func() string { return label }, func() string {
+				if len(g.envs) > 1 {
+					totalTargets := 0
+					if status != nil {
+						if loaded := status.Get(); loaded != nil && loaded.err == nil {
+							for _, env := range g.envs {
+								totalTargets += loaded.byID[env.ID].targets
+							}
+						}
+					}
+					return fmt.Sprintf(a.t("%d 个环境 · %d 台主机", "%d envs · %d hosts"), len(g.envs), totalTargets)
+				}
 				if status == nil {
+					if entry.HostGroup != "" {
+						return a.hostGroupDisplay(entry.HostGroup)
+					}
 					return entry.Directory
 				}
 				if loaded := status.Get(); loaded != nil && loaded.err == nil {
 					if item, ok := loaded.byID[entry.ID]; ok {
 						if issue := a.projectIssue(item); issue != "" {
 							return issue
+						}
+						if entry.HostGroup != "" {
+							return fmt.Sprintf(a.t("%s · %d 台主机", "%s · %d hosts"), a.hostGroupDisplay(entry.HostGroup), item.targets)
 						}
 						if names[name] > 1 {
 							return entry.Directory
@@ -466,7 +534,7 @@ func (a *App) projectResources(dest page, query *ui.Signal[string]) {
 					}
 				}
 				return entry.Directory
-			}, selected, choose).Tooltip(entry.Directory)
+			}, selected, choose).Tooltip(tooltip)
 			if dest == deploy {
 				row.Disabled(func() bool { return !a.release.history.Get() && a.releaseSelectionLocked() })
 			} else {
@@ -475,7 +543,7 @@ func (a *App) projectResources(dest page, query *ui.Signal[string]) {
 			if dest == projects {
 				row.ContextMenu(func(menu *ui.Menu) {
 					menu.Item(a.t("编辑", "Edit")).OnClick(choose)
-					menu.Item(a.t("重新关联目录", "Relink folder")).Disabled(a.projectChangesBlocked() || a.unsavedProject()).OnClick(func() {
+					menu.Item(a.t("重新关联目录与配置", "Relink folder & config")).Disabled(a.projectChangesBlocked() || a.unsavedProject()).OnClick(func() {
 						a.menuOpen.Set(false)
 						a.selectProjectDirectory(nil, &entry.Project)
 					})

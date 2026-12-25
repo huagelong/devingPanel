@@ -195,3 +195,64 @@ func TestBackupRejectsUnsupportedFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestBackupMultiConfigAndLegacyOmittedConfigFile(t *testing.T) {
+	ctx := t.Context()
+	store, err := Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	dir := t.TempDir()
+	_, err = store.CreateHostGroup(ctx, "生产环境")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetHostGroupEnvCode(ctx, "生产环境", "prod"); err != nil {
+		t.Fatal(err)
+	}
+	p1, err := store.ImportProjectEnv(ctx, dir, "", "devingpanel.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2, err := store.ImportProjectEnv(ctx, dir, "生产环境", ".devingpanel/prod/devingpanel.docker.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	backup, err := store.BackupSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(backup.Projects) != 2 || backup.Projects[0].ConfigFile != "devingpanel.yaml" || backup.Projects[1].HostGroup != "生产环境" || backup.GroupEnvCodes["生产环境"] != "prod" {
+		t.Fatalf("unexpected backup projects: %+v, codes=%+v", backup.Projects, backup.GroupEnvCodes)
+	}
+	if err := store.RestoreBackup(ctx, backup); err != nil {
+		t.Fatalf("restore multi-config backup failed: %v", err)
+	}
+	restored, err := store.Projects(ctx)
+	if err != nil || len(restored) != 2 || restored[0].ID != p1.ID || restored[1].ID != p2.ID || restored[1].HostGroup != "生产环境" || restored[1].ConfigFile != ".devingpanel/prod/devingpanel.docker.yaml" {
+		t.Fatalf("unexpected restored projects: %+v, %v", restored, err)
+	}
+	codes, err := store.HostGroupEnvCodes(ctx)
+	if err != nil || codes["生产环境"] != "prod" {
+		t.Fatalf("env code lost after restore: %+v, %v", codes, err)
+	}
+	// 旧备份缺少 configFile 字段时应默认还原为 devingpanel.yaml。
+	legacy := BackupConfig{
+		Version:           1,
+		Hosts:             []BackupHost{},
+		Groups:            []string{},
+		Projects:          []BackupProject{{ID: 1, Directory: dir, Targets: []int64{}, Environment: []string{}, BuildArgs: []string{}}},
+		Keep:              3,
+		CollectionSeconds: 60,
+		Theme:             "system",
+	}
+	if err := store.RestoreBackup(ctx, legacy); err != nil {
+		t.Fatalf("restore legacy backup failed: %v", err)
+	}
+	legacyProjects, err := store.Projects(ctx)
+	if err != nil || len(legacyProjects) != 1 || legacyProjects[0].ManifestFile() != "devingpanel.yaml" {
+		t.Fatalf("legacy configFile default failed: %+v, %v", legacyProjects, err)
+	}
+}

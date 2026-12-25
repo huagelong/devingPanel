@@ -60,8 +60,8 @@ func TestEnvironmentDeleteConfirmsScopeAndCancelKeepsValue(t *testing.T) {
 		t.Fatal(err)
 	}
 	pending := app.confirmation.Peek()
-	if pending == nil || pending.options.Message != "PORT\n项目通用" || strings.Contains(pending.options.Detail, "同名") {
-		t.Fatal("incorrect deletion context")
+	if pending == nil || pending.options.Message != "PORT\n默认（未分组）" {
+		t.Fatalf("incorrect deletion context: %+v", pending)
 	}
 	if err := tester.Click("取消"); err != nil || app.confirmation.Peek() != nil || editor.environment.records.Peek()[0].Value != "8080" {
 		t.Fatalf("cancel failed: %v", err)

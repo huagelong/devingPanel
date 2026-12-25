@@ -36,17 +36,14 @@ func (e *projectEditor) initialComposeFiles() []string {
 	return []string{"compose.yaml"}
 }
 
-func (a *App) projectComposeForm(editor *projectEditor) {
-	ui.Column().Style(s.Gap(16), s.MinWidth(0)).Children(func() {
-		ui.Text("Compose").Style(section)
-		ui.Text(func() string {
-			return a.t("按列表顺序合并。首个文件必须位于项目根目录。", "Files are merged in list order. The first file must be in the project root.")
-		}).Style(muted)
-		if len(editor.manifest.Builds) == 0 {
+func (a *App) projectComposeSection(editor *projectEditor) {
+	ui.Column().Style(s.Gap(12), s.MinWidth(0)).Children(func() {
+		ui.Column().Style(s.Gap(4)).Children(func() {
+			ui.Text(func() string { return a.t("Compose 文件", "Compose files") }).Style(s.FontWeight(s.Semibold), s.FontSize(15))
 			ui.Text(func() string {
-				return a.t("首次添加 Docker 时，点「保存」会同时保存「构建配置」页的修改。", "When adding Docker for the first time, Save also saves changes on the Build configuration tab.")
-			}).Style(muted)
-		}
+				return a.t("按列表顺序合并。首个文件必须位于项目根目录。", "Files are merged in list order. The first file must be in the project root.")
+			}).Style(muted, s.FontSize(12))
+		})
 		ui.Dynamic(func() {
 			fields := editor.compose.Get()
 			for index, field := range fields {
@@ -79,29 +76,8 @@ func (a *App) projectComposeForm(editor *projectEditor) {
 			Disabled(func() bool { return editor.record.Directory == "" || a.projectChangesBlocked() }).
 			Style(s.AlignSelf(s.Start)).OnClick(func() { a.pickComposeFiles(editor) })
 		ui.Text(func() string {
-			return a.t("桌面端保存时会按构建服务的镜像名创建缺失的 Compose 文件。发布时自动应用本次构建标签。", "The desktop app creates missing Compose files using the configured image names. Releases apply the current build tag.")
-		}).Style(muted, s.Background(s.Palette.Surface), s.Radius(6), s.Padding(12, 16))
-	})
-}
-
-func (a *App) projectComposeActionsBar(editor *projectEditor) {
-	files := editor.initialComposeFiles()
-	changed := func() bool { return !slices.Equal(editor.composeFiles(), files) }
-	a.projectSaveButton(editor, func() {
-		// 首次添加 Docker 时，镜像构建和 Compose 文件必须一起保存。
-		if len(editor.manifest.Builds) == 0 {
-			a.saveProjectBuilds(editor)
-			return
-		}
-		manifest := editor.manifest
-		manifest.Deploy.Compose.Files = editor.composeFiles()
-		a.saveProjectManifest(editor, manifest)
-	})
-	ui.Show(changed, func() {
-		a.secondaryIcon("undo", "放弃修改", "Discard changes").Disabled(a.projectChangesBlocked).OnClick(func() {
-			editor.compose.Set(composeInputs(files))
-			a.projects.message.Set(projectNoMessage)
-		})
+			return a.t("保存时会按构建服务的镜像名自动创建缺失的 Compose 文件，发布时应用本次构建标签。", "Saving creates missing Compose files using the configured image names. Releases apply the current build tag.")
+		}).Style(muted, s.FontSize(12), s.Background(s.Palette.Surface), s.Radius(6), s.Padding(12, 16))
 	})
 }
 

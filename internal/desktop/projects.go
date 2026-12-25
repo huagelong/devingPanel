@@ -3,11 +3,13 @@ package desktop
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -36,6 +38,7 @@ const (
 	projectSaved
 	projectTargetsSaved
 	projectTargetsFailed
+	projectMixedHostGroups
 	projectVariableSaved
 	projectVariableDeleted
 	projectVariableValidated
@@ -57,17 +60,26 @@ type projectEditor struct {
 	manifest    projectconfig.Manifest
 	baseline    []byte
 	name        *ui.Signal[string]
+	configFile  *ui.Signal[string]
+	releaseMode *ui.Signal[string]
+	initialMode string
 	tag         *ui.Signal[string]
-	components  *ui.Signal[[]*componentInput]
-	dockerIndex *ui.Signal[int]
-	builds      *ui.Signal[[]*buildInput]
+	components     *ui.Signal[[]*componentInput]
+	dockerIndex    *ui.Signal[int]
+	dockerExpanded *ui.Signal[bool]
+	builds         *ui.Signal[[]*buildInput]
 	compose     *ui.Signal[[]*ui.Signal[string]]
-	targets     *ui.Signal[[]int64]
-	targetDraft *ui.Signal[[]int64]
-	tab         *ui.Signal[string]
-	environment environmentEditor
-	needsReview *ui.Signal[bool]
-	reviewKeys  localstate.BackupProject
+	targets      *ui.Signal[[]int64]
+	targetDraft  *ui.Signal[[]int64]
+	envGroup       *ui.Signal[string]
+	envRecords     *ui.Signal[map[string]localstate.Project]
+	envTargetMap   *ui.Signal[map[string][]int64]
+	enabledGroups  *ui.Signal[[]string]
+	envVarCountMap *ui.Signal[map[string]int]
+	tab            *ui.Signal[string]
+	environment    environmentEditor
+	needsReview    *ui.Signal[bool]
+	reviewKeys     localstate.BackupProject
 }
 
 type projectPageState struct {
@@ -80,19 +92,27 @@ type projectPageState struct {
 	operation               *ui.Signal[string]
 	message                 *ui.Signal[projectMessage]
 	detail                  *ui.Signal[string]
-	creationName            *ui.Signal[*ui.Signal[string]]
+	creation                *ui.Signal[*projectCreationDraft]
+	configPicker            *ui.Signal[*projectConfigPicker]
+	groupPicker             *ui.Signal[bool]
+	envDialog               *ui.Signal[string]
+	testLogDialog           *ui.Signal[*componentInput]
 }
 
 func newProjectPageState() projectPageState {
 	return projectPageState{
-		entries:      ui.NewSignalFunc([]projectSummary{}, slices.Equal),
-		loadFailed:   ui.NewSignal(false),
-		editor:       ui.NewSignal[*projectEditor](nil),
-		busy:         ui.NewSignal(false),
-		operation:    ui.NewSignal(""),
-		message:      ui.NewSignal(projectNoMessage),
-		detail:       ui.NewSignal(""),
-		creationName: ui.NewSignal[*ui.Signal[string]](nil),
+		entries:       ui.NewSignalFunc([]projectSummary{}, slices.Equal),
+		loadFailed:    ui.NewSignal(false),
+		editor:        ui.NewSignal[*projectEditor](nil),
+		busy:          ui.NewSignal(false),
+		operation:     ui.NewSignal(""),
+		message:       ui.NewSignal(projectNoMessage),
+		detail:        ui.NewSignal(""),
+		creation:      ui.NewSignal[*projectCreationDraft](nil),
+		configPicker:  ui.NewSignal[*projectConfigPicker](nil),
+		groupPicker:   ui.NewSignal(false),
+		envDialog:     ui.NewSignal(""),
+		testLogDialog: ui.NewSignal[*componentInput](nil),
 	}
 }
 
@@ -110,6 +130,10 @@ func (a *App) projectListFailed() bool {
 
 func (a *App) projectsPage() {
 	a.projectCreationDialog()
+	a.projectConfigPickerDialog()
+	a.projectGroupPickerDialog()
+	a.projectEnvDialog()
+	a.componentTestLogDialog()
 	a.projectFeedback()
 	if a.store != nil && a.projects.editor.Peek() == nil && !a.projects.busy.Peek() {
 		entries := a.projects.entries.Peek()
@@ -171,10 +195,14 @@ func (a *App) projectDetails(editor *projectEditor) {
 	content.Children(func() {
 		ui.DynamicOn(editor.tab.Get, func(tab string) {
 			if tab == "history" {
-				if editor.record.ID == 0 {
+				historyID := editor.activeEnvRecord().ID
+				if historyID == 0 {
+					historyID = editor.record.ID
+				}
+				if historyID == 0 {
 					a.emptyProjectHistory()
 				} else {
-					a.projectReleaseHistory(editor.record.ID)
+					a.projectReleaseHistory(historyID)
 				}
 				return
 			}
@@ -182,11 +210,11 @@ func (a *App) projectDetails(editor *projectEditor) {
 			split := func() bool { return !a.compact.Get() && size.Get().Width >= 800 }
 			ui.Column().Style(pageMotion, s.Gap(16)).Children(func() {
 				ui.Show(func() bool { return !split() }, func() {
-					label := func() string { return a.t("配置摘要", "Configuration summary") }
+					label := func() string { return a.t("发布就绪清单", "Release checklist") }
 					ui.ButtonBase().Label(label).Style(ghostStyle, s.Height(44), s.Background(a.shellSurface), s.Padding(0, 12)).OnClick(func() {
 						a.projectSummaryVisible.Set(!a.projectSummaryVisible.Peek())
 					}).Children(func() {
-						ui.Icon(actionIcon("layers")).Style(s.Width(16), s.Height(16))
+						ui.Icon(actionIcon("check")).Style(s.Width(16), s.Height(16))
 						ui.Text(label).Style(s.Grow(1))
 						ui.Icon(func() *ui.SVG {
 							if a.projectSummaryVisible.Get() {
@@ -202,12 +230,6 @@ func (a *App) projectDetails(editor *projectEditor) {
 						switch tab {
 						case "build":
 							a.projectBuildForm(editor)
-						case "compose":
-							a.projectComposeForm(editor)
-						case "environment":
-							a.projectEnvironmentForm(editor)
-						case "targets":
-							a.projectTargetForm(editor)
 						default:
 							a.projectGeneral(editor)
 						}
@@ -233,7 +255,25 @@ func (a *App) projectHeader(editor *projectEditor) {
 		if editor.record.ID == 0 {
 			return a.t("请先保存项目", "Save the project first")
 		}
-		return a.projectIssue(dashboardProject{entry: projectSummary{Project: editor.record}, targets: len(editor.targets.Get()), valid: editor.baseline != nil, needsReview: editor.needsReview.Get()})
+		if editor.baseline == nil {
+			return a.t("请先保存当前模式配置", "Save this mode configuration first")
+		}
+		totalTargets := 0
+		if enabled := editor.projectEnabledGroups(); len(enabled) > 0 {
+			for _, g := range enabled {
+				totalTargets += a.groupHostCount(editor, g)
+			}
+		}
+		if totalTargets == 0 {
+			totalTargets = editor.totalSavedTargets()
+		}
+		if reason := a.projectIssue(dashboardProject{entry: projectSummary{Project: editor.record}, targets: totalTargets, valid: editor.baseline != nil, needsReview: editor.needsReview.Get()}); reason != "" {
+			return reason
+		}
+		if editor.envDirty() {
+			return a.t("请先保存项目修改", "Save project changes first")
+		}
+		return ""
 	}
 	ui.Row().Style(s.Align(s.Center), s.Gap(12)).Children(func() {
 		ui.Box().Style(s.Width(48), s.Height(48), s.NoShrink(true), s.Background(s.Palette.Surface), s.Radius(8), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
@@ -258,32 +298,46 @@ func (a *App) projectHeader(editor *projectEditor) {
 				})
 			})
 			if editor.record.Directory != "" {
-				ui.Text(editor.record.Directory).Style(muted, s.FontSize(13))
+				ui.Text(func() string {
+					subtitle := editor.record.Directory
+					if cfg := editor.configFilePath(); cfg != "" {
+						subtitle += " · " + cfg
+					}
+					return subtitle
+				}).Style(muted, s.FontSize(13))
 			}
 		})
 		a.namedAction(ui.PrimaryButton(""), "rocket", func() string { return a.t("发布", "Release") }).Style(s.NoShrink(true), s.Padding(8, 16)).Disabled(func() bool {
 			return issue() != "" || a.projects.busy.Get() || a.releaseSelectionLocked()
 		}).OnClick(func() {
+			target := editor.bestReleaseProject()
+			summary := projectSummary{Project: target, name: name()}
+			dirKey := strings.ToLower(filepath.Clean(editor.record.Directory))
+			envCount := 0
+			for _, entry := range a.projects.entries.Peek() {
+				if strings.ToLower(filepath.Clean(entry.Directory)) == dirKey {
+					envCount++
+				}
+			}
 			a.release.history.Set(false)
 			a.release.step.Set(releaseProjectStep)
 			a.navigate(deploy)
-			a.selectReleaseProject(projectSummary{Project: editor.record, name: name()})
+			if envCount > 1 {
+				a.chooseRelease(summary)
+			} else {
+				a.selectReleaseProject(summary)
+			}
 		})
 	})
 	ui.Show(editor.needsReview, func() { a.restoredProjectReview(editor) })
 }
 
 func (a *App) projectTabs(editor *projectEditor, narrow func() bool) {
-	tabs := [][3]string{{"general", "基本信息", "General"}, {"build", "构建配置", "Build configuration"}, {"compose", "Compose", "Compose"}, {"environment", "环境变量", "Environment variables"}, {"targets", "目标主机", "Target hosts"}, {"history", "发布历史", "Release history"}}
-	ui.DynamicOn(func() [2]bool { return [2]bool{narrow(), len(editor.builds.Get()) == 0} }, func(layout [2]bool) {
-		compact := layout[0]
-		tabs := tabs
-		if layout[1] {
-			tabs = slices.Delete(slices.Clone(tabs), 2, 3)
-		}
+	tabs := [][3]string{{"general", "基本信息", "General"}, {"build", "构建配置", "Build configuration"}, {"history", "发布历史", "Release history"}}
+	ui.DynamicOn(narrow, func(compact bool) {
 		columns := len(tabs)
 		if compact {
-			columns = 3
+			columns = 2
 		}
 		ui.Column().Style(s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border)).Children(func() {
 			for i := 0; i < len(tabs); i += columns {
@@ -319,48 +373,86 @@ func (a *App) projectTabs(editor *projectEditor, narrow func() bool) {
 }
 
 func (a *App) projectSidebar(e *projectEditor, side bool) {
-	summary := ui.Column().Style(panel, s.Gap(16), s.Padding(20), s.Background(a.shellSurface))
+	summary := ui.Column().Style(panel, s.Gap(12), s.Padding(16), s.Background(a.shellSurface), s.MinWidth(0))
 	if side {
 		summary.Style(s.Width(s.Percent(30)), s.MaxWidth(320), s.NoShrink(true))
 	}
 	summary.Children(func() {
 		if side {
-			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-				ui.Icon(actionIcon("layers")).Style(s.Width(18), s.Height(18))
-				ui.Text(func() string { return a.t("配置摘要", "Configuration summary") }).Style(section, s.FontSize(16))
+			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Padding(0, 4)).Children(func() {
+				ui.Icon(actionIcon("check")).Style(s.Width(16), s.Height(16), s.NoShrink(true))
+				ui.Text(func() string { return a.t("发布就绪清单", "Release checklist") }).Style(section, s.FontSize(16), s.SingleLine(true), s.MinWidth(0))
 			})
 		}
-		row := func(zh, en string, value func() string) {
-			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.Text(func() string { return a.t(zh, en) }).Style(muted, s.Grow(1))
-				ui.Text(value).Style(s.FontWeight(s.Semibold))
-			})
+		checkRow := func(ready bool, titleText, detailText string, onClick func()) {
+			ui.ButtonBase().Label(titleText + " " + detailText).
+				Style(ghostStyle, s.Width(s.Fill), s.Height(0), s.MinHeight(44), s.Padding(8, 8), s.Justify(s.Start), s.Align(s.Center), s.Gap(10), s.MinWidth(0)).
+				OnClick(func() {
+					a.projectSummaryVisible.Set(false)
+					onClick()
+				}).
+				Children(func() {
+					ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.NoShrink(true), s.Background(func() s.Color {
+						if ready {
+							return s.Palette.Success
+						}
+						return s.Palette.Warning
+					}))
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+						ui.Text(titleText).Style(s.FontWeight(s.Medium), s.FontSize(13), s.SingleLine(true), s.MinWidth(0)).TooltipTruncated()
+						ui.Text(detailText).Style(muted, s.FontSize(12), s.SingleLine(true), s.MinWidth(0)).TooltipTruncated()
+					})
+				})
 		}
-		row("项目文件", "Project file", func() string {
-			if e.record.Directory == "" {
-				return a.t("未选择目录", "No folder selected")
+		ui.Dynamic(func() {
+			dirReady := e.record.Directory != ""
+			dirDetail := a.t("待选择代码目录", "Select code folder")
+			if dirReady {
+				dirDetail = a.t("已关联 · ", "Linked · ") + e.configFilePath()
 			}
-			if e.baseline == nil {
-				return a.t("待创建", "Pending creation")
+			checkRow(dirReady, a.t("项目目录", "Project folder"), dirDetail, func() { e.tab.Set("general") })
+
+			buildCount := len(e.builds.Get()) + len(e.components.Get())
+			buildReady := buildCount > 0
+			buildDetail := a.t("待配置构建内容", "Configure build items")
+			if buildReady {
+				switch e.releaseMode.Get() {
+				case "direct":
+					buildDetail = fmt.Sprintf(a.t("直接编译 · %d 个组件", "Direct · %d components"), len(e.components.Get()))
+				case "mixed":
+					buildDetail = fmt.Sprintf(a.t("混合发布 · %d 项", "Mixed · %d items"), buildCount)
+				default:
+					buildDetail = fmt.Sprintf(a.t("Docker · %d 个服务", "Docker · %d services"), len(e.builds.Get()))
+				}
 			}
-			return a.t("已读取", "Loaded")
+			checkRow(buildReady, a.t("构建配置", "Build configuration"), buildDetail, func() { e.tab.Set("build") })
+
+			ui.Box().Style(s.Height(1), s.Background(s.Palette.Border))
+			enabled := e.projectEnabledGroups()
+			if len(enabled) == 0 {
+				checkRow(false, a.t("主机分组", "Host groups"), a.t("待选择部署分组", "Select host groups"), func() {
+					e.tab.Set("general")
+					a.projects.groupPicker.Set(true)
+				})
+				return
+			}
+			limit := min(len(enabled), 6)
+			for _, g := range enabled[:limit] {
+				group := g
+				tCount := a.groupHostCount(e, group)
+				vCount := e.envVarCount(group)
+				detail := a.t("该组暂无主机", "No hosts in group")
+				if tCount > 0 {
+					detail = fmt.Sprintf(a.t("%d 台主机 · %d 个变量", "%d hosts · %d vars"), tCount, vCount)
+				}
+				checkRow(tCount > 0, a.hostGroupDisplay(group), detail, func() {
+					a.openProjectEnvDialog(e, group)
+				})
+			}
+			if len(enabled) > limit {
+				ui.Text(fmt.Sprintf(a.t("还有 %d 个分组", "+%d more groups"), len(enabled)-limit)).Style(muted, s.FontSize(12), s.Padding(0, 8))
+			}
 		})
-		row("构建服务", "Build services", func() string { return strconv.Itoa(len(e.builds.Get()) + len(e.components.Get())) })
-		ui.Show(func() bool { return len(e.builds.Get()) > 0 }, func() {
-			row("Compose 文件", "Compose files", func() string { return strconv.Itoa(len(e.composeFiles())) })
-		})
-		row("目标主机", "Target hosts", func() string { return strconv.Itoa(len(e.targetDraft.Get())) })
-		ui.Box().Style(s.Height(1), s.Background(s.Palette.Border))
-		if e.tab.Get() == "targets" {
-			ui.Text(func() string {
-				return a.t("发布前请保存配置并核对目标主机。", "Save the configuration and review the target hosts before release.")
-			}).Style(muted)
-		} else {
-			a.namedAction(ui.ButtonBase().Style(ghostStyle), "server", func() string { return a.t("查看目标主机", "View target hosts") }).Style(s.AlignSelf(s.Start)).OnClick(func() {
-				a.projectSummaryVisible.Set(false)
-				e.tab.Set("targets")
-			})
-		}
 	})
 }
 
@@ -378,20 +470,11 @@ func (a *App) projectSaveAllControls(editor *projectEditor, blockLeaving func() 
 					ui.Text(func() string { return a.t("有未保存的修改", "Unsaved changes") }).Style(s.FontWeight(s.Semibold))
 				})
 			})
-			if editor.tab.Get() == "environment" && editor.record.Directory == "" {
-				ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-					ui.Text(func() string { return a.t("保存 YAML 前请授权目录。", "Select a folder before saving YAML.") }).Style(muted, s.FontSize(12))
-					a.toolIcon("folder", "选择目录", "Select folder").Disabled(a.projectChangesBlocked).OnClick(func() { a.pickProjectDirectory(editor) })
-				})
-			}
 			ui.Text(func() string {
-				if editor.tab.Get() == "environment" {
-					return a.t("Ctrl+S 校验当前变量。环境变量请单独保存。", "Ctrl+S validates the current variable. Save it separately.")
-				}
 				if editor.record.ID == 0 {
-					return a.t("首次保存会创建项目配置。全部保存也会保存本机目标绑定。", "The first save creates the project configuration. Save all also saves local target bindings.")
+					return a.t("首次保存创建配置，并自动关联所选分组主机。", "First save creates config and binds hosts in selected groups.")
 				}
-				return a.t("「全部保存」写入项目配置和本机绑定。环境变量需单独保存。", "Save all writes project settings and local targets. Save environment variables separately.")
+				return a.t("「全部保存」写入项目配置。环境变量需单独保存。", "Save all writes project settings. Save variables separately.")
 			}).Style(muted, s.FontSize(12))
 		})
 		ui.Row().Style(s.Gap(8), s.Wrap(true), s.Align(s.Center), s.Justify(s.End), s.NoShrink(true)).Children(func() {
@@ -404,32 +487,11 @@ func (a *App) projectSaveAllControls(editor *projectEditor, blockLeaving func() 
 					if editor.record.ID == 0 {
 						return a.projectChangesBlocked() || editor.record.Directory == ""
 					}
-					return a.projectChangesBlocked() || (!editor.yamlDirty() && slices.Equal(editor.targets.Get(), editor.targetDraft.Get()))
+					return a.projectChangesBlocked() || !editor.yamlDirty()
 				})
 			switch editor.tab.Get() {
-			case "environment":
-				validate := func() {
-					form := &editor.environment
-					a.projects.message.Set(projectNoMessage)
-					if !form.expanded.Get() {
-						form.message.Set(a.t("请先添加或编辑一个变量。", "Add or edit a variable first."))
-					} else if a.validVariableDraft(form, form.scope.Get()) {
-						form.message.Set("")
-						a.projects.message.Set(projectVariableValidated)
-					}
-				}
-				ui.Shortcut(ui.Cmd, ui.KeyS, func() {
-					if !a.projectChangesBlocked() {
-						validate()
-					}
-				})
-				a.namedAction(ui.PrimaryButton(""), "verify", func() string { return a.t("校验变量", "Validate variable") }).Disabled(a.projectChangesBlocked).OnClick(validate)
 			case "build":
 				a.projectBuildActionsBar(editor)
-			case "compose":
-				a.projectComposeActionsBar(editor)
-			case "targets":
-				a.projectTargetActionsBar(editor)
 			case "general":
 				a.projectGeneralActions(editor)
 			}
@@ -447,12 +509,278 @@ func (e *projectEditor) yamlDirty() bool {
 		!slices.Equal(e.composeFiles(), e.manifest.Deploy.Compose.Files)
 }
 
+func (e *projectEditor) configFilePath() string {
+	if e.configFile != nil {
+		if normalized, err := projectconfig.NormalizeConfigFile(e.configFile.Get()); err == nil {
+			return normalized
+		}
+		return strings.TrimSpace(e.configFile.Get())
+	}
+	return e.record.ManifestFile()
+}
+
+func (e *projectEditor) currentEnvGroup() string {
+	if e.envGroup != nil {
+		return normalizedHostGroup(e.envGroup.Get())
+	}
+	return normalizedHostGroup(e.record.HostGroup)
+}
+
+func (e *projectEditor) currentEnvGroupPeek() string {
+	if e.envGroup != nil {
+		return normalizedHostGroup(e.envGroup.Peek())
+	}
+	return normalizedHostGroup(e.record.HostGroup)
+}
+
+func (e *projectEditor) activeEnvRecord() localstate.Project {
+	group := e.currentEnvGroup()
+	if e.envRecords != nil {
+		if rec, ok := e.envRecords.Get()[group]; ok {
+			return rec
+		}
+	}
+	if group == normalizedHostGroup(e.record.HostGroup) {
+		return e.record
+	}
+	return localstate.Project{Directory: e.record.Directory, HostGroup: group}
+}
+
+func (e *projectEditor) activeEnvRecordPeek() localstate.Project {
+	group := e.currentEnvGroupPeek()
+	if e.envRecords != nil {
+		if rec, ok := e.envRecords.Peek()[group]; ok {
+			return rec
+		}
+	}
+	if group == normalizedHostGroup(e.record.HostGroup) {
+		return e.record
+	}
+	return localstate.Project{Directory: e.record.Directory, HostGroup: group}
+}
+
+func (e *projectEditor) envTargetCount(group string) int {
+	g := normalizedHostGroup(group)
+	if g == e.currentEnvGroup() {
+		if e.targets != nil {
+			return len(e.targets.Get())
+		}
+		return 0
+	}
+	if e.envTargetMap != nil {
+		return len(e.envTargetMap.Get()[g])
+	}
+	return 0
+}
+
+func (e *projectEditor) projectEnabledGroups() []string {
+	if e.enabledGroups != nil {
+		return e.enabledGroups.Get()
+	}
+	if g := e.currentEnvGroup(); g != "" {
+		return []string{g}
+	}
+	return nil
+}
+
+func (e *projectEditor) envVarCount(group string) int {
+	g := normalizedHostGroup(group)
+	if g == e.currentEnvGroup() {
+		if e.environment.records != nil {
+			return len(e.environment.records.Get())
+		}
+		return 0
+	}
+	if e.envVarCountMap != nil {
+		return e.envVarCountMap.Get()[g]
+	}
+	return 0
+}
+
+func (e *projectEditor) totalSavedTargets() int {
+	cur := e.currentEnvGroup()
+	total := 0
+	if e.targets != nil {
+		total += len(e.targets.Get())
+	}
+	if e.envTargetMap != nil {
+		for g, ids := range e.envTargetMap.Get() {
+			if normalizedHostGroup(g) != cur {
+				total += len(ids)
+			}
+		}
+	}
+	return total
+}
+
+func (e *projectEditor) ownsProjectID(id int64) bool {
+	if id == 0 {
+		return false
+	}
+	if e.record.ID == id {
+		return true
+	}
+	if e.envRecords != nil {
+		for _, rec := range e.envRecords.Get() {
+			if rec.ID == id {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (e *projectEditor) envDirty() bool {
+	targetsDirty := e.targets != nil && e.targetDraft != nil && !slices.Equal(e.targets.Get(), e.targetDraft.Get())
+	return targetsDirty || e.environment.dirty()
+}
+
+func (e *projectEditor) dirtyForProject(id int64) bool {
+	if e.ownsProjectID(id) && e.yamlDirty() {
+		return true
+	}
+	active := e.activeEnvRecord()
+	if active.ID == id && e.envDirty() {
+		return true
+	}
+	if active.ID == 0 && e.record.ID == id && e.envDirty() {
+		return true
+	}
+	return false
+}
+
+func (e *projectEditor) bestReleaseProject() localstate.Project {
+	curGroup := e.currentEnvGroupPeek()
+	active := e.activeEnvRecordPeek()
+	if active.ID != 0 && normalizedHostGroup(active.HostGroup) != "" {
+		if e.targets != nil && len(e.targets.Peek()) > 0 {
+			return active
+		}
+		if e.envTargetMap != nil && len(e.envTargetMap.Peek()[curGroup]) > 0 {
+			return active
+		}
+	}
+	if e.envRecords != nil && e.envTargetMap != nil {
+		records := e.envRecords.Peek()
+		targetMap := e.envTargetMap.Peek()
+		var candidates []localstate.Project
+		for g, rec := range records {
+			ng := normalizedHostGroup(g)
+			if rec.ID != 0 && ng != "" && len(targetMap[ng]) > 0 {
+				candidates = append(candidates, rec)
+			}
+		}
+		if len(candidates) > 0 {
+			slices.SortFunc(candidates, func(a, b localstate.Project) int {
+				if a.ID < b.ID {
+					return -1
+				}
+				if a.ID > b.ID {
+					return 1
+				}
+				return 0
+			})
+			return candidates[0]
+		}
+		for g, rec := range records {
+			if rec.ID != 0 && normalizedHostGroup(g) != "" {
+				return rec
+			}
+		}
+	}
+	return e.record
+}
+
+func (a *App) upsertProjectEntry(record localstate.Project, name string, valid bool) {
+	if record.ID == 0 {
+		return
+	}
+	entry := projectSummary{Project: record, name: name, valid: valid, checkedAt: time.Now()}
+	entries := slices.Clone(a.projects.entries.Get())
+	index := slices.IndexFunc(entries, func(old projectSummary) bool { return old.ID == entry.ID })
+	if index < 0 {
+		entries = append(entries, entry)
+	} else {
+		entries[index] = entry
+	}
+	a.projects.entries.Set(entries)
+}
+
+func (a *App) syncRootConfigFiles(ctx context.Context, store *localstate.Store, envRecords map[string]localstate.Project, primaryID int64, configFile string) (map[string]localstate.Project, error) {
+	updated := maps.Clone(envRecords)
+	if updated == nil {
+		updated = make(map[string]localstate.Project)
+	}
+	if strings.HasPrefix(configFile, projectconfig.EnvDir+"/") {
+		if primaryID != 0 {
+			if err := store.SetProjectConfigFile(ctx, primaryID, configFile); err != nil {
+				return nil, err
+			}
+			for g, rec := range updated {
+				if rec.ID == primaryID {
+					rec.ConfigFile = configFile
+					updated[g] = rec
+				}
+			}
+		}
+		return updated, nil
+	}
+	seen := make(map[int64]bool)
+	for g, rec := range updated {
+		if rec.ID == 0 || strings.HasPrefix(rec.ManifestFile(), projectconfig.EnvDir+"/") {
+			continue
+		}
+		if err := store.SetProjectConfigFile(ctx, rec.ID, configFile); err != nil {
+			return nil, err
+		}
+		rec.ConfigFile = configFile
+		updated[g] = rec
+		seen[rec.ID] = true
+	}
+	if primaryID != 0 && !seen[primaryID] {
+		if err := store.SetProjectConfigFile(ctx, primaryID, configFile); err != nil {
+			return nil, err
+		}
+	}
+	return updated, nil
+}
+
+func (a *App) applySyncedConfigEntries(updated map[string]localstate.Project) {
+	if len(updated) == 0 {
+		return
+	}
+	byID := make(map[int64]string, len(updated))
+	for _, rec := range updated {
+		if rec.ID != 0 {
+			byID[rec.ID] = rec.ConfigFile
+		}
+	}
+	entries := slices.Clone(a.projects.entries.Get())
+	changed := false
+	for i := range entries {
+		if cfg, ok := byID[entries[i].ID]; ok && entries[i].ConfigFile != cfg {
+			entries[i].ConfigFile = cfg
+			changed = true
+		}
+	}
+	if changed {
+		a.projects.entries.Set(entries)
+	}
+}
+
+func projectConfigDisplay(p localstate.Project, sharedDir bool) string {
+	if p.ManifestFile() != projectconfig.Filename || sharedDir {
+		return p.ManifestFile()
+	}
+	return ""
+}
+
 func (a *App) projectGeneral(editor *projectEditor) {
-	ui.Column().Style(s.Gap(24)).Children(func() {
+	ui.Column().Style(s.Gap(24), s.MinWidth(0)).Children(func() {
 		ui.Column().Style(s.Gap(6)).Children(func() {
 			ui.Text(func() string { return a.t("项目设置", "Project settings") }).Style(section)
 			ui.Text(func() string {
-				return a.t("项目名称保存在本地代码目录的 devingpanel.yaml 中。", "The project name is stored in devingpanel.yaml in the local code directory.")
+				return a.t("配置文件名由「构建配置」中的发布方式自动决定，无需手动填写。", "Config filename is set automatically by the selected release mode.")
 			}).Style(muted)
 		})
 		ui.Column().Style(s.Gap(8)).Children(func() {
@@ -466,7 +794,7 @@ func (a *App) projectGeneral(editor *projectEditor) {
 			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 				ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(8), s.MinHeight(36), s.Padding(8, 12), s.Background(a.shellSurface), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6), muted).Children(func() {
 					ui.Icon(actionIcon("folder")).Style(s.Width(16), s.Height(16), s.NoShrink(true))
-					ui.Text(editor.record.Directory).Style(s.Grow(1), s.MinWidth(0))
+					ui.Text(editor.record.Directory).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true)).TooltipTruncated()
 					if editor.record.ID != 0 {
 						ui.Icon(actionIcon("lock")).Style(s.Width(16), s.Height(16), s.NoShrink(true))
 					}
@@ -475,11 +803,93 @@ func (a *App) projectGeneral(editor *projectEditor) {
 					a.secondaryIcon("folder", "选择目录", "Select folder").Disabled(a.projectChangesBlocked).OnClick(func() { a.pickProjectDirectory(editor) })
 				}
 			})
-			if editor.record.ID == 0 && editor.record.Directory != "" && editor.baseline == nil {
-				ui.Text(func() string {
-					return a.t("目录中尚无 devingpanel.yaml，保存时创建", "No devingpanel.yaml in this folder. Saving will create it.")
-				}).Style(muted)
-			}
+		})
+		ui.Column().Style(s.Gap(12), s.MinWidth(0)).Children(func() {
+			groupQuery := ui.NewSignal("")
+			ui.Row().Style(s.Align(s.Center), s.Gap(12), s.Wrap(true)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+					ui.Text(func() string { return a.t("部署主机分组", "Host groups") }).Style(s.FontWeight(s.Medium))
+					ui.Text(func() string {
+						return a.t("勾选本项目会发布到的主机分组。选中分组后自动包含该组全部主机，点击「编辑」维护环境变量。", "Select the host groups this project deploys to. All hosts in each group are included automatically; click Edit to manage variables.")
+					}).Style(muted, s.FontSize(12))
+				})
+				ui.Show(func() bool { return len(editor.projectEnabledGroups()) > 0 }, func() {
+					a.namedAction(ui.Button(""), "plus", func() string { return a.t("添加主机分组", "Add host groups") }).
+						Disabled(a.projectChangesBlocked).
+						OnClick(func() { a.projects.groupPicker.Set(true) })
+				})
+			})
+			ui.Dynamic(func() {
+				enabled := editor.projectEnabledGroups()
+				if len(enabled) == 0 {
+					ui.Column().Style(s.Width(s.Fill), s.Padding(16), s.Gap(10), s.Radius(8), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border)).Children(func() {
+						ui.Text(a.t("还没有为本项目选择主机分组。", "No host groups selected for this project yet.")).Style(s.FontWeight(s.Medium))
+						ui.Text(a.t("从已有主机分组中挑选本项目要使用的分组，之后点击「编辑」维护该分组的环境变量。", "Pick the host groups this project uses, then click Edit to manage variables for each group.")).Style(muted, s.FontSize(12))
+						a.namedAction(ui.Button(""), "server", func() string { return a.t("选择主机分组", "Choose host groups") }).
+							Style(s.AlignSelf(s.Start)).
+							Disabled(a.projectChangesBlocked).
+							OnClick(func() { a.projects.groupPicker.Set(true) })
+					})
+					return
+				}
+				renderList := func() {
+					ui.Dynamic(func() {
+						q := strings.ToLower(strings.TrimSpace(groupQuery.Get()))
+						ui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
+							matched := 0
+							for _, g := range enabled {
+								group := g
+								display := a.hostGroupDisplay(group)
+								if q != "" && !strings.Contains(strings.ToLower(display), q) && !strings.Contains(strings.ToLower(group), q) {
+									continue
+								}
+								matched++
+								tCount := a.groupHostCount(editor, group)
+								vCount := editor.envVarCount(group)
+								detail := a.t("该组暂无主机", "No hosts in group")
+								if tCount > 0 || vCount > 0 {
+									detail = fmt.Sprintf(a.t("%d 台主机 · %d 个环境变量", "%d hosts · %d variables"), tCount, vCount)
+								}
+								ui.Row().Style(panel, s.Padding(12, 16), s.Align(s.Center), s.Gap(12), s.MinWidth(0)).Children(func() {
+									ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.NoShrink(true), s.Background(func() s.Color {
+										if tCount > 0 {
+											return s.Palette.Success
+										}
+										return s.Palette.Warning
+									}))
+									ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+										ui.Text(display).Style(s.FontWeight(s.Semibold), s.SingleLine(true), s.MinWidth(0)).TooltipTruncated()
+										ui.Text(detail).Style(muted, s.FontSize(12), s.SingleLine(true), s.MinWidth(0)).TooltipTruncated()
+									})
+									ui.Row().Style(s.Gap(6), s.NoShrink(true), s.Align(s.Center)).Children(func() {
+										ui.ButtonBase().Label(a.t("编辑", "Edit")+" "+display).
+											Style(ghostStyle, s.Padding(0, 10)).
+											Disabled(a.projectChangesBlocked).
+											OnClick(func() {
+												a.openProjectEnvDialog(editor, group)
+											}).
+											Children(func() { ui.Text(a.t("编辑", "Edit")) })
+										if vCount == 0 {
+											projectRowButton(projectRemove, func() string { return a.t("移出项目", "Remove from project") }).
+												Disabled(a.projectChangesBlocked).
+												OnClick(func() { a.removeEnabledGroup(editor, group) })
+										}
+									})
+								})
+							}
+							if matched == 0 {
+								ui.Text(a.t("没有匹配的主机分组", "No matching host groups")).Style(muted, s.FontSize(12))
+							}
+						})
+					})
+				}
+				if len(enabled) > 6 {
+					a.inventorySearch(groupQuery, func() string { return a.t("筛选已选分组", "Filter selected groups") })
+					ui.ScrollView().Style(s.MaxHeight(280), s.Width(s.Fill)).Children(renderList)
+					return
+				}
+				renderList()
+			})
 		})
 	})
 }
@@ -490,10 +900,15 @@ func (a *App) projectSaveButton(editor *projectEditor, save func()) {
 }
 
 func (a *App) projectGeneralActions(editor *projectEditor) {
-	unchanged := func() bool { return a.projectChangesBlocked() || editor.name.Get() == editor.manifest.Name }
-	ui.Show(func() bool { return editor.name.Get() != editor.manifest.Name }, func() {
+	changed := func() bool {
+		return editor.name.Get() != editor.manifest.Name
+	}
+	unchanged := func() bool { return a.projectChangesBlocked() || !changed() }
+	ui.Show(changed, func() {
 		a.secondaryIcon("undo", "放弃修改", "Discard changes").
-			Disabled(unchanged).OnClick(func() { editor.name.Set(editor.manifest.Name) })
+			Disabled(unchanged).OnClick(func() {
+			editor.name.Set(editor.manifest.Name)
+		})
 	})
 	a.projectSaveButton(editor, func() { a.saveProjectName(editor) })
 }
@@ -536,7 +951,7 @@ func (a *App) projectFeedback() {
 		}
 		message := a.projects.message.Get()
 		if message == projectNoMessage {
-			if editor := a.projects.editor.Get(); editor != nil && editor.tab.Get() == "environment" && editor.environment.message.Get() != "" {
+			if editor := a.projects.editor.Get(); editor != nil && a.projects.envDialog.Get() != "" && editor.environment.message.Get() != "" {
 				feedback := editor.environment.message
 				a.operationResult(feedback.Get, "danger", func() { feedback.Set("") })
 			}
@@ -554,6 +969,8 @@ func (a *App) projectFeedback() {
 				return a.t("本机绑定已保存。", "Local host bindings saved.")
 			case projectTargetsFailed:
 				return a.t("本机绑定保存失败，请重试。", "Could not save local host bindings. Try again.")
+			case projectMixedHostGroups:
+				return a.t("同一项目环境只能绑定同一分组的主机，请移除其他分组主机后再保存。", "A project environment can only bind hosts from the same group. Remove hosts from other groups before saving.")
 			case projectVariableValidated:
 				return a.t("变量校验通过，尚未保存。", "Variable validated. Changes have not been saved.")
 			case projectVariableSaved:
@@ -579,7 +996,7 @@ func (a *App) projectFeedback() {
 			case projectRelinkError:
 				return a.t("关联失败。请检查新目录是否已关联其他项目，或重新打开项目。", "Could not relink. Check whether another project uses this folder or reopen the project.")
 			case projectMissing:
-				return a.t("找不到 devingpanel.yaml 或项目目录。项目已移动时，请右键项目选择「重新关联目录」。", "Could not find devingpanel.yaml or the project folder. If it moved, right-click the project and choose Relink folder.")
+				return a.t("找不到项目配置文件或项目目录。项目已移动时，请右键项目选择「重新关联目录与配置」。", "Could not find the project config file or folder. If it moved, right-click the project and choose Relink folder & config.")
 			case projectConfigError:
 				return a.t(a.projects.detail.Get(), "Could not read or save the project. Check the YAML, Dockerfile, and Compose paths and configuration.")
 			default:
@@ -611,10 +1028,11 @@ func (a *App) selectProjectDirectory(draft *projectEditor, previous *localstate.
 	if draft != nil {
 		options.DefaultPath = draft.record.Directory
 	}
-	confirmation := mygo.MessageOptions{Parent: a.window, Title: a.t("重新关联项目目录？", "Relink project folder?"),
-		Detail:  a.t("保留主机绑定、环境变量和发布历史。请确认新目录中的项目可信。", "Keeps host bindings, variables and release history. Verify that you trust the new project."),
-		Buttons: []string{a.t("取消", "Cancel"), a.t("确认关联", "Relink")}}
 	store := a.store
+	var draftConfigFile string
+	if draft != nil {
+		draftConfigFile = draft.configFilePath()
+	}
 	go func() {
 		paths, err := mygo.Dialog.Open(options)
 		if err != nil {
@@ -630,54 +1048,143 @@ func (a *App) selectProjectDirectory(draft *projectEditor, previous *localstate.
 			a.finishProject(nil, projectMissing, "")
 			return
 		}
-		manifest, baseline, err := projectconfig.Load(directory)
-		if err != nil {
-			if draft != nil && errors.Is(err, fs.ErrNotExist) {
-				if _, statErr := os.Lstat(filepath.Join(directory, projectconfig.Filename)); errors.Is(statErr, fs.ErrNotExist) {
-					a.selectUnconfiguredDirectory(draft, directory)
-					return
-				}
+		if draft != nil {
+			configFile, err := projectconfig.NormalizeConfigFile(draftConfigFile)
+			if err != nil {
+				a.finishProjectError(err)
+				return
 			}
+			manifest, baseline, err := projectconfig.LoadFile(directory, configFile)
+			if err != nil {
+				if errors.Is(err, fs.ErrNotExist) {
+					if _, statErr := os.Lstat(filepath.Join(directory, filepath.FromSlash(configFile))); errors.Is(statErr, fs.ErrNotExist) {
+						a.selectUnconfiguredDirectory(draft, directory, configFile)
+						return
+					}
+				}
+				a.finishProjectError(err)
+				return
+			}
+			ctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
+			defer cancel()
+			record, err := store.ImportProjectFile(ctx, directory, configFile)
+			if err != nil {
+				a.finishProject(nil, projectDatabaseError, "")
+				return
+			}
+			a.loadProjectEditor(store, record, manifest, baseline, draft)
+			return
+		}
+		configs, err := projectconfig.DiscoverConfigFiles(directory)
+		if err != nil {
 			a.finishProjectError(err)
 			return
 		}
-		if previous != nil {
-			confirmation.Message = manifest.Name + "\n" + previous.Directory + "\n→ " + directory
-			reply, confirmErr := a.confirmAction(confirmation, "folder")
-			if confirmErr != nil || reply.Button != 1 {
-				a.finishProject(nil, projectNoMessage, "")
-				return
-			}
-			if _, current, loadErr := projectconfig.Load(directory); loadErr != nil || !slices.Equal(current, baseline) {
-				a.finishProject(nil, projectChanged, "")
-				return
-			}
-		}
 		ctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
-		defer cancel()
-		var record localstate.Project
-		if previous != nil {
-			record, err = store.RelocateProject(ctx, *previous, directory)
-			if err != nil {
-				a.finishProject(nil, projectRelinkError, "")
-				return
-			}
-			mygo.RunOnMain(func() {
-				if a.release.project.Peek().ID == record.ID {
-					a.release.project.Set(projectSummary{Project: record, name: manifest.Name})
-					a.release.review.Set(nil)
-					a.release.step.Set(releaseProjectStep)
-				}
-			})
-		} else {
-			record, err = store.ImportProject(ctx, directory)
-		}
-		if err != nil {
+		existing, listErr := store.Projects(ctx)
+		cancel()
+		if listErr != nil {
 			a.finishProject(nil, projectDatabaseError, "")
 			return
 		}
-		a.loadProjectEditor(store, record, manifest, baseline, draft)
+		imported := importedConfigMap(existing, directory, previous)
+		if previous == nil && len(configs) == 1 && (strings.EqualFold(configs[0].Path, projectconfig.DockerFilename) || strings.EqualFold(configs[0].Path, projectconfig.Filename)) && !imported[strings.ToLower(configs[0].Path)] {
+			manifest, baseline, loadErr := projectconfig.LoadFile(directory, configs[0].Path)
+			if loadErr != nil {
+				a.finishProjectError(loadErr)
+				return
+			}
+			ctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
+			defer cancel()
+			record, err := store.ImportProjectFile(ctx, directory, configs[0].Path)
+			if err != nil {
+				a.finishProject(nil, projectDatabaseError, "")
+				return
+			}
+			a.loadProjectEditor(store, record, manifest, baseline, nil)
+			return
+		}
+		if previous != nil && len(configs) == 1 && strings.EqualFold(configs[0].Path, previous.ManifestFile()) && !imported[strings.ToLower(configs[0].Path)] {
+			a.relinkProjectToFile(store, *previous, directory, configs[0].Path)
+			return
+		}
+		selected := ""
+		if previous != nil {
+			for _, cfg := range configs {
+				if strings.EqualFold(cfg.Path, previous.ManifestFile()) && !imported[strings.ToLower(cfg.Path)] {
+					selected = cfg.Path
+					break
+				}
+			}
+		}
+		if selected == "" {
+			for _, cfg := range configs {
+				if !imported[strings.ToLower(cfg.Path)] {
+					selected = cfg.Path
+					break
+				}
+			}
+		}
+		initialIssue := ""
+		if len(configs) == 0 {
+			if _, statErr := os.Lstat(filepath.Join(directory, projectconfig.Filename)); statErr == nil {
+				if _, _, loadErr := projectconfig.LoadFile(directory, projectconfig.Filename); loadErr != nil {
+					initialIssue = a.t("devingpanel.yaml 无法读取：", "Could not read devingpanel.yaml: ") + loadErr.Error()
+				}
+			}
+		}
+		mygo.RunOnMain(func() {
+			a.projects.configPicker.Set(&projectConfigPicker{
+				directory: directory,
+				previous:  previous,
+				configs:   configs,
+				imported:  imported,
+				selected:  ui.NewSignal(selected),
+				issue:     ui.NewSignal(initialIssue),
+			})
+			a.projects.operation.Set("")
+			a.projects.busy.Set(false)
+		})
 	}()
+}
+
+func (a *App) relinkProjectToFile(store *localstate.Store, previous localstate.Project, directory, configFile string) {
+	manifest, baseline, err := projectconfig.LoadFile(directory, configFile)
+	if err != nil {
+		a.finishProjectError(err)
+		return
+	}
+	confirmation := mygo.MessageOptions{
+		Parent:  a.window,
+		Title:   a.t("重新关联项目目录与配置？", "Relink project folder and config?"),
+		Message: manifest.Name + "\n" + previous.Directory + " · " + previous.ManifestFile() + "\n→ " + directory + " · " + configFile,
+		Detail:  a.t("保留主机绑定、环境变量和发布历史。请确认新目录中的项目可信。", "Keeps host bindings, variables and release history. Verify that you trust the new project."),
+		Buttons: []string{a.t("取消", "Cancel"), a.t("确认关联", "Relink")},
+	}
+	reply, confirmErr := a.confirmAction(confirmation, "folder")
+	if confirmErr != nil || reply.Button != 1 {
+		a.finishProject(nil, projectNoMessage, "")
+		return
+	}
+	if _, current, loadErr := projectconfig.LoadFile(directory, configFile); loadErr != nil || !slices.Equal(current, baseline) {
+		a.finishProject(nil, projectChanged, "")
+		return
+	}
+	ctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
+	defer cancel()
+	record, err := store.RelocateProjectFile(ctx, previous, directory, configFile)
+	if err != nil {
+		a.finishProject(nil, projectRelinkError, "")
+		return
+	}
+	mygo.RunOnMain(func() {
+		if a.release.project.Peek().ID == record.ID {
+			a.release.project.Set(projectSummary{Project: record, name: manifest.Name})
+			a.release.review.Set(nil)
+			a.release.step.Set(releaseProjectStep)
+		}
+	})
+	a.loadProjectEditor(store, record, manifest, baseline, nil)
 }
 
 func (a *App) openProject(record localstate.Project) {
@@ -688,7 +1195,7 @@ func (a *App) openProject(record localstate.Project) {
 	a.projects.message.Set(projectNoMessage)
 	store := a.store
 	go func() {
-		manifest, baseline, err := projectconfig.Load(record.Directory)
+		manifest, baseline, err := projectconfig.LoadFile(record.Directory, record.ManifestFile())
 		if err != nil {
 			a.finishProjectError(err)
 			return
@@ -714,15 +1221,35 @@ func (a *App) saveProjectManifest(editor *projectEditor, manifest projectconfig.
 	a.projects.operation.Set(a.t("正在保存项目", "Saving project"))
 	a.projects.busy.Set(true)
 	a.projects.message.Set(projectNoMessage)
+	configFile := editor.configFilePath()
+	store := a.store
+	envRecordsSnap := maps.Clone(editor.envRecords.Peek())
 	go func() {
-		source, err := projectconfig.Save(editor.record.Directory, editor.baseline, manifest)
+		source, err := projectconfig.SaveFile(editor.record.Directory, configFile, editor.baseline, manifest)
 		if err != nil {
 			a.finishProjectError(err)
 			return
 		}
+		var synced map[string]localstate.Project
+		if store != nil && editor.record.ID != 0 {
+			ctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
+			synced, err = a.syncRootConfigFiles(ctx, store, envRecordsSnap, editor.record.ID, configFile)
+			cancel()
+			if err != nil {
+				a.finishProject(nil, projectIndexAfterYAML, "")
+				return
+			}
+		}
 		mygo.RunOnMain(func() {
 			saved := *editor
+			saved.record.ConfigFile = configFile
+			saved.configFile.Set(configFile)
 			saved.manifest, saved.baseline = manifest, source
+			saved.initialMode = deriveReleaseMode(manifest.Components, manifest.Builds)
+			if synced != nil {
+				saved.envRecords.Set(synced)
+				a.applySyncedConfigEntries(synced)
+			}
 			a.finishProject(&saved, projectSaved, "")
 		})
 	}()
@@ -741,6 +1268,62 @@ func (a *App) loadProjectEditor(store *localstate.Store, record localstate.Proje
 		a.finishProject(nil, projectDatabaseError, "")
 		return
 	}
+	allProjects, err := store.Projects(ctx)
+	if err != nil {
+		a.finishProject(nil, projectDatabaseError, "")
+		return
+	}
+	dirKey := strings.ToLower(filepath.Clean(record.Directory))
+	envRecords := make(map[string]localstate.Project)
+	envTargetMap := make(map[string][]int64)
+	envVarCountMap := make(map[string]int)
+	for _, p := range allProjects {
+		if strings.ToLower(filepath.Clean(p.Directory)) != dirKey {
+			continue
+		}
+		g := normalizedHostGroup(p.HostGroup)
+		envRecords[g] = p
+		tids, err := store.ProjectTargets(ctx, p.ID)
+		if err != nil {
+			a.finishProject(nil, projectDatabaseError, "")
+			return
+		}
+		envTargetMap[g] = tids
+		pVars, err := store.ProjectEnvironment(ctx, p.ID)
+		if err != nil {
+			a.finishProject(nil, projectDatabaseError, "")
+			return
+		}
+		envVarCountMap[g] = len(pVars)
+	}
+	curGroup := normalizedHostGroup(record.HostGroup)
+	if _, ok := envRecords[curGroup]; !ok && record.ID != 0 {
+		envRecords[curGroup] = record
+		envTargetMap[curGroup] = ids
+		envVarCountMap[curGroup] = len(variables)
+	}
+	var enabled []string
+	for g := range envRecords {
+		if g != "" {
+			enabled = append(enabled, g)
+		}
+	}
+	slices.Sort(enabled)
+	initialGroup := curGroup
+	initialTargets := ids
+	initialVars := variables
+	if curGroup == "" && len(enabled) > 0 {
+		initialGroup = enabled[0]
+		initialTargets = envTargetMap[initialGroup]
+		if rec, ok := envRecords[initialGroup]; ok && rec.ID != 0 {
+			vars, err := store.ProjectEnvironment(ctx, rec.ID)
+			if err != nil {
+				a.finishProject(nil, projectDatabaseError, "")
+				return
+			}
+			initialVars = vars
+		}
+	}
 	editor := makeProjectEditor(record, manifest, baseline, ids)
 	needsReview, err := store.ProjectNeedsReview(ctx, record.ID)
 	if err == nil && needsReview {
@@ -751,8 +1334,15 @@ func (a *App) loadProjectEditor(store *localstate.Store, record localstate.Proje
 		return
 	}
 	mygo.RunOnMain(func() {
+		editor.envRecords.Set(envRecords)
+		editor.envTargetMap.Set(envTargetMap)
+		editor.envVarCountMap.Set(envVarCountMap)
+		editor.enabledGroups.Set(enabled)
+		editor.envGroup.Set(initialGroup)
+		editor.targets.Set(slices.Clone(initialTargets))
+		editor.targetDraft.Set(slices.Clone(initialTargets))
 		editor.needsReview.Set(needsReview)
-		editor.environment.records.Set(variables)
+		editor.environment.records.Set(initialVars)
 		if draft != nil {
 			editor.adoptProjectDraft(draft)
 		}
@@ -761,19 +1351,42 @@ func (a *App) loadProjectEditor(store *localstate.Store, record localstate.Proje
 }
 
 func makeProjectEditor(record localstate.Project, manifest projectconfig.Manifest, baseline []byte, targets []int64) *projectEditor {
+	mode := deriveReleaseMode(manifest.Components, manifest.Builds)
+	group := normalizedHostGroup(record.HostGroup)
+	records := make(map[string]localstate.Project)
+	if record.ID != 0 {
+		records[group] = record
+	}
+	targetMap := make(map[string][]int64)
+	if len(targets) > 0 {
+		targetMap[group] = slices.Clone(targets)
+	}
+	var enabled []string
+	if group != "" {
+		enabled = []string{group}
+	}
 	return &projectEditor{
 		record: record, manifest: manifest, baseline: baseline,
-		name:        ui.NewSignal(manifest.Name),
-		tag:         ui.NewSignal(manifest.Tag),
-		components:  ui.NewSignalFunc(componentInputs(manifest.Components), slices.Equal),
-		dockerIndex: ui.NewSignal(manifest.DockerIndex),
-		builds:      ui.NewSignalFunc(buildInputs(manifest.Builds), slices.Equal),
-		compose:     ui.NewSignalFunc(composeInputs(manifest.Deploy.Compose.Files), slices.Equal),
-		targets:     ui.NewSignalFunc(targets, slices.Equal),
-		targetDraft: ui.NewSignalFunc(slices.Clone(targets), slices.Equal),
-		tab:         ui.NewSignal("general"),
-		needsReview: ui.NewSignal(false),
-		environment: newEnvironmentEditor(nil),
+		name:           ui.NewSignal(manifest.Name),
+		configFile:     ui.NewSignal(record.ManifestFile()),
+		releaseMode:    ui.NewSignal(mode),
+		initialMode:    mode,
+		tag:            ui.NewSignal(manifest.Tag),
+		components:     ui.NewSignalFunc(componentInputs(manifest.Components), slices.Equal),
+		dockerIndex:    ui.NewSignal(manifest.DockerIndex),
+		dockerExpanded: ui.NewSignal(false),
+		builds:         ui.NewSignalFunc(buildInputs(manifest.Builds), slices.Equal),
+		compose:        ui.NewSignalFunc(composeInputs(manifest.Deploy.Compose.Files), slices.Equal),
+		targets:        ui.NewSignalFunc(targets, slices.Equal),
+		targetDraft:    ui.NewSignalFunc(slices.Clone(targets), slices.Equal),
+		envGroup:       ui.NewSignal(group),
+		envRecords:     ui.NewSignalFunc(records, nil),
+		envTargetMap:   ui.NewSignalFunc(targetMap, nil),
+		enabledGroups:  ui.NewSignalFunc(enabled, slices.Equal),
+		envVarCountMap: ui.NewSignalFunc(map[string]int{}, nil),
+		tab:            ui.NewSignal("general"),
+		needsReview:    ui.NewSignal(false),
+		environment:    newEnvironmentEditor(nil),
 	}
 }
 
@@ -789,36 +1402,33 @@ func (a *App) finishProjectError(err error) {
 }
 
 func (a *App) finishProject(editor *projectEditor, message projectMessage, detail string) {
-	mygo.RunOnMain(func() {
-		a.projects.detail.Set(detail)
-		a.projects.message.Set(message)
-		if editor != nil && editor.record.ID != 0 {
-			a.resources.projectID = editor.record.ID
-			entry := projectSummary{Project: editor.record, name: editor.manifest.Name, valid: editor.baseline != nil, checkedAt: time.Now()}
-			entries := slices.Clone(a.projects.entries.Get())
-			index := slices.IndexFunc(entries, func(old projectSummary) bool { return old.ID == entry.ID })
-			if index < 0 {
-				entries = append(entries, entry)
-			} else {
-				entries[index] = entry
-			}
-			a.projects.entries.Set(entries)
+	mygo.RunOnMain(func() { a.applyProjectResult(editor, message, detail) })
+}
+
+func (a *App) applyProjectResult(editor *projectEditor, message projectMessage, detail string) {
+	a.projects.detail.Set(detail)
+	a.projects.message.Set(message)
+	if editor != nil && editor.record.ID != 0 {
+		a.resources.projectID = editor.record.ID
+		a.upsertProjectEntry(editor.record, editor.manifest.Name, editor.baseline != nil)
+	}
+	if editor != nil {
+		if editor != a.projects.editor.Peek() {
+			a.projects.envDialog.Set("")
 		}
-		if editor != nil {
-			a.projects.editor.Set(editor)
+		a.projects.editor.Set(editor)
+	}
+	a.projects.operation.Set("")
+	a.projects.busy.Set(false)
+	if a.projects.saveVariableAfterCreate {
+		a.projects.saveVariableAfterCreate = false
+		if message == projectSaved && editor != nil && editor.record.ID != 0 && editor.environment.dirty() {
+			a.saveProjectEnvironment(editor, editor.environment.scope.Peek())
 		}
-		a.projects.operation.Set("")
-		a.projects.busy.Set(false)
-		if a.projects.saveVariableAfterCreate {
-			a.projects.saveVariableAfterCreate = false
-			if message == projectSaved && editor != nil && editor.record.ID != 0 && editor.environment.dirty() {
-				a.saveProjectEnvironment(editor, 0)
-			}
-		}
-		next := a.projects.afterSave
-		a.projects.afterSave = nil
-		if next != nil && message == projectSaved && editor != nil && !editor.dirty() {
-			next()
-		}
-	})
+	}
+	next := a.projects.afterSave
+	a.projects.afterSave = nil
+	if next != nil && message == projectSaved && editor != nil && !editor.dirty() {
+		next()
+	}
 }

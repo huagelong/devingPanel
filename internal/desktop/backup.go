@@ -395,7 +395,11 @@ func (a *App) restoredProjectReview(editor *projectEditor) {
 		a.renderDialog(body, dialogLayout{
 			title: func() string { return a.t("复核项目", "Review project") }, close: func() { confirm.Set(false) },
 			content: func() {
-				dialogTarget(editor.name.Peek(), editor.record.Directory)
+				targetDetail := editor.record.Directory
+				if cfg := projectConfigDisplay(editor.record, false); cfg != "" {
+					targetDetail += " · " + cfg
+				}
+				dialogTarget(editor.name.Peek(), targetDetail)
 				ui.Text(func() string {
 					return a.t("确认已核对项目配置并可重新发布？", "Confirm that the project is ready to release again?")
 				})
@@ -493,19 +497,24 @@ func (a *App) restoreBackup(store *localstate.Store, backup localstate.BackupCon
 		hosts, hostErr := store.Hosts(ctx)
 		projects, projectErr := store.Projects(ctx)
 		groups, groupErr := store.HostGroups(ctx)
+		groupEnvCodes, _ := store.HostGroupEnvCodes(ctx)
 		summaries := readProjectSummaries(projects)
 		schedule, _ := store.CleanupSchedule(ctx)
 		mygo.RunOnMain(func() {
 			a.stopMCP()
 			a.hosts.entries.Set(hosts)
 			a.hosts.groups.Set(groups)
+			if groupEnvCodes != nil {
+				a.hosts.groupEnvCodes.Set(groupEnvCodes)
+			}
 			a.hosts.checks.Set(map[int64]hostObservation{})
 			a.hosts.detailID.Set(0)
 			a.resources.projectID = 0
 			a.hosts.terminal.Set(nil)
 			a.hosts.loadFailed.Set(hostErr != nil || groupErr != nil)
 			a.projects.editor.Set(nil)
-			a.projects.creationName.Set(nil)
+			a.projects.creation.Set(nil)
+			a.projects.configPicker.Set(nil)
 			a.projects.entries.Set(summaries)
 			a.projects.loadFailed.Set(projectErr != nil)
 			a.release.step.Set(releaseProjectStep)
@@ -584,7 +593,7 @@ func encryptCurrentBackup(ctx context.Context, store *localstate.Store, value st
 	}
 	for i := range backup.Projects {
 		project := &backup.Projects[i]
-		if manifest, _, err := projectconfig.Load(project.Directory); err == nil {
+		if manifest, _, err := projectconfig.LoadFile(project.Directory, project.ConfigFile); err == nil {
 			for _, build := range manifest.Builds {
 				for key := range build.Args {
 					project.BuildArgs = append(project.BuildArgs, key)

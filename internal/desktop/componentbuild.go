@@ -3,6 +3,7 @@ package desktop
 import (
 	"archive/tar"
 	"archive/zip"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"debug/elf"
@@ -16,6 +17,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -48,6 +50,58 @@ func (b *buildCache) close() {
 	}
 }
 
+type streamingBuildWriter struct {
+	mu      sync.Mutex
+	pending []byte
+	redact  *strings.Replacer
+	emit    func(string)
+}
+
+func newStreamingBuildWriter(redact *strings.Replacer, emit func(string)) *streamingBuildWriter {
+	return &streamingBuildWriter{redact: redact, emit: emit}
+}
+
+func (w *streamingBuildWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	w.pending = append(w.pending, p...)
+	var chunk []byte
+	if idx := bytesLastNewline(w.pending); idx >= 0 {
+		chunk = slices.Clone(w.pending[:idx+1])
+		w.pending = w.pending[idx+1:]
+	} else if len(w.pending) >= 4096 {
+		chunk = slices.Clone(w.pending)
+		w.pending = nil
+	}
+	w.mu.Unlock()
+	if len(chunk) > 0 && w.emit != nil {
+		if safe := filteredBuildText(chunk, w.redact); safe != "" {
+			w.emit(safe)
+		}
+	}
+	return len(p), nil
+}
+
+func (w *streamingBuildWriter) Flush() {
+	w.mu.Lock()
+	rem := slices.Clone(w.pending)
+	w.pending = nil
+	w.mu.Unlock()
+	if len(rem) > 0 && w.emit != nil {
+		if safe := filteredBuildText(rem, w.redact); safe != "" {
+			w.emit(safe)
+		}
+	}
+}
+
+func bytesLastNewline(data []byte) int {
+	for i := len(data) - 1; i >= 0; i-- {
+		if data[i] == '\n' || data[i] == '\r' {
+			return i
+		}
+	}
+	return -1
+}
+
 func localBuild(ctx context.Context, dir string, k commandKey, redact *strings.Replacer, log func(string)) error {
 	cmd := buildShell(ctx, k.command)
 	cmd.Dir = dir
@@ -56,12 +110,10 @@ func localBuild(ctx context.Context, dir string, k commandKey, redact *strings.R
 	if k.goBuild {
 		cmd.Env = append(cmd.Env, "GOOS=linux", "GOARCH="+strings.TrimPrefix(k.platform, "linux/"))
 	}
-	var tail containerLogTail
-	cmd.Stdout, cmd.Stderr = &tail, &tail
+	writer := newStreamingBuildWriter(redact, log)
+	cmd.Stdout, cmd.Stderr = writer, writer
 	err := cmd.Run()
-	if safe := filteredBuildText(tail.data, redact); safe != "" {
-		log(safe)
-	}
+	writer.Flush()
 	if err != nil {
 		return errors.New("构建命令执行失败，请检查本机工具和命令")
 	}
@@ -235,7 +287,7 @@ func packApplicationAt(ctx context.Context, work *os.Root, c projectconfig.Compo
 				if !targetInfo.Mode().IsRegular() || targetInfo.Size() == 0 {
 					return errors.New("产物目录为空或缺少启动文件")
 				}
-				if c.Kind == "custom" {
+				if c.Kind == "custom" && c.Runtime == "" {
 					f, err := root.Open(resolved)
 					if err != nil {
 						return err
@@ -263,10 +315,10 @@ func packApplicationAt(ctx context.Context, work *os.Root, c projectconfig.Compo
 		}
 		defer f.Close()
 		mode := int64(0644)
-		if info.Mode()&0111 != 0 || c.Kind == "go" || c.Kind == "custom" && target == c.Entry {
+		if info.Mode()&0111 != 0 || c.Kind == "go" || (c.Kind == "custom" && c.Runtime == "" && target == c.Entry) {
 			mode = 0755
 		}
-		if c.Kind == "go" || strings.HasSuffix(target, ".node") || c.Kind == "custom" && target == c.Entry {
+		if c.Kind == "go" || strings.HasSuffix(target, ".node") || (c.Kind == "custom" && c.Runtime == "" && target == c.Entry) {
 			if err := verifyELF(f, platform); err != nil {
 				return err
 			}
@@ -319,40 +371,131 @@ func packApplicationAt(ctx context.Context, work *os.Root, c projectconfig.Compo
 	return componentBundle{archive.Name(), digest, info.Size()}, nil
 }
 
-func (a *App) testComponent(dir string, c projectconfig.Component) {
+func (a *App) testComponent(dir string, row *componentInput) {
+	c := row.value()
 	if err := c.Validate(); err != nil {
 		a.notify(err.Error(), false)
 		return
 	}
-	a.showConfirmation(mygo.MessageOptions{Title: a.t("测试本机构建", "Test local build"), Message: c.Name + " · linux/amd64", Detail: filepath.Join(dir, c.Workdir) + "\n" + c.Command, Buttons: []string{a.t("取消", "Cancel"), a.t("运行命令", "Run command")}}, []string{"verify"}, func(choice int) {
+	a.showConfirmation(mygo.MessageOptions{
+		Title:   a.t("测试本机构建", "Test local build"),
+		Message: c.Name + " · linux/amd64",
+		Detail:  filepath.Join(dir, c.Workdir) + "\n" + c.Command,
+		Buttons: []string{a.t("取消", "Cancel"), a.t("运行命令", "Run command")},
+	}, []string{"verify"}, func(choice int) {
 		if choice != 1 || a.projectChangesBlocked() {
 			return
 		}
+		ctx, cancel := context.WithTimeout(a.ctx, 30*time.Minute)
+		row.testCancel = cancel
+		header := "$ " + c.Command + "\n"
+		if row.testStatus != nil {
+			row.testStatus.Set("running")
+		}
+		if row.testSummary != nil {
+			row.testSummary.Set(a.t("正在测试构建…", "Testing build…"))
+		}
+		if row.testLog != nil {
+			row.testLog.Set(header)
+		}
+		a.projects.testLogDialog.Set(row)
 		a.projects.busy.Set(true)
 		a.projects.operation.Set(a.t("正在测试构建", "Testing build"))
+
+		var logMu sync.Mutex
+		var logBuf strings.Builder
+		logBuf.WriteString(header)
+		dirty := false
+		done := false
+		appendLog := func(chunk string) {
+			logMu.Lock()
+			defer logMu.Unlock()
+			logBuf.WriteString(chunk)
+			dirty = true
+		}
+
+		stopTick := make(chan struct{})
+		tickDone := make(chan struct{})
 		go func() {
-			ctx, cancel := context.WithTimeout(a.ctx, 30*time.Minute)
+			defer close(tickDone)
+			ticker := time.NewTicker(120 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-stopTick:
+					return
+				case <-ticker.C:
+					logMu.Lock()
+					if !dirty || done {
+						logMu.Unlock()
+						continue
+					}
+					snapshot := logBuf.String()
+					dirty = false
+					logMu.Unlock()
+					mygo.RunOnMain(func() {
+						if row.testLog != nil && row.testStatus != nil && row.testStatus.Peek() == "running" {
+							row.testLog.Set(snapshot)
+						}
+					})
+				}
+			}
+		}()
+
+		go func() {
 			defer cancel()
 			cache := newBuildCache()
 			defer cache.close()
-			var lastLine string
 			bundle, err := cache.build(ctx, dir, c, "linux/amd64", nil, func(output string) {
-				if line, ok := strings.CutSuffix(output, "\n"); ok {
-					if i := strings.LastIndexByte(line, '\n'); i >= 0 {
-						line = line[i+1:]
+				if output != "" {
+					if !strings.HasSuffix(output, "\n") {
+						output += "\n"
 					}
-					runes := []rune(line)
-					lastLine = "\n" + string(runes[:min(len(runes), 140)])
+					appendLog(output)
 				}
 			})
+			logMu.Lock()
+			done = true
+			finalLog := logBuf.String()
+			logMu.Unlock()
+			close(stopTick)
+			<-tickDone
+			canceled := errors.Is(ctx.Err(), context.Canceled)
 			mygo.RunOnMain(func() {
+				row.testCancel = nil
 				a.projects.busy.Set(false)
 				a.projects.operation.Set("")
-				if err != nil {
-					a.notify(c.Name+" · "+err.Error()+lastLine, false)
+				if row.testLog != nil {
+					row.testLog.Set(finalLog)
+				}
+				if canceled {
+					if row.testStatus != nil {
+						row.testStatus.Set("canceled")
+					}
+					if row.testSummary != nil {
+						row.testSummary.Set(a.t("已终止测试构建", "Test build canceled"))
+					}
+					a.notify(c.Name+" · "+a.t("已终止测试构建", "Test build canceled"), false)
 					return
 				}
-				a.notify(fmt.Sprintf("%s · %d bytes", c.Name, bundle.size), true)
+				if err != nil {
+					if row.testStatus != nil {
+						row.testStatus.Set("error")
+					}
+					if row.testSummary != nil {
+						row.testSummary.Set(a.t("测试构建失败 · ", "Test build failed · ") + err.Error())
+					}
+					a.notify(c.Name+" · "+err.Error(), false)
+					return
+				}
+				if row.testStatus != nil {
+					row.testStatus.Set("success")
+				}
+				msg := fmt.Sprintf(a.t("测试构建成功 · %d bytes", "Test build succeeded · %d bytes"), bundle.size)
+				if row.testSummary != nil {
+					row.testSummary.Set(msg)
+				}
+				a.notify(c.Name+" · "+fmt.Sprintf("%d bytes", bundle.size), true)
 			})
 		}()
 	})
@@ -383,8 +526,10 @@ func filteredBuildText(data []byte, redact *strings.Replacer) string {
 	var stream buildOutputStream
 	filter := dockerBuildLog{redactArgs: redact}
 	var output strings.Builder
-	text := strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(string(decodeBuildOutput(data)))
-	for line := range strings.SplitSeq(text, "\n") {
+	normalized := bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
+	normalized = bytes.ReplaceAll(normalized, []byte("\r"), []byte("\n"))
+	for rawLine := range bytes.SplitSeq(normalized, []byte("\n")) {
+		line := string(decodeBuildOutput(rawLine))
 		stream.pending = []byte(line)
 		stream.oversized = len(line) > 65536
 		body := line

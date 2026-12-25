@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -23,10 +24,38 @@ type Component struct {
 	Runtime     string `yaml:"runtime,omitempty" json:"runtime"`
 	Entry       string `yaml:"entry,omitempty" json:"entry"`
 	Options     string `yaml:"options,omitempty" json:"options"`
-	Args        string `yaml:"args,omitempty" json:"args"`
-	Environment string `yaml:"environment,omitempty" json:"environment"`
-	Health      string `yaml:"health,omitempty" json:"health"`
-	Timeout     string `yaml:"timeout,omitempty" json:"timeout"`
+	Args        string   `yaml:"args,omitempty" json:"args"`
+	Environment string   `yaml:"environment,omitempty" json:"environment"`
+	Persist     string   `yaml:"persist,omitempty" json:"persist,omitempty"`
+	PreStart    []string `yaml:"pre_start,omitempty" json:"pre_start,omitempty"`
+	Health      string   `yaml:"health,omitempty" json:"health"`
+	Timeout     string   `yaml:"timeout,omitempty" json:"timeout"`
+}
+
+type PreStartCommand struct {
+	IgnoreFailure bool
+	Executable    string
+	Args          []string
+}
+
+func (c Component) Equal(other Component) bool {
+	return c.Name == other.Name &&
+		c.Kind == other.Kind &&
+		c.Workdir == other.Workdir &&
+		c.Command == other.Command &&
+		c.Output == other.Output &&
+		c.Directory == other.Directory &&
+		c.Unit == other.Unit &&
+		c.User == other.User &&
+		c.Runtime == other.Runtime &&
+		c.Entry == other.Entry &&
+		c.Options == other.Options &&
+		c.Args == other.Args &&
+		c.Environment == other.Environment &&
+		c.Persist == other.Persist &&
+		slices.Equal(c.PreStart, other.PreStart) &&
+		c.Health == other.Health &&
+		c.Timeout == other.Timeout
 }
 
 var (
@@ -60,6 +89,96 @@ func (c Component) Variables() (map[string]string, error) {
 	return result, nil
 }
 
+func isDisallowedPersistSegment(seg string) bool {
+	base := strings.ToLower(seg)
+	return base == ".git" || base == ".npmrc" || base == ".env" || strings.HasPrefix(base, ".env.")
+}
+
+// PersistPaths 返回经过校验的相对持久化目录路径列表（空格分隔）。
+func (c Component) PersistPaths() ([]string, error) {
+	tokens := strings.Fields(c.Persist)
+	if len(tokens) > 20 {
+		return nil, errors.New("持久化路径不能超过 20 个")
+	}
+	entry := ""
+	if c.Entry != "" {
+		entry = path.Clean(strings.TrimPrefix(c.Entry, "./"))
+	}
+	result := make([]string, 0, len(tokens))
+	for _, raw := range tokens {
+		if strings.ContainsAny(raw, "\\:\x00\r\n") {
+			return nil, errors.New("持久化路径必须为安全相对路径，如 logs data manifest")
+		}
+		p := path.Clean(strings.TrimPrefix(raw, "./"))
+		if !validProjectPath(p) || !linuxPath.MatchString("/"+p) {
+			return nil, errors.New("持久化路径必须为安全相对路径，如 logs data manifest")
+		}
+		for seg := range strings.SplitSeq(p, "/") {
+			if isDisallowedPersistSegment(seg) {
+				return nil, errors.New("持久化路径不能包含 .git、.env 或 .npmrc")
+			}
+		}
+		if (c.Kind == "go" && p == "app") || (c.Kind == "java" && p == "app.jar") ||
+			(entry != "" && (p == entry || strings.HasPrefix(entry+"/", p+"/"))) {
+			return nil, errors.New("持久化路径不能与组件启动文件冲突")
+		}
+		for _, existing := range result {
+			if p == existing || strings.HasPrefix(p+"/", existing+"/") || strings.HasPrefix(existing+"/", p+"/") {
+				return nil, errors.New("持久化路径不能重复或互相嵌套")
+			}
+		}
+		result = append(result, p)
+	}
+	return result, nil
+}
+
+// PreStartCommands 解析并校验启动前命令（对应 systemd ExecStartPre）。
+func (c Component) PreStartCommands() ([]PreStartCommand, error) {
+	if len(c.PreStart) > 10 {
+		return nil, errors.New("启动前命令不能超过 10 条")
+	}
+	result := make([]PreStartCommand, 0, len(c.PreStart))
+	for _, raw := range c.PreStart {
+		if strings.ContainsAny(raw, "\r\n\x00") {
+			return nil, errors.New("每条启动前命令不能包含换行符")
+		}
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			return nil, errors.New("启动前命令不能为空行")
+		}
+		ignoreFailure := false
+		if strings.HasPrefix(line, "-") {
+			ignoreFailure = true
+			line = strings.TrimSpace(line[1:])
+		}
+		tokens := strings.Fields(line)
+		if len(tokens) == 0 {
+			return nil, errors.New("启动前命令须以 ./ 或绝对路径开头，如 ./app migrate:up")
+		}
+		exe := tokens[0]
+		switch {
+		case strings.HasPrefix(exe, "./"):
+			rel := path.Clean(strings.TrimPrefix(exe, "./"))
+			if !validProjectPath(rel) || !linuxPath.MatchString("/"+rel) {
+				return nil, errors.New("启动前命令的相对路径不合法，如 ./app migrate:up")
+			}
+			exe = "./" + rel
+		case strings.HasPrefix(exe, "/"):
+			if !linuxPath.MatchString(exe) || path.Clean(exe) != exe {
+				return nil, errors.New("启动前命令的绝对路径不合法")
+			}
+		default:
+			return nil, errors.New("启动前命令须以 ./ 或绝对路径开头，如 ./app migrate:up")
+		}
+		result = append(result, PreStartCommand{
+			IgnoreFailure: ignoreFailure,
+			Executable:    exe,
+			Args:          tokens[1:],
+		})
+	}
+	return result, nil
+}
+
 func (c Component) Validate() error {
 	if !unitName.MatchString(c.Name) || strings.EqualFold(c.Name, "compose") {
 		return errors.New("组件名须以字母开头，不能使用 compose")
@@ -76,12 +195,14 @@ func (c Component) Validate() error {
 			return errors.New("请填写服务名（不含 .service）和非 root 运行账号")
 		}
 		if (c.Kind == "go" && (c.Runtime != "" || c.Options != "" || c.Entry != "")) ||
-			(c.Kind == "java" && c.Entry != "") ||
-			(c.Kind == "custom" && (c.Runtime != "" || c.Options != "")) {
+			(c.Kind == "java" && c.Entry != "") {
 			return errors.New("当前组件类型不支持填写未使用的运行时、参数或入口字段")
 		}
-		if (c.Kind == "java" || c.Kind == "node") && (!linuxPath.MatchString(c.Runtime) || path.Clean(c.Runtime) != c.Runtime) {
-			return errors.New("请填写 Java 或 Node 的绝对路径")
+		if c.Kind == "custom" && c.Runtime == "" && c.Options != "" {
+			return errors.New("填写运行时参数前请先填写运行时绝对路径")
+		}
+		if (c.Kind == "java" || c.Kind == "node" || (c.Kind == "custom" && c.Runtime != "")) && (!linuxPath.MatchString(c.Runtime) || path.Clean(c.Runtime) != c.Runtime) {
+			return errors.New("请填写运行时的绝对路径")
 		}
 		if (c.Kind == "node" || c.Kind == "custom") && (!validProjectPath(c.Entry) || !linuxPath.MatchString("/"+c.Entry)) {
 			return errors.New("请填写产物目录内的启动文件")
@@ -92,8 +213,14 @@ func (c Component) Validate() error {
 		if _, err := c.Variables(); err != nil {
 			return err
 		}
+		if _, err := c.PersistPaths(); err != nil {
+			return err
+		}
+		if _, err := c.PreStartCommands(); err != nil {
+			return err
+		}
 	case "static":
-		if c.Environment != "" || c.Unit != "" || c.User != "" || c.Runtime != "" || c.Options != "" || c.Args != "" || c.Entry != "" {
+		if c.Environment != "" || c.Unit != "" || c.User != "" || c.Runtime != "" || c.Options != "" || c.Args != "" || c.Entry != "" || c.Persist != "" || len(c.PreStart) > 0 {
 			return errors.New("静态网站不使用服务配置")
 		}
 	default:

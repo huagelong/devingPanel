@@ -84,7 +84,7 @@ func readMCPSnapshot(ctx context.Context, store *localstate.Store, target mcpTar
 		return v, errMCPDenied
 	}
 	dir := v.project.Directory
-	v.manifest, v.source, err = projectconfig.Load(dir)
+	v.manifest, v.source, err = projectconfig.LoadFile(dir, v.project.ManifestFile())
 	if err != nil {
 		return v, err
 	}

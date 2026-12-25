@@ -160,7 +160,11 @@ func (a *App) shellToolbar() func() {
 				if name == "" {
 					name = filepath.Base(project.Directory)
 				}
-				items = append(items, command.Item{ID: "project/" + strconv.FormatInt(project.ID, 10), Title: name, Detail: project.Directory, Keywords: project.Directory, Disabled: a.projects.busy.Get()})
+				detail := project.Directory
+				if hint := projectConfigDisplay(project.Project, false); hint != "" {
+					detail += " · " + hint
+				}
+				items = append(items, command.Item{ID: "project/" + strconv.FormatInt(project.ID, 10), Title: name, Detail: detail, Keywords: project.Directory + " " + project.ManifestFile(), Disabled: a.projects.busy.Get()})
 			}
 
 			return items

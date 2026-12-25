@@ -16,7 +16,13 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Filename = "devingpanel.yaml"
+const (
+	Filename       = "devingpanel.yaml"
+	DockerFilename = "devingpanel.docker.yaml"
+	DirectFilename = "devingpanel.direct.yaml"
+	MixedFilename  = "devingpanel.mixed.yaml"
+	EnvDir         = ".devingpanel"
+)
 const CurrentVersion = 1
 
 const maxManifestSize = 64 * 1024
@@ -107,7 +113,7 @@ func checkFieldNames(document map[string]any) error {
 		}
 		for _, item := range items {
 			row, ok := item.(map[string]any)
-			if !ok || !onlyFields(row, "name", "kind", "workdir", "command", "output", "directory", "unit", "user", "runtime", "entry", "options", "args", "environment", "health", "timeout") {
+			if !ok || !onlyFields(row, "name", "kind", "workdir", "command", "output", "directory", "unit", "user", "runtime", "entry", "options", "args", "environment", "persist", "pre_start", "health", "timeout") {
 				return ErrFields
 			}
 		}

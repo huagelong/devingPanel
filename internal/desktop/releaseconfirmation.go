@@ -170,7 +170,7 @@ func (a *App) preflightPanel() {
 
 func (a *App) adjustReleaseTargetsButton() {
 	ui.Show(func() bool { return len(a.release.targets.Get()) > 0 && !a.release.busy.Get() }, func() {
-		a.namedAction(ui.Button(""), "adjust", func() string { return a.t("调整目标", "Adjust targets") }).Style(s.AlignSelf(s.Start)).OnClick(func() {
+		a.namedAction(ui.Button(""), "adjust", func() string { return a.t("调整目标", "Adjust targets") }).Style(s.NoShrink(true)).OnClick(func() {
 			a.release.adjustingTargets.Set(true)
 			a.release.message.Set("")
 			a.release.review.Set(nil)
@@ -195,7 +195,7 @@ func (a *App) releaseConfirmationSummary() {
 					}
 				}
 			})
-			a.adjustReleaseTargetsButton()
+			ui.Row().Children(a.adjustReleaseTargetsButton)
 			return
 		}
 		targets := review.batch
@@ -334,13 +334,17 @@ func (a *App) releaseVersionFacts(review *releaseReview, services, images []stri
 
 func (a *App) releaseTargetFacts(targets []batchTarget, review *releaseReview) {
 	ui.Column().Style(reviewSection).Children(func() {
-		ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
-			ui.Text(func() string {
-				return fmt.Sprintf(a.t("本次发布到 %d 台主机", "Release to %d hosts"), len(targets))
-			}).Style(section, s.Grow(1))
-			if reviewReady(review) {
-				a.historyResultBadge(a.t("预检通过", "Checks passed"), "success")
-			}
+		ui.Row().Style(s.Align(s.Center), s.Gap(12), s.Wrap(true)).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(10), s.Wrap(true), s.Grow(1), s.MinWidth(0)).Children(func() {
+				ui.Text(func() string {
+					return fmt.Sprintf(a.t("本次发布到 %d 台主机", "Release to %d hosts"), len(targets))
+				}).Style(section)
+				if reviewReady(review) {
+					ui.Box().Style(s.NoShrink(true)).Children(func() {
+						a.historyResultBadge(a.t("预检通过", "Checks passed"), "success")
+					})
+				}
+			})
 			a.adjustReleaseTargetsButton()
 		})
 		rows := func() {

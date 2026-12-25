@@ -98,7 +98,8 @@ func (a *App) lockScreen() {
 			}
 		}
 	}
-	a.projects.creationName.Set(nil)
+	a.projects.creation.Set(nil)
+	a.projects.configPicker.Set(nil)
 	a.hosts.terminal.Set(nil)
 	a.containerLog.Set(nil)
 	a.release.openReleaseLog.Set(0)

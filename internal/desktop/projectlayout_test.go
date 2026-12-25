@@ -19,15 +19,15 @@ func TestProjectResultCenteredInWindow(t *testing.T) {
 			app := New(t.Context())
 			app.page.Set(projects)
 			app.dataStatus.Set("ready")
-			editor := makeProjectEditor(localstate.Project{ID: 1, Directory: `D:\code\store`}, projectconfig.Manifest{Name: "store"}, nil, nil)
-			editor.tab.Set("targets")
+			editor := makeProjectEditor(localstate.Project{ID: 1, Directory: `D:\code\store`, HostGroup: "线上"}, projectconfig.Manifest{Name: "store"}, nil, nil)
 			app.projects.editor.Set(editor)
+			app.projects.envDialog.Set("线上")
 			tester := ui.NewTester(app.View, float32(width), 850)
 			defer tester.Close()
 			app.projects.message.Set(projectSaved)
 			tester.Frame()
 			tester.Advance(250 * time.Millisecond)
-			button, found := tester.Find("保存本机绑定")
+			button, found := tester.Find("全部保存")
 			result, visible := tester.Find("项目配置已保存。")
 			center := float32(width) / 2
 			if !found || !visible || result.Y+result.H/2 < 423 || result.Y+result.H/2 > 427 || result.X+result.W/2 < center-8 || result.X+result.W/2 > center+8 {
@@ -50,7 +50,6 @@ func TestProjectResultCenteredInWindow(t *testing.T) {
 			if !tester.HasText("本机绑定已保存。") || tester.HasText("项目配置已保存。") {
 				t.Fatal("incorrect save scope")
 			}
-			editor.tab.Set("environment")
 			editor.environment.expanded.Set(true)
 			editor.environment.name.Set("PORT")
 			tester.Frame()
@@ -80,24 +79,27 @@ func TestProjectEditorLayout(t *testing.T) {
 			defer tt.Close()
 			tt.Frame()
 			if width == 390 {
-				if tt.HasText("项目文件") || tt.Click("配置摘要") != nil || !tt.HasText("项目文件") {
-					t.Fatal("could not expand project summary")
+				if tt.HasText("项目目录") || tt.Click("发布就绪清单") != nil || !tt.HasText("项目目录") {
+					t.Fatal("could not expand release checklist")
 				}
-				if err := tt.Click("配置摘要"); err != nil || tt.HasText("项目文件") {
-					t.Fatalf("could not collapse project summary: %v", err)
+				if err := tt.Click("发布就绪清单"); err != nil || tt.HasText("项目目录") {
+					t.Fatalf("could not collapse release checklist: %v", err)
 				}
 			} else {
 				field, found := tt.Find("选择目录")
-				summary, visible := tt.Find("项目文件")
+				summary, visible := tt.Find("发布就绪清单")
 				if !found || !visible || summary.X <= field.X+field.W {
-					t.Fatalf("summary should be beside the form: %v %v", field, summary)
+					t.Fatalf("checklist should be beside the form: %v %v", field, summary)
 				}
 			}
-			for _, label := range []string{"选择目录", "全部保存", "Compose"} {
+			for _, label := range []string{"选择目录", "全部保存", "发布历史"} {
 				r, ok := tt.Find(label)
 				if !ok || r.X < 0 || r.X+r.W > float32(width)+1 {
 					t.Fatalf("%s out of bounds: %v", label, r)
 				}
+			}
+			if tt.HasText("Compose") || tt.HasText("部署环境") {
+				t.Fatal("standalone Compose or 部署环境 tab should be removed")
 			}
 			capture := func(tab string) {
 				dir := os.Getenv("PANEL_LAYOUT_CAPTURE")
@@ -116,51 +118,27 @@ func TestProjectEditorLayout(t *testing.T) {
 				}
 			}
 			capture("general")
-			if width == 390 && tt.Click("配置摘要") != nil {
-				t.Fatal("could not reopen summary")
+			if width == 390 && tt.Click("发布就绪清单") != nil {
+				t.Fatal("could not reopen checklist")
 			}
-			if err := tt.Click("查看目标主机"); err != nil || e.tab.Get() != "targets" || a.projectSummaryVisible.Get() {
-				t.Fatalf("cannot open targets from summary: %v", err)
-			}
-			if err := tt.Click("Compose"); err != nil || e.tab.Get() != "compose" {
-				t.Fatal("cannot switch to Compose")
+			if err := tt.Click("构建配置"); err != nil || e.tab.Get() != "build" {
+				t.Fatalf("cannot open build: %v", err)
 			}
 			tt.Frame()
-			capture("compose")
-			for _, tab := range []struct{ label, key, content string }{
-				{"环境变量", "environment", "添加变量"},
-				{"发布历史", "history", "暂无发布记录"},
-				{"目标主机", "targets", "添加目标"},
-				{"构建配置", "build", "添加构建"},
-			} {
-				if err := tt.Click(tab.label); err != nil || e.tab.Get() != tab.key {
-					t.Fatalf("cannot open %s: %v", tab.label, err)
-				}
-				tt.Frame()
-				capture(tab.key)
-				if tab.key == "history" && (tt.HasText("配置摘要") || tt.HasText("全部保存")) {
-					t.Fatal("release history must not show editing controls")
-				}
-				if tab.key == "environment" {
-					if _, ok := tt.Find("变量名"); ok {
-						t.Fatal("variable editor visible on entry")
-					}
-					if _, ok := tt.Find("校验变量"); !ok {
-						t.Fatal("missing validation action")
-					}
-					if err := tt.Click("添加变量"); err != nil || !e.environment.expanded.Get() {
-						t.Fatal("could not add variable")
-					}
-					tt.Frame()
-					if _, ok := tt.Find("变量名"); !ok {
-						t.Fatal("missing variable editor")
-					}
-					e.environment.resetDraft()
-					tt.Frame()
-				}
-				if _, ok := tt.Find(tab.content); !ok {
-					t.Fatalf("missing %s", tab.content)
-				}
+			if !tt.HasText("Compose 文件") || !tt.HasText("添加构建") {
+				t.Fatalf("missing inline Compose or build controls: %v", tt.Texts())
+			}
+			capture("build")
+			if err := tt.Click("发布历史"); err != nil || e.tab.Get() != "history" {
+				t.Fatalf("cannot open history tab: %v", err)
+			}
+			tt.Frame()
+			capture("history")
+			if tt.HasText("发布就绪清单") || tt.HasText("全部保存") {
+				t.Fatal("release history must not show editing controls")
+			}
+			if !tt.HasText("暂无发布记录") {
+				t.Fatal("missing empty history text")
 			}
 		})
 	}
@@ -170,7 +148,7 @@ func TestProjectDraftAcrossLayouts(t *testing.T) {
 	app := New(t.Context())
 	app.page.Set(projects)
 	app.dataStatus.Set("ready")
-	editor := makeProjectEditor(localstate.Project{ID: 1, Directory: `D:\code\store`}, projectconfig.Manifest{Name: "store"}, []byte("test"), []int64{1})
+	editor := makeProjectEditor(localstate.Project{ID: 1, Directory: `D:\code\store`, HostGroup: "线上"}, projectconfig.Manifest{Name: "store"}, []byte("test"), []int64{1})
 	app.projects.editor.Set(editor)
 	tester := ui.NewTester(app.View, 1876, 850)
 	defer tester.Close()
@@ -192,14 +170,22 @@ func TestProjectDraftAcrossLayouts(t *testing.T) {
 			t.Fatalf("discard at width %v: %v %v", width, err, tester.Texts())
 		}
 	}
-	if err := tester.Click("环境变量"); err != nil || tester.Click("添加变量") != nil {
-		t.Fatal("cannot open variable editor")
+	tester.Resize(1876, 950)
+	tester.Frame()
+	if err := tester.Click("编辑 线上"); err != nil {
+		t.Fatalf("cannot open deployment env dialog: %v %v", err, tester.Texts())
+	}
+	tester.Frame()
+	if err := tester.Click("添加变量"); err != nil {
+		t.Fatalf("cannot open variable editor: %v %v", err, tester.Texts())
 	}
 	editor.environment.name.Set("PORT")
 	editor.environment.value.Set("8080")
+	tester.Resize(390, 850)
+	tester.Frame()
 	tester.Resize(1876, 850)
 	tester.Frame()
-	if !tester.HasText("项目文件") || editor.environment.value.Get() != "8080" || !tester.HasText("有未保存的修改") {
+	if !tester.HasText("部署环境 · 线上") || editor.environment.value.Get() != "8080" || !editor.environment.dirty() {
 		t.Fatal("switching layouts lost the variable draft", tester.Texts())
 	}
 }

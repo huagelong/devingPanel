@@ -225,6 +225,24 @@ func (a *App) componentPreview(r *releaseReview) {
 							})
 						})
 					}
+					if persistPaths, err := c.PersistPaths(); err == nil && len(persistPaths) > 0 {
+						a.componentPreviewField(fmt.Sprintf(a.t("持久化目录 (%d)", "Persistent (%d)"), len(persistPaths)), func() {
+							ui.Row().Style(s.Wrap(true), s.Gap(6), s.MinWidth(0)).Children(func() {
+								for _, p := range persistPaths {
+									ui.Badge(p)
+								}
+							})
+						})
+					}
+					if len(c.PreStart) > 0 {
+						a.componentPreviewField(fmt.Sprintf(a.t("启动前命令 (%d)", "Pre-start (%d)"), len(c.PreStart)), func() {
+							ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Padding(6, 10), s.Radius(6), s.Background(s.Palette.Surface), s.Gap(2)).Children(func() {
+								for _, line := range c.PreStart {
+									ui.Text(line).Style(s.Font("monospace"), s.FontSize(12), s.MinWidth(0), wrapCode).Selectable()
+								}
+							})
+						})
+					}
 				}
 				if c.Health != "" {
 					a.componentPreviewField(a.t("健康检查", "Health check"), func() {
@@ -336,7 +354,15 @@ func checkRemoteComponent(client *ssh.Client, c projectconfig.Component) string 
 		return "component-tools"
 	}
 	if c.Service() {
-		_, err = remoteCommand(client, "sh", "-ec", `
+		var absPreStarts []string
+		if cmds, parseErr := c.PreStartCommands(); parseErr == nil {
+			for _, cmd := range cmds {
+				if strings.HasPrefix(cmd.Executable, "/") {
+					absPreStarts = append(absPreStarts, cmd.Executable)
+				}
+			}
+		}
+		checkArgs := append([]string{"sh", "-ec", `
  test "$(id -u)" = 0
  uid=$(id -u "$1"); test "$uid" != 0
  # 防止普通账号替换由 root 安装的服务文件。
@@ -348,11 +374,19 @@ func checkRemoteComponent(client *ssh.Client, c projectconfig.Component) string 
    fi
    d=$(dirname "$d")
  done
+ if test -e "$3/shared" || test -L "$3/shared"; then
+   test ! -L "$3/shared" && test -d "$3/shared"
+ fi
  test -w /etc/systemd/system
  test -d /run/systemd/system
  command -v systemctl
  if test -n "$2"; then test -x "$2"; fi
- `, "check", c.User, c.Runtime, c.Directory)
+ shift 3
+ for exe in "$@"; do
+   test -x "$exe"
+ done
+ `, "check", c.User, c.Runtime, c.Directory}, absPreStarts...)
+		_, err = remoteCommand(client, checkArgs...)
 		if err != nil {
 			return "component-runtime"
 		}

@@ -66,7 +66,7 @@ func TestGroupRenameKeepsCreateDraft(t *testing.T) {
 				}
 			}
 			tester.Type("second")
-			if err := tester.Click("重命名分组"); err != nil {
+			if err := tester.Click("编辑分组"); err != nil {
 				t.Fatal(err)
 			}
 			tester.Frame()
@@ -158,27 +158,27 @@ func TestReplaceTargetHost(t *testing.T) {
 			{ID: 1, Name: "web-1", Group: "a"}, {ID: 2, Name: "web-2", Group: "b"},
 			{ID: 3, Name: "web-3", Group: "b"}, {ID: 4, Name: "web-4", Group: "b"},
 		})
-		editor := &projectEditor{targetDraft: ui.NewSignalFunc([]int64{1, 2}, slices.Equal)}
+		editor := &projectEditor{record: localstate.Project{HostGroup: "b"}, targetDraft: ui.NewSignalFunc([]int64{2, 3}, slices.Equal)}
 		tester := ui.NewTester(func() { a.projectTargetForm(editor) }, float32(width), 840)
 		tester.Frame()
-		for i, label := range []string{"主机组", "主机别名"} {
-			if err := tester.Click(label); err != nil {
-				t.Fatal(err)
-			}
-			if i == 0 {
-				tester.Key(0, ui.KeyDown)
-			} else {
-				tester.Key(ui.Cmd, ui.KeyA)
-				tester.Type("web-4")
-			}
-			tester.Key(0, ui.KeyEnter)
-			tester.Frame()
-			if !slices.Equal(editor.targetDraft.Get(), []int64{int64(i + 3), 2}) {
-				t.Fatalf("%s: unexpected binding %v", label, editor.targetDraft.Get())
-			}
+		// 只能替换同分组主机，且不能把不同分组混绑。
+		if err := tester.Click("主机别名 · b"); err != nil {
+			t.Fatal(err)
 		}
-		preview := a.projectTargetsConfirmation([]int64{1, 2}, editor.targetDraft.Get())
-		for _, text := range []string{"web-4", "web-2", "将取消绑定", "web-1", "专属变量"} {
+		tester.Key(ui.Cmd, ui.KeyA)
+		tester.Type("web-4")
+		tester.Key(0, ui.KeyEnter)
+		tester.Frame()
+		if !slices.Equal(editor.targetDraft.Get(), []int64{4, 3}) {
+			t.Fatalf("unexpected same-group replacement %v", editor.targetDraft.Get())
+		}
+		editor.targetDraft.Set([]int64{1, 2})
+		tester.Frame()
+		if !tester.HasText("同一项目环境只能绑定同一分组的主机") {
+			t.Fatalf("missing mixed-group warning: %v", tester.Texts())
+		}
+		preview := a.projectTargetsConfirmation([]int64{1, 2}, []int64{4, 2})
+		for _, text := range []string{"web-4", "web-2", "将取消绑定", "web-1"} {
 			if !strings.Contains(preview.Detail, text) {
 				t.Fatalf("missing %s in %s", text, preview.Detail)
 			}

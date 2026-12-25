@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/huagelong/devingPanel/internal/projectconfig"
 )
 
 func (a *App) requestProjectDeletion(project projectSummary, name string) {
@@ -16,9 +17,13 @@ func (a *App) requestProjectDeletion(project projectSummary, name string) {
 	a.projects.busy.Set(true)
 	a.projects.message.Set(projectNoMessage)
 	store := a.store
+	message := name + "\n" + project.Directory
+	if project.ManifestFile() != projectconfig.Filename {
+		message += " · " + project.ManifestFile()
+	}
 	options := mygo.MessageOptions{
 		Parent: a.window, Title: a.t("删除项目？", "Delete project?"),
-		Message:       name + "\n" + project.Directory,
+		Message:       message,
 		Detail:        a.t("将移除本机项目记录、目标主机绑定和环境变量。项目文件、发布历史及远端服务会保留。", "This removes the local project entry, target bindings and environment variables. Project files, release history and remote services are kept."),
 		Buttons:       []string{a.t("取消", "Cancel"), a.t("删除", "Delete")},
 		DefaultButton: 0, CancelButton: 0, DestructiveButtons: []int{1},

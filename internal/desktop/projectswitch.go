@@ -7,7 +7,7 @@ import (
 )
 
 func (a *App) newProjectFromPane() {
-	a.leaveProject(func() { a.projects.creationName.Set(ui.NewSignal("")) })
+	a.leaveProject(func() { a.projects.creation.Set(newProjectCreationDraft()) })
 }
 
 func (a *App) importFromPane() { a.leaveProject(a.importProject) }

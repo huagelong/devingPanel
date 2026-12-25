@@ -53,10 +53,33 @@ func systemdUnit(c projectconfig.Component) string {
 		executable = c.Runtime
 		args = append(strings.Fields(c.Options), "./"+c.Entry)
 	case "custom":
-		executable = dir + "/app/" + c.Entry
+		if c.Runtime != "" {
+			executable = c.Runtime
+			args = append(strings.Fields(c.Options), "./"+c.Entry)
+		} else {
+			executable = dir + "/app/" + c.Entry
+		}
 	}
 	// systemd 自行解析参数，此处不通过 shell，转义变量和说明符。
 	escape := strings.NewReplacer("\\", "\\\\", "\"", "\\\"", "%", "%%", "$", "$$")
+	var preStartLines strings.Builder
+	if preStarts, err := c.PreStartCommands(); err == nil {
+		for _, cmd := range preStarts {
+			exe := cmd.Executable
+			if strings.HasPrefix(exe, "./") {
+				exe = dir + "/app/" + strings.TrimPrefix(exe, "./")
+			}
+			prefix := ""
+			if cmd.IgnoreFailure {
+				prefix = "-"
+			}
+			line := prefix + exe
+			for _, arg := range cmd.Args {
+				line += " \"" + escape.Replace(arg) + "\""
+			}
+			preStartLines.WriteString("ExecStartPre=" + line + "\n")
+		}
+	}
 	for _, arg := range append(args, strings.Fields(c.Args)...) {
 		executable += " \"" + escape.Replace(arg) + "\""
 	}
@@ -68,14 +91,15 @@ After=network.target
 Type=exec
 User=%s
 WorkingDirectory=%s/app
+Environment=HOME=%s/shared
 EnvironmentFile=%s/env
-ExecStart=%s
+%sExecStart=%s
 %sRestart=on-failure
 RestartSec=3
 
 [Install]
 WantedBy=multi-user.target
-`, c.Name, c.User, dir, dir, executable, stopPolicy)
+`, c.Name, c.User, dir, c.Directory, dir, preStartLines.String(), executable, stopPolicy)
 }
 
 var versionToken = regexp.MustCompile(`^[A-Za-z0-9_-]{20,64}$`)
@@ -163,6 +187,53 @@ func uploadComponent(client *ssh.Client, files *sftp.Client, c projectconfig.Com
  `, "extract", dir, b.digest)
 	if err != nil {
 		return err
+	}
+	if c.Service() {
+		persistPaths, err := c.PersistPaths()
+		if err != nil {
+			return err
+		}
+		cmdArgs := append([]string{"sh", "-ec", `
+ d=$1; rel=$2; user=$3
+ shift 3
+ shared="$d/shared"
+ app="$rel/app"
+ uid=$(id -u "$user")
+ gid=$(id -g "$user")
+ mkdir -p "$shared"
+ test ! -L "$shared"
+ chown "$uid:$gid" "$shared"
+ shared_real=$(realpath "$shared")
+ for p in "$@"; do
+   target="$shared/$p"
+   link="$app/$p"
+   test ! -L "$target"
+   case "$(realpath -m "$target")" in "$shared_real/"*) ;; *) exit 1;; esac
+   if test ! -e "$target"; then
+     mkdir -p "$target"
+     if test -d "$link" && test ! -L "$link"; then
+       cp -a "$link/." "$target/"
+     fi
+     chown -R "$uid:$gid" "$target"
+   else
+     test -d "$target" && test ! -L "$target"
+     chown "$uid:$gid" "$target"
+   fi
+   parent=$(dirname "$p")
+   while test "$parent" != "." && test "$parent" != "/"; do
+     chown "$uid:$gid" "$shared/$parent"
+     parent=$(dirname "$parent")
+   done
+   if test -e "$link" || test -L "$link"; then
+     rm -rf -- "$link"
+   fi
+   mkdir -p "$(dirname "$link")"
+   ln -s "$target" "$link"
+ done
+ `, "persist", c.Directory, dir, c.User}, persistPaths...)
+		if _, err := remoteCommand(client, cmdArgs...); err != nil {
+			return err
+		}
 	}
 	v.FilesDigest, err = componentDigest(client, *v)
 	return err

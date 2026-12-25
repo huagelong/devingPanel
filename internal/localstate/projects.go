@@ -5,48 +5,114 @@ import (
 	"errors"
 
 	"github.com/egoist/mygo/plugins/sqlite"
+	"github.com/huagelong/devingPanel/internal/projectconfig"
 )
 
-var ErrProjectDeletionBlocked = errors.New("project is missing or has unfinished releases")
+var (
+	ErrProjectDeletionBlocked = errors.New("project is missing or has unfinished releases")
+	ErrMixedHostGroups        = errors.New("project targets must belong to the same host group")
+	ErrHostGroupInUse         = errors.New("host is bound to a project and cannot change host group")
+)
 
 type Project struct {
-	ID        int64
-	Directory string
+	ID         int64
+	Directory  string
+	HostGroup  string
+	ConfigFile string
+}
+
+// ManifestFile 返回项目在本地代码目录内的配置文件相对路径，默认 devingpanel.yaml。
+func (p Project) ManifestFile() string {
+	if p.ConfigFile == "" {
+		return projectconfig.Filename
+	}
+	return p.ConfigFile
+}
+
+func canonicalHostGroup(group string) string {
+	if group == "未分组" {
+		return ""
+	}
+	return group
 }
 
 func (s *Store) Projects(ctx context.Context) ([]Project, error) {
-	rows, err := s.db.Query(ctx, "SELECT id, directory FROM projects ORDER BY id")
+	rows, err := s.db.Query(ctx, "SELECT id, directory, host_group, config_file FROM projects ORDER BY id")
 	if err != nil {
 		return nil, err
 	}
 	projects := make([]Project, 0, len(rows.Values))
 	for _, row := range rows.Values {
-		projects = append(projects, Project{ID: row[0].(int64), Directory: row[1].(string)})
+		projects = append(projects, Project{ID: row[0].(int64), Directory: row[1].(string), HostGroup: row[2].(string), ConfigFile: row[3].(string)})
 	}
 	return projects, nil
 }
 
 func (store *Store) RelocateProject(ctx context.Context, previous Project, directory string) (Project, error) {
-	rows, err := store.db.Query(ctx, `UPDATE projects SET directory=? WHERE id=? AND directory=?
-		AND NOT EXISTS (SELECT 1 FROM projects WHERE directory=? COLLATE NOCASE AND id<>?) RETURNING id`,
-		directory, previous.ID, previous.Directory, directory, previous.ID)
+	return store.RelocateProjectFile(ctx, previous, directory, previous.ManifestFile())
+}
+
+func (store *Store) RelocateProjectFile(ctx context.Context, previous Project, directory, configFile string) (Project, error) {
+	configFile, err := projectconfig.NormalizeConfigFile(configFile)
+	if err != nil {
+		return Project{}, err
+	}
+	hostGroup := canonicalHostGroup(previous.HostGroup)
+	rows, err := store.db.Query(ctx, `UPDATE projects SET directory=?, config_file=? WHERE id=? AND directory=? AND host_group=?
+		AND NOT EXISTS (SELECT 1 FROM projects WHERE directory=? COLLATE NOCASE AND host_group=? COLLATE NOCASE AND id<>?) RETURNING id`,
+		directory, configFile, previous.ID, previous.Directory, hostGroup, directory, hostGroup, previous.ID)
 	if err != nil {
 		return Project{}, err
 	}
 	if len(rows.Values) != 1 {
-		return Project{}, errors.New("project changed or folder already linked")
+		return Project{}, errors.New("project changed or directory environment already linked")
 	}
-	return Project{ID: previous.ID, Directory: directory}, nil
+	return Project{ID: previous.ID, Directory: directory, HostGroup: hostGroup, ConfigFile: configFile}, nil
+}
+
+func (s *Store) SetProjectConfigFile(ctx context.Context, projectID int64, configFile string) error {
+	configFile, err := projectconfig.NormalizeConfigFile(configFile)
+	if err != nil {
+		return err
+	}
+	result, err := s.db.Execute(ctx, "UPDATE projects SET config_file=? WHERE id=?", configFile, projectID)
+	if err == nil && result.Changes != 1 {
+		return errors.New("project not found")
+	}
+	return err
 }
 
 func (s *Store) ImportProject(ctx context.Context, directory string) (Project, error) {
-	rows, err := s.db.Query(ctx, `INSERT INTO projects (directory) VALUES (?)
-		ON CONFLICT(directory) DO UPDATE SET directory = excluded.directory
-		RETURNING id`, directory)
+	return s.ImportProjectEnv(ctx, directory, "", projectconfig.Filename)
+}
+
+func (s *Store) ImportProjectFile(ctx context.Context, directory, configFile string) (Project, error) {
+	return s.ImportProjectEnv(ctx, directory, "", configFile)
+}
+
+// ImportProjectEnv 按 (目录, 目标主机组) 唯一导入或更新项目环境记录。
+func (s *Store) ImportProjectEnv(ctx context.Context, directory, hostGroup, configFile string) (Project, error) {
+	hostGroup = canonicalHostGroup(hostGroup)
+	configFile, err := projectconfig.NormalizeConfigFile(configFile)
 	if err != nil {
 		return Project{}, err
 	}
-	return Project{ID: rows.Values[0][0].(int64), Directory: directory}, nil
+	existing, err := s.db.Query(ctx, `SELECT id, directory, host_group, config_file FROM projects
+		WHERE directory=? COLLATE NOCASE AND host_group=? COLLATE NOCASE LIMIT 1`, directory, hostGroup)
+	if err != nil {
+		return Project{}, err
+	}
+	if len(existing.Values) == 1 {
+		row := existing.Values[0]
+		return Project{ID: row[0].(int64), Directory: row[1].(string), HostGroup: row[2].(string), ConfigFile: row[3].(string)}, nil
+	}
+	rows, err := s.db.Query(ctx, `INSERT INTO projects (directory, host_group, config_file) VALUES (?, ?, ?)
+		ON CONFLICT(directory, host_group) DO UPDATE SET config_file = excluded.config_file
+		RETURNING id`, directory, hostGroup, configFile)
+	if err != nil {
+		return Project{}, err
+	}
+	return Project{ID: rows.Values[0][0].(int64), Directory: directory, HostGroup: hostGroup, ConfigFile: configFile}, nil
 }
 
 func (s *Store) ProjectTargets(ctx context.Context, projectID int64) ([]int64, error) {
@@ -101,6 +167,45 @@ func (s *Store) DeleteProject(ctx context.Context, projectID int64) error {
 }
 
 func (s *Store) SaveProjectTargets(ctx context.Context, projectID int64, ids []int64) error {
+	if len(ids) > 0 {
+		pRows, err := s.db.Query(ctx, "SELECT host_group FROM projects WHERE id=?", projectID)
+		if err != nil {
+			return err
+		}
+		if len(pRows.Values) != 1 {
+			return errors.New("project not found")
+		}
+		projectGroup := canonicalHostGroup(pRows.Values[0][0].(string))
+		placeholders := make([]any, 0, len(ids))
+		q := "SELECT id, host_group FROM hosts WHERE id IN ("
+		for i, id := range ids {
+			if i > 0 {
+				q += ","
+			}
+			q += "?"
+			placeholders = append(placeholders, id)
+		}
+		q += ")"
+		hRows, err := s.db.Query(ctx, q, placeholders...)
+		if err != nil {
+			return err
+		}
+		if len(hRows.Values) != len(ids) {
+			return errors.New("host not found or duplicated")
+		}
+		group := ""
+		for i, row := range hRows.Values {
+			g := canonicalHostGroup(row[1].(string))
+			if i == 0 {
+				group = g
+			} else if g != group {
+				return ErrMixedHostGroups
+			}
+		}
+		if projectGroup != "" && group != projectGroup {
+			return ErrMixedHostGroups
+		}
+	}
 	statements := []sqlite.Statement{{SQL: "DELETE FROM project_targets WHERE project_id = ?", Args: []any{projectID}}}
 	for index, id := range ids {
 		statements = append(statements, sqlite.Statement{

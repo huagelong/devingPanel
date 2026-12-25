@@ -29,8 +29,9 @@ type hostPageState struct {
 	terminal    *ui.Signal[*hostTerminal]
 	serviceLog  *ui.Signal[*serviceLogTarget]
 	checks      *ui.Signal[map[int64]hostObservation]
-	groups      *ui.Signal[[]string]
-	groupDialog *ui.Signal[*hostGroupDialog]
+	groups        *ui.Signal[[]string]
+	groupEnvCodes *ui.Signal[map[string]string]
+	groupDialog   *ui.Signal[*hostGroupDialog]
 	form        *ui.Signal[*hostForm]
 	loadFailed  *ui.Signal[bool]
 	message     *ui.Signal[string]
@@ -62,8 +63,9 @@ func newHostPageState() hostPageState {
 		terminal:    ui.NewSignal[*hostTerminal](nil),
 		serviceLog:  ui.NewSignal[*serviceLogTarget](nil),
 		checks:      ui.NewSignalFunc(map[int64]hostObservation{}, maps.Equal),
-		groups:      ui.NewSignalFunc([]string{}, slices.Equal),
-		groupDialog: ui.NewSignal[*hostGroupDialog](nil),
+		groups:        ui.NewSignalFunc([]string{}, slices.Equal),
+		groupEnvCodes: ui.NewSignalFunc(map[string]string{}, maps.Equal),
+		groupDialog:   ui.NewSignal[*hostGroupDialog](nil),
 		form:        ui.NewSignal[*hostForm](nil),
 		loadFailed:  ui.NewSignal(false),
 		message:     ui.NewSignal(""),
@@ -686,12 +688,29 @@ func (a *App) saveHost(form *hostForm) {
 			var err error
 			if host.ID == 0 {
 				host, err = store.AddHost(ctx, host)
+				if err == nil && normalizedHostGroup(host.Group) != "" {
+					allHosts, hErr := store.Hosts(ctx)
+					allProjects, pErr := store.Projects(ctx)
+					if hErr == nil && pErr == nil {
+						targetGroup := normalizedHostGroup(host.Group)
+						expected := groupHostIDs(allHosts, targetGroup)
+						for _, p := range allProjects {
+							if normalizedHostGroup(p.HostGroup) == targetGroup {
+								_ = store.SaveProjectTargets(ctx, p.ID, expected)
+							}
+						}
+					}
+				}
 			} else {
 				err = store.UpdateHost(ctx, previous, host)
 			}
 			cancel()
 			if err != nil {
-				message = "save"
+				if errors.Is(err, localstate.ErrHostGroupInUse) {
+					message = "group-in-use"
+				} else {
+					message = "save"
+				}
 			} else if previous.CredentialRef != host.CredentialRef || previous.ProxyCredentialRef != host.ProxyCredentialRef {
 				cleanupCtx, stop := context.WithTimeout(a.ctx, 5*time.Second)
 				removeQueuedHostCredentials(cleanupCtx, store, removeHostCredential)

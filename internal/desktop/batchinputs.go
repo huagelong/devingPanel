@@ -64,7 +64,7 @@ func batchInputsMatch(ctx context.Context, store *localstate.Store, key []byte, 
 	if err != nil {
 		return false
 	}
-	manifest, source, err := projectconfig.Load(project.Directory)
+	manifest, source, err := projectconfig.LoadFile(project.Directory, project.ManifestFile())
 	if err != nil {
 		return false
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"github.com/egoist/mygo/plugins/sqlite"
 )
@@ -25,7 +26,10 @@ func Open(ctx context.Context, directory string) (*Store, error) {
 		)`},
 		{SQL: `CREATE TABLE IF NOT EXISTS projects (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			directory TEXT NOT NULL UNIQUE
+			directory TEXT NOT NULL,
+			host_group TEXT NOT NULL DEFAULT '',
+			config_file TEXT NOT NULL DEFAULT 'devingpanel.docker.yaml',
+			UNIQUE(directory, host_group)
 		)`},
 		{SQL: `CREATE TABLE IF NOT EXISTS project_restore_review (
 			project_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE
@@ -62,7 +66,7 @@ func Open(ctx context.Context, directory string) (*Store, error) {
 			operation TEXT NOT NULL, arguments TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			result TEXT NOT NULL DEFAULT 'running', task_id INTEGER NOT NULL DEFAULT 0
 		)`},
-		{SQL: "CREATE TABLE IF NOT EXISTS host_groups (name TEXT PRIMARY KEY NOT NULL)"},
+		{SQL: "CREATE TABLE IF NOT EXISTS host_groups (name TEXT PRIMARY KEY NOT NULL, env_code TEXT NOT NULL DEFAULT '')"},
 		{SQL: `CREATE TABLE IF NOT EXISTS host_checks (
             host_id INTEGER PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE,
             source TEXT NOT NULL, status TEXT NOT NULL, checked_ms INTEGER NOT NULL, connected_ms INTEGER NOT NULL
@@ -223,6 +227,14 @@ func Open(ctx context.Context, directory string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("初始化本机数据库: %w", err)
 	}
+	if err := addHostGroupEnvCodeColumn(ctx, db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("迁移主机组环境代号字段: %w", err)
+	}
+	if err := migrateProjectsSchema(ctx, db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("迁移项目环境字段: %w", err)
+	}
 	if err := addReleaseTaskColumns(ctx, db); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("初始化发布任务字段: %w", err)
@@ -252,6 +264,170 @@ func Open(ctx context.Context, directory string) (*Store, error) {
 		return nil, err
 	}
 	return &Store{db: db}, nil
+}
+
+func addHostGroupEnvCodeColumn(ctx context.Context, db *sqlite.DB) error {
+	columns, err := db.Query(ctx, "PRAGMA table_info(host_groups)")
+	if err != nil {
+		return err
+	}
+	for _, row := range columns.Values {
+		if row[1] == "env_code" {
+			return nil
+		}
+	}
+	_, err = db.Execute(ctx, "ALTER TABLE host_groups ADD COLUMN env_code TEXT NOT NULL DEFAULT ''")
+	return err
+}
+
+func migrateProjectsSchema(ctx context.Context, db *sqlite.DB) error {
+	columns, err := db.Query(ctx, "PRAGMA table_info(projects)")
+	if err != nil {
+		return err
+	}
+	hasConfigFile, hasHostGroup := false, false
+	for _, row := range columns.Values {
+		switch row[1] {
+		case "config_file":
+			hasConfigFile = true
+		case "host_group":
+			hasHostGroup = true
+		}
+	}
+	if hasConfigFile && hasHostGroup {
+		return nil
+	}
+	// 读取自增序列最大值，避免重建表后新建项目复用已删除项目的历史编号。
+	var oldSeq int64
+	if seqRows, seqErr := db.Query(ctx, "SELECT seq FROM sqlite_sequence WHERE name='projects'"); seqErr == nil && len(seqRows.Values) == 1 {
+		if value, ok := seqRows.Values[0][0].(int64); ok {
+			oldSeq = value
+		}
+	}
+	query := "SELECT id, directory, 'devingpanel.yaml' FROM projects ORDER BY id"
+	if hasConfigFile {
+		query = "SELECT id, directory, config_file FROM projects ORDER BY id"
+	}
+	existingRows, err := db.Query(ctx, query)
+	if err != nil {
+		return err
+	}
+	type migratedRow struct {
+		id         int64
+		dir        string
+		hostGroup  string
+		configFile string
+		targets    int
+	}
+	candidates := make([]migratedRow, 0, len(existingRows.Values))
+	for _, row := range existingRows.Values {
+		id := row[0].(int64)
+		dir := row[1].(string)
+		cfg := row[2].(string)
+		inferredGroup := ""
+		targetCount := 0
+		if tRows, tErr := db.Query(ctx, `SELECT h.host_group FROM project_targets pt JOIN hosts h ON h.id=pt.host_id WHERE pt.project_id=?`, id); tErr == nil {
+			targetCount = len(tRows.Values)
+			seenGroups := map[string]bool{}
+			for _, tr := range tRows.Values {
+				g := tr[0].(string)
+				if g == "未分组" {
+					g = ""
+				}
+				seenGroups[g] = true
+			}
+			if len(seenGroups) == 1 {
+				for g := range seenGroups {
+					if g != "" {
+						inferredGroup = g
+					}
+				}
+			}
+		}
+		candidates = append(candidates, migratedRow{id: id, dir: dir, hostGroup: inferredGroup, configFile: cfg, targets: targetCount})
+	}
+	// 处理中间版本遗留的同目录多配置记录，按 (directory, host_group) 去重并优先保留已绑定主机的记录。
+	chosenIndex := make(map[[2]string]int, len(candidates))
+	kept := make([]bool, len(candidates))
+	for i, c := range candidates {
+		key := [2]string{strings.ToLower(c.dir), strings.ToLower(c.hostGroup)}
+		if prev, exists := chosenIndex[key]; exists {
+			if c.targets > candidates[prev].targets {
+				kept[prev] = false
+				kept[i] = true
+				chosenIndex[key] = i
+			}
+			continue
+		}
+		chosenIndex[key] = i
+		kept[i] = true
+	}
+
+	// 重建表前暂时关闭外键检查，避免 DROP TABLE projects 触发级联删除。
+	fkRows, err := db.Query(ctx, "PRAGMA foreign_keys")
+	if err != nil {
+		return err
+	}
+	fkEnabled := len(fkRows.Values) > 0 && fkRows.Values[0][0] == int64(1)
+	if fkEnabled {
+		if _, err := db.Execute(ctx, "PRAGMA foreign_keys = OFF"); err != nil {
+			return err
+		}
+		defer func() {
+			_, _ = db.Execute(ctx, "PRAGMA foreign_keys = ON")
+		}()
+	}
+	statements := []sqlite.Statement{
+		{SQL: `CREATE TABLE projects_v3 (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			directory TEXT NOT NULL,
+			host_group TEXT NOT NULL DEFAULT '',
+			config_file TEXT NOT NULL DEFAULT 'devingpanel.docker.yaml',
+			UNIQUE(directory, host_group)
+		)`},
+	}
+	for i, c := range candidates {
+		if kept[i] {
+			statements = append(statements, sqlite.Statement{
+				SQL:  `INSERT INTO projects_v3 (id, directory, host_group, config_file) VALUES (?, ?, ?, ?)`,
+				Args: []any{c.id, c.dir, c.hostGroup, c.configFile},
+			})
+		} else {
+			for _, child := range []string{"project_targets", "project_environment", "mcp_grants", "project_restore_review"} {
+				statements = append(statements, sqlite.Statement{
+					SQL:  "DELETE FROM " + child + " WHERE project_id=?",
+					Args: []any{c.id},
+				})
+			}
+		}
+	}
+	statements = append(statements,
+		sqlite.Statement{SQL: `DROP TABLE projects`},
+		sqlite.Statement{SQL: `ALTER TABLE projects_v3 RENAME TO projects`},
+	)
+	if oldSeq > 0 {
+		statements = append(statements,
+			sqlite.Statement{SQL: `DELETE FROM sqlite_sequence WHERE name='projects'`},
+			sqlite.Statement{SQL: `INSERT INTO sqlite_sequence(name, seq) VALUES ('projects', MAX(?, COALESCE((SELECT MAX(id) FROM projects), 0)))`, Args: []any{oldSeq}},
+		)
+	}
+	_, err = db.Transaction(ctx, statements)
+	if err != nil {
+		return err
+	}
+	if fkEnabled {
+		if _, err := db.Execute(ctx, "PRAGMA foreign_keys = ON"); err != nil {
+			return err
+		}
+		check, err := db.Query(ctx, "PRAGMA foreign_key_check")
+		if err != nil {
+			return err
+		}
+		if len(check.Values) > 0 {
+			return fmt.Errorf("迁移后外键校验失败: %d 条异常", len(check.Values))
+		}
+	}
+	return nil
 }
 
 func addBatchArchiveDigest(ctx context.Context, db *sqlite.DB) error {

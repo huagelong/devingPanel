@@ -228,3 +228,172 @@ func TestSaveChecksFilesAndExternalChanges(t *testing.T) {
 		t.Fatalf("expected deleted file conflict, got %v", err)
 	}
 }
+
+func TestNormalizeConfigFileRejectsInvalidPaths(t *testing.T) {
+	for _, valid := range []struct{ in, want string }{
+		{"", Filename},
+		{"  ", Filename},
+		{"devingpanel.prod.yaml", "devingpanel.prod.yaml"},
+		{"deploy/prod.yml", "deploy/prod.yml"},
+	} {
+		got, err := NormalizeConfigFile(valid.in)
+		if err != nil || got != valid.want {
+			t.Fatalf("NormalizeConfigFile(%q) = %q, %v; want %q", valid.in, got, err, valid.want)
+		}
+	}
+	for _, invalid := range []string{
+		"../outside.yaml",
+		"/abs/prod.yaml",
+		"deploy\\prod.yaml",
+		"deploy/prod.json",
+		"deploy/prod",
+		"./devingpanel.yaml",
+		"CON.yaml",
+	} {
+		if got, err := NormalizeConfigFile(invalid); err == nil {
+			t.Fatalf("expected error for %q, got %q", invalid, got)
+		}
+	}
+}
+
+func TestLoadSaveCustomAndSubdirectoryConfigFile(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte("FROM scratch\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := Parse([]byte(exampleManifest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest.Name = "prod-app"
+	const subPath = "deploy/prod.yaml"
+	first, err := SaveFile(dir, subPath, nil, manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SaveFile(dir, subPath, nil, manifest); !errors.Is(err, ErrChanged) {
+		t.Fatalf("expected conflict on duplicate create, got %v", err)
+	}
+	loaded, baseline, err := LoadFile(dir, subPath)
+	if err != nil || loaded.Name != "prod-app" || string(baseline) != string(first) {
+		t.Fatalf("LoadFile round-trip mismatch: %+v, %v", loaded, err)
+	}
+	loaded.Name = "prod-updated"
+	updated, err := SaveFile(dir, subPath, baseline, loaded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SaveFile(dir, subPath, baseline, manifest); !errors.Is(err, ErrChanged) {
+		t.Fatalf("expected stale edit conflict, got %v", err)
+	}
+	// Compose 文件不能与当前自定义配置文件同路径。
+	collision := loaded
+	collision.Deploy.Compose.Files = []string{"prod.yaml"}
+	if _, err := SaveFile(dir, "prod.yaml", nil, collision); err == nil || !strings.Contains(err.Error(), "prod.yaml") {
+		t.Fatalf("expected Compose self-collision error, got %v", err)
+	}
+	if _, err := SaveFile(dir, subPath, updated, loaded); err != nil {
+		t.Fatalf("unexpected error saving unchanged update: %v", err)
+	}
+}
+
+func TestDiscoverConfigFilesFindsOnlyValidManifests(t *testing.T) {
+	dir := t.TempDir()
+	write := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("devingpanel.yaml", strings.Replace(exampleManifest, "测试项目", "default", 1))
+	write("devingpanel.test.yaml", strings.Replace(exampleManifest, "测试项目", "test", 1))
+	write("deploy/prod.yml", strings.Replace(exampleManifest, "测试项目", "prod", 1))
+	write("compose.yaml", "services:\n  web:\n    image: example/web\n")
+	write("broken.yaml", "version: [invalid\n")
+	write(".git/config.yaml", exampleManifest)
+	write("node_modules/pkg/devingpanel.yaml", exampleManifest)
+	write("deep/a/b/c/devingpanel.yaml", exampleManifest)
+
+	items, err := DiscoverConfigFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []DiscoveredConfig{
+		{Path: "devingpanel.yaml", Name: "default"},
+		{Path: "devingpanel.test.yaml", Name: "test"},
+		{Path: "deploy/prod.yml", Name: "prod"},
+	}
+	if len(items) != len(want) {
+		t.Fatalf("got %+v, want %+v", items, want)
+	}
+	for i := range want {
+		if items[i] != want[i] {
+			t.Fatalf("item %d = %+v, want %+v", i, items[i], want[i])
+		}
+	}
+}
+
+func TestEnvCodeAndFixedModeConfigResolution(t *testing.T) {
+	for _, valid := range []struct{ in, want string }{
+		{"", ""},
+		{"  Prod  ", "prod"},
+		{"staging-1_eu", "staging-1_eu"},
+	} {
+		got, err := NormalizeEnvCode(valid.in)
+		if err != nil || got != valid.want {
+			t.Fatalf("NormalizeEnvCode(%q) = %q, %v; want %q", valid.in, got, err, valid.want)
+		}
+	}
+	for _, invalid := range []string{"-bad", "生产", "a/b", "has space", strings.Repeat("a", 33)} {
+		if _, err := NormalizeEnvCode(invalid); err == nil {
+			t.Fatalf("expected error for invalid env code %q", invalid)
+		}
+	}
+	if got := ModeConfigFile("", "docker"); got != DockerFilename {
+		t.Fatalf("got %q", got)
+	}
+	if got := ModeConfigFile("prod", "direct"); got != ".devingpanel/prod/devingpanel.direct.yaml" {
+		t.Fatalf("got %q", got)
+	}
+	dir := t.TempDir()
+	write := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Docker 模式在未创建 devingpanel.docker.yaml 时应兼容回退到 devingpanel.yaml。
+	write(Filename, strings.Replace(exampleManifest, "测试项目", "legacy", 1))
+	if file, ok := ResolveModeConfigFile(dir, "", "docker"); !ok || file != Filename {
+		t.Fatalf("legacy fallback failed: %q, %v", file, ok)
+	}
+	write(DockerFilename, strings.Replace(exampleManifest, "测试项目", "docker-new", 1))
+	if file, ok := ResolveModeConfigFile(dir, "", "docker"); !ok || file != DockerFilename {
+		t.Fatalf("primary docker file should win: %q, %v", file, ok)
+	}
+	write(".devingpanel/prod/"+DirectFilename, strings.Replace(exampleManifest, "测试项目", "prod-direct", 1))
+	if mode, file, ok := DiscoverEnvConfig(dir, "prod"); !ok || mode != "direct" || file != ".devingpanel/prod/"+DirectFilename {
+		t.Fatalf("DiscoverEnvConfig(prod) = %q, %q, %v", mode, file, ok)
+	}
+	discovered, err := DiscoverConfigFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundProd := false
+	for _, item := range discovered {
+		if item.Path == ".devingpanel/prod/"+DirectFilename {
+			foundProd = true
+		}
+	}
+	if !foundProd {
+		t.Fatalf("DiscoverConfigFiles missed .devingpanel directory: %+v", discovered)
+	}
+}

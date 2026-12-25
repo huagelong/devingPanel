@@ -85,12 +85,15 @@ func TestComponentManifestRejectsUnsafeOrAmbiguousFields(t *testing.T) {
 		{Name: "svc", Kind: "go", Workdir: ".", Command: "go build", Output: "app", Directory: "/opt/apps/go", Unit: "svc", User: "nobody", Options: "-v"},
 		{Name: "svc", Kind: "go", Workdir: ".", Command: "go build", Output: "app", Directory: "/opt/apps/go", Unit: "svc", User: "nobody", Entry: "main"},
 		{Name: "svc", Kind: "java", Workdir: ".", Command: "mvn package", Output: "app.jar", Directory: "/opt/apps/java", Unit: "svc", User: "nobody", Runtime: "/usr/bin/java", Entry: "Main"},
-		{Name: "svc", Kind: "custom", Workdir: ".", Command: "make", Output: "dist", Directory: "/opt/apps/custom", Unit: "svc", User: "nobody", Entry: "app", Runtime: "/usr/bin/env"},
 		{Name: "svc", Kind: "custom", Workdir: ".", Command: "make", Output: "dist", Directory: "/opt/apps/custom", Unit: "svc", User: "nobody", Entry: "app", Options: "-x"},
 	} {
 		if err := tc.Validate(); err == nil {
 			t.Errorf("accepted unused fields on %s: %+v", tc.Kind, tc)
 		}
+	}
+	interpreted := Component{Name: "svc", Kind: "custom", Workdir: ".", Command: "make", Output: "dist", Directory: "/opt/apps/custom", Unit: "svc", User: "nobody", Entry: "app.py", Runtime: "/usr/bin/python3", Options: "-u"}
+	if err := interpreted.Validate(); err != nil {
+		t.Errorf("rejected valid interpreted custom component: %v", err)
 	}
 }
 func TestMixedSelectionMaintainsGroupOrder(t *testing.T) {

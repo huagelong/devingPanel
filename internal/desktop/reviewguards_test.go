@@ -214,16 +214,19 @@ func TestReviewPageInteractions(t *testing.T) {
 			if !panel.HasText("shop") || panel.HasText("node-4") {
 				t.Fatal("host alerts displaced the release that needs verification")
 			}
-			editor := makeProjectEditor(localstate.Project{ID: 7, Directory: t.TempDir()}, projectconfig.Manifest{}, nil, nil)
-			editor.tab.Set("environment")
+			editor := makeProjectEditor(localstate.Project{ID: 7, Directory: t.TempDir(), HostGroup: "线上"}, projectconfig.Manifest{}, nil, nil)
+			app.projects.editor.Set(editor)
+			app.projects.envDialog.Set("线上")
 			form := &editor.environment
 			form.records.Set([]localstate.EnvironmentVariable{{Name: "PORT", Value: "80"}})
-			tools := ui.NewTester(func() { app.projectSaveAllControls(editor, func() bool { return false }) }, width, 220)
+			tools := ui.NewTester(func() { app.projectEnvDialog() }, width, 700)
 			defer tools.Close()
-			if tools.Click("校验变量") != nil || form.message.Get() != "请先添加或编辑一个变量。" {
-				t.Fatal(form.message.Get())
+			tools.Frame()
+			if tools.HasText("校验变量") {
+				t.Fatal("validate button should stay hidden until variable editor expands")
 			}
 			form.expanded.Set(true)
+			tools.Frame()
 			form.name.Set("PORT")
 			if tools.Click("校验变量") != nil || !strings.Contains(form.message.Get(), "变量名已存在") {
 				t.Fatal(form.message.Get())

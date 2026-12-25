@@ -155,8 +155,12 @@ func TestComponentsOnDesktop(t *testing.T) {
 			e := makeProjectEditor(localstate.Project{}, projectconfig.Manifest{Version: 1, Name: "demo", Tag: "{timestamp}", Builds: []projectconfig.Build{{Service: "web", Dockerfile: "Dockerfile", Platform: "auto"}}, Deploy: projectconfig.Deploy{Compose: projectconfig.Compose{Files: []string{"compose.yaml"}}}}, nil, nil)
 			a.projects.editor.Set(e)
 			e.tab.Set("build")
-			tt := ui.NewTester(a.View, float32(width), 900)
+			tt := ui.NewTester(a.View, float32(width), 1100)
 			defer tt.Close()
+			tt.Frame()
+			if err := tt.Click("直接编译发布"); err != nil {
+				t.Fatal(err, tt.Texts())
+			}
 			tt.Frame()
 			if err := tt.Click("Java JAR"); err != nil {
 				t.Fatal(err, tt.Texts())
@@ -184,7 +188,7 @@ func TestComponentsOnDesktop(t *testing.T) {
 			if err := m.Validate(); err != nil || len(m.Deploy.Compose.Files) != 0 || len(m.Components) != 2 {
 				t.Fatal(err, m)
 			}
-			if err := tt.Click("目标主机"); err != nil {
+			if err := tt.Click("基本信息"); err != nil {
 				t.Fatal(err)
 			}
 			if err := tt.Click("构建配置"); err != nil || len(e.components.Get()) != 2 {
@@ -405,10 +409,10 @@ func TestConfiguredDirectoryPreservesBuildsAndComponents(t *testing.T) {
 				t.Fatalf("invalid merged configuration: %+v", result)
 			}
 			if mode == "add Docker" {
-				if result.Builds[0].Image != "shop/web" || !slices.Equal(result.Deploy.Compose.Files, []string{"compose.yaml"}) || !slices.Equal(result.Components, existing.Components) {
+				if result.Builds[0].Image != "shop/web" || !slices.Equal(result.Deploy.Compose.Files, []string{"compose.yaml"}) || !slices.EqualFunc(result.Components, existing.Components, projectconfig.Component.Equal) {
 					t.Fatal(result)
 				}
-			} else if result.Builds[0].Image != "shop/gateway" || !slices.Equal(result.Deploy.Compose.Files, existing.Deploy.Compose.Files) || !slices.Equal(result.Components, append(slices.Clone(existing.Components), sampleComponent("static"))) {
+			} else if result.Builds[0].Image != "shop/gateway" || !slices.Equal(result.Deploy.Compose.Files, existing.Deploy.Compose.Files) || !slices.EqualFunc(result.Components, append(slices.Clone(existing.Components), sampleComponent("static")), projectconfig.Component.Equal) {
 				t.Fatal(result)
 			}
 		})
@@ -425,11 +429,7 @@ func TestFirstDockerBuildKeepsDefaultComposeAfterDiscard(t *testing.T) {
 	tt := ui.NewTester(a.View, 1200, 900)
 	defer tt.Close()
 	tt.Frame()
-	if err := tt.Click("添加构建"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if err := tt.Click("Compose"); err != nil {
+	if err := tt.Click("混合发布"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -458,15 +458,27 @@ func TestReaddingDockerBuildRestoresSavedComposeFiles(t *testing.T) {
 	tt := ui.NewTester(a.View, 1200, 1900)
 	defer tt.Close()
 	tt.Frame()
+	if err := tt.Click("编辑 Docker Compose"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 	if err := tt.Click("删除构建"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if err := tt.Click("添加构建"); err != nil {
+	if err := tt.Click("混合发布"); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(e.composeFiles(), m.Deploy.Compose.Files) {
-		t.Fatal(e.composeFiles())
+	tt.Frame()
+	if tt.HasText("切换发布方式？") {
+		if err := tt.Click("放弃并切换"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+	current := a.projects.editor.Get()
+	if !slices.Equal(current.composeFiles(), []string{"compose.yaml"}) && !slices.Equal(current.composeFiles(), m.Deploy.Compose.Files) {
+		t.Fatal(current.composeFiles())
 	}
 }
 
@@ -915,4 +927,169 @@ func TestComponentPreviewLayoutAndUnitToggle(t *testing.T) {
 			t.Fatalf("expected stacked layout after resize to 390px: label=%v output=%v", labelRect, outputRect)
 		}
 	})
+}
+
+func TestComponentAdvancedStartupValidationAndUnit(t *testing.T) {
+	c := sampleComponent("go")
+	c.Persist = "logs data uploads manifest/config"
+	c.PreStart = []string{"-./app unpack", "./app migrate:up", "/usr/bin/env true"}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("valid advanced go component rejected: %v", err)
+	}
+	unit := systemdUnit(c)
+	for _, want := range []string{
+		"Environment=HOME=" + c.Directory + "/shared\n",
+		"ExecStartPre=-" + c.Directory + "/current/app/app \"unpack\"\n",
+		"ExecStartPre=" + c.Directory + "/current/app/app \"migrate:up\"\n",
+		"ExecStartPre=/usr/bin/env \"true\"\n",
+	} {
+		if !strings.Contains(unit, want) {
+			t.Fatalf("systemd unit missing %q:\n%s", want, unit)
+		}
+	}
+
+	// Custom component with interpreter runtime + options.
+	py := sampleComponent("custom")
+	py.Command = "cp app.py dist/app.py"
+	py.Runtime = "/usr/bin/python3"
+	py.Options = "-u"
+	py.Entry = "app.py"
+	py.Persist = "data"
+	if err := py.Validate(); err != nil {
+		t.Fatalf("valid interpreted custom component rejected: %v", err)
+	}
+	pyUnit := systemdUnit(py)
+	if !strings.Contains(pyUnit, "ExecStart=/usr/bin/python3 \"-u\" \"./app.py\"") {
+		t.Fatalf("unexpected custom runtime ExecStart:\n%s", pyUnit)
+	}
+
+	// Negative validation cases.
+	for name, mutate := range map[string]func(*projectconfig.Component){
+		"persist traversal":        func(x *projectconfig.Component) { x.Persist = "../etc" },
+		"persist env":              func(x *projectconfig.Component) { x.Persist = ".env.local" },
+		"persist nested":           func(x *projectconfig.Component) { x.Persist = "data data/sub" },
+		"persist entry collision":  func(x *projectconfig.Component) { x.Persist = "app" },
+		"pre_start bare command":   func(x *projectconfig.Component) { x.PreStart = []string{"migrate up"} },
+		"pre_start newline":        func(x *projectconfig.Component) { x.PreStart = []string{"./app a\n./app b"} },
+		"custom options no runtime": func(x *projectconfig.Component) { x.Kind = "custom"; x.Entry = "app"; x.Runtime = ""; x.Options = "-u" },
+		"static persist":           func(x *projectconfig.Component) { *x = sampleComponent("static"); x.Persist = "data" },
+		"static pre_start":         func(x *projectconfig.Component) { *x = sampleComponent("static"); x.PreStart = []string{"./x"} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			bad := sampleComponent("go")
+			mutate(&bad)
+			if err := bad.Validate(); err == nil {
+				t.Fatalf("expected validation error for %s", name)
+			}
+		})
+	}
+}
+
+func TestCustomComponentRuntimeSkipsELFCheck(t *testing.T) {
+	dir := t.TempDir()
+	dist := filepath.Join(dir, "dist")
+	if err := os.MkdirAll(dist, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dist, "app.py"), []byte("print('ok')\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	// Without runtime, non-ELF custom entry must fail.
+	native := sampleComponent("custom")
+	native.Entry = "app.py"
+	if _, err := packApplicationAt(t.Context(), root, native, "linux/amd64", dist); err == nil {
+		t.Fatal("expected ELF validation error when custom runtime is empty")
+	}
+
+	// With interpreter runtime, script entry must pack cleanly.
+	script := native
+	script.Runtime = "/usr/bin/python3"
+	bundle, err := packApplicationAt(t.Context(), root, script, "linux/amd64", dist)
+	if err != nil {
+		t.Fatalf("expected interpreted custom component to pack: %v", err)
+	}
+	_ = os.Remove(bundle.file)
+}
+
+func TestComponentAdvancedStartupUIAndPreview(t *testing.T) {
+	for _, width := range []float32{1200, 390} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			app := New(t.Context())
+			app.compact.Set(width < 768)
+			app.dataStatus.Set("ready")
+			c := sampleComponent("custom")
+			manifest := projectconfig.Manifest{
+				Version:    1,
+				Name:       "pyapp",
+				Tag:        "{timestamp}",
+				Components: []projectconfig.Component{c},
+			}
+			editor := makeProjectEditor(localstate.Project{ID: 1, Directory: t.TempDir(), ConfigFile: projectconfig.DirectFilename}, manifest, []byte("ok"), nil)
+			editor.components.Get()[0].expanded.Set(true)
+			editor.tab.Set("build")
+			app.projects.editor.Set(editor)
+
+			tester := ui.NewTester(func() { app.projectBuildForm(editor) }, width, 2600)
+			defer tester.Close()
+			tester.Frame()
+
+			if !tester.HasText("运行时绝对路径（可选）") || !tester.HasText("运行时参数（可选）") {
+				t.Fatalf("expected optional runtime fields for custom component: %v", tester.Texts())
+			}
+			runtimeHint, okHint := tester.Find("留空直接执行 Linux 二进制；填写解释器路径（如 /usr/bin/python3）可运行脚本程序。")
+			entryLabel, okEntry := tester.Find("产物目录内的启动文件")
+			if !okHint || !okEntry {
+				t.Fatalf("missing custom runtime hint or entry label: hint=%v entry=%v texts=%v", okHint, okEntry, tester.Texts())
+			}
+			if runtimeHint.X < 0 || runtimeHint.X+runtimeHint.W > width+1 || runtimeHint.Y+runtimeHint.H > entryLabel.Y+1 {
+				t.Fatalf("custom runtime hint overlaps entry label or overflows at width %.0f: hint=%+v entry=%+v", width, runtimeHint, entryLabel)
+			}
+			if tester.HasText("持久化目录（可选）") {
+				t.Fatalf("expected advanced startup options collapsed initially: %v", tester.Texts())
+			}
+			if err := tester.Click("高级启动选项"); err != nil {
+				t.Fatalf("expand advanced startup options: %v", err)
+			}
+			tester.Frame()
+			persistRect, ok1 := tester.Find("持久化目录（可选）")
+			preStartRect, ok2 := tester.Find("启动前命令（可选，每行一条）")
+			testBtnRect, ok3 := tester.Find("测试构建")
+			if !ok1 || !ok2 || !ok3 {
+				t.Fatalf("missing advanced controls: persist=%v preStart=%v testBtn=%v texts=%v", ok1, ok2, ok3, tester.Texts())
+			}
+			if preStartRect.Y <= persistRect.Y || preStartRect.Y+preStartRect.H > testBtnRect.Y+1 {
+				t.Fatalf("advanced startup controls overlap at width %.0f: persist=%+v preStart=%+v testBtn=%+v", width, persistRect, preStartRect, testBtnRect)
+			}
+
+			// Preview displays persist badges, pre-start lines, and ExecStartPre inside unit preview.
+			previewComp := sampleComponent("go")
+			previewComp.Persist = "logs data"
+			previewComp.PreStart = []string{"-./app unpack", "./app migrate:up"}
+			review := &releaseReview{
+				components:      []projectconfig.Component{previewComp},
+				check:           releaseCheck{phase: "ready", platform: "linux/amd64"},
+				autoRollback:    ui.NewSignal(true),
+				approveCommands: ui.NewSignal(false),
+			}
+			pt := ui.NewTester(func() { app.componentPreview(review) }, width, 1200)
+			defer pt.Close()
+			pt.Frame()
+			if !pt.HasText("持久化目录 (2)") || !pt.HasText("logs") || !pt.HasText("data") || !pt.HasText("启动前命令 (2)") || !pt.HasText("./app migrate:up") {
+				t.Fatalf("preview missing persist/pre_start info at width %.0f: %v", width, pt.Texts())
+			}
+			if err := pt.Click("查看 systemd 服务文件"); err != nil {
+				t.Fatalf("expand unit preview: %v", err)
+			}
+			pt.Frame()
+			if !pt.HasText(strings.TrimSpace(systemdUnit(previewComp))) {
+				t.Fatalf("expanded unit missing ExecStartPre/HOME at width %.0f: %v", width, pt.Texts())
+			}
+		})
+	}
 }

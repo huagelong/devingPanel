@@ -71,7 +71,7 @@ func prepareBatchResume(ctx context.Context, store *localstate.Store, key []byte
 		return project, manifest, nil, "batch-inputs-changed"
 	}
 	project = projects[index]
-	manifest, _, err = projectconfig.Load(project.Directory)
+	manifest, _, err = projectconfig.LoadFile(project.Directory, project.ManifestFile())
 	if err != nil {
 		return project, manifest, nil, "batch-inputs-changed"
 	}
