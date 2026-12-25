@@ -2,6 +2,15 @@
 
 All notable changes to devingPanel are documented in this file.
 
+## 0.2.3
+
+### 优化与修复
+
+- 远端 Compose 项目名改为优先使用 Compose 文件顶层 `name:`，未设置时按 `devingpanel.yaml` 的 `name` 规范化生成，解决换机、重装、开发版与正式版切换或多人发布时同名容器冲突的问题。
+- 发布前预检新增固定 `container_name` 冲突检查，被其他 Compose 项目或手动容器占用时在构建与上传前直接拦截并列出占用容器及所属项目。
+- 修复 Docker 报错中的 64 位容器 ID 被误脱敏为 `[redacted]` 的问题，同时继续遮盖已知环境变量、构建参数及凭据。
+- 修复发布执行页和历史详情中失败摘要英文单词按字符硬截断换行的问题。
+
 ## 0.2.2
 
 ### 新功能
