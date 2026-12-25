@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,9 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"golang.org/x/crypto/ssh"
+	"gopkg.in/yaml.v3"
 
 	"github.com/huagelong/devingPanel/internal/hostcheck"
 	"github.com/huagelong/devingPanel/internal/localstate"
@@ -55,20 +59,22 @@ func runPreflightStage(ctx context.Context, batch []batchTarget, stage string, i
 }
 
 type releaseCheck struct {
-	beforeCompose func(*localstate.ReleaseTask) string
-	problem       string
-	phase         string
-	status        hostcheck.Status
-	composeAPI    hostcheck.ComposeAPI
-	platform      string
-	images        []string
-	reused        map[string]string
-	services      []string
-	sources       []projectconfig.ComposeSource
-	dockerID      string
-	localDocker   dockerStatus
-	environment   map[string]string
-	jumpHosts     []localstate.Host
+	beforeCompose  func(*localstate.ReleaseTask) string
+	problem        string
+	phase          string
+	status         hostcheck.Status
+	composeAPI     hostcheck.ComposeAPI
+	platform       string
+	images         []string
+	reused         map[string]string
+	services       []string
+	composeProject string
+	containerNames []string
+	sources        []projectconfig.ComposeSource
+	dockerID       string
+	localDocker    dockerStatus
+	environment    map[string]string
+	jumpHosts      []localstate.Host
 }
 
 func sameConnection(previous, current localstate.Host) bool {
@@ -89,6 +95,7 @@ func checkReleaseTags(ctx context.Context, store *localstate.Store, host localst
 	if check.phase != "ready" {
 		return check.phase
 	}
+	check.problem = ""
 	if !check.targetMatches(ctx, store, host) {
 		return "host-changed"
 	}
@@ -132,6 +139,16 @@ func checkReleaseTags(ctx context.Context, store *localstate.Store, host localst
 	}
 	if conflict {
 		return "remote-image"
+	}
+	if len(check.containerNames) > 0 && check.composeProject != "" {
+		names, err := remoteContainerNameConflict(client, check.composeProject, check.containerNames)
+		if err != nil {
+			return "remote-container-check"
+		}
+		if names != "" {
+			check.problem = names
+			return "container-name"
+		}
 	}
 	if len(check.reused) < len(check.images) && !builderSupports(ctx, check.platform) {
 		return "builder"
@@ -197,14 +214,19 @@ func checkDockerRelease(ctx context.Context, store *localstate.Store, project lo
 	if err != nil {
 		return releaseCheck{phase: "environment", platform: platform, localDocker: localDocker}
 	}
-	images, services, err := inspectCompose(ctx, manifest, sources, tag, environment)
+	inspection, err := inspectCompose(ctx, manifest, sources, tag, environment)
 	if errors.Is(err, errDisabledComposeHealth) {
 		return releaseCheck{phase: "compose", platform: platform, problem: "Compose healthcheck", localDocker: localDocker}
 	}
 	if err != nil {
 		return releaseCheck{phase: "compose", platform: platform, localDocker: localDocker}
 	}
-	return releaseCheck{phase: "ready", platform: platform, images: images, services: services, sources: sources, dockerID: remote.DockerID, localDocker: localDocker, composeAPI: remote.ComposeAPI, environment: environment, jumpHosts: chain}
+	return releaseCheck{
+		phase: "ready", platform: platform, images: inspection.images, services: inspection.services,
+		composeProject: inspection.project, containerNames: inspection.containerNames,
+		sources: sources, dockerID: remote.DockerID, localDocker: localDocker,
+		composeAPI: remote.ComposeAPI, environment: environment, jumpHosts: chain,
+	}
 }
 
 func releasePlatform(architecture string) string {
@@ -245,24 +267,165 @@ func builderSupports(ctx context.Context, platform string) bool {
 	return false
 }
 
-func inspectCompose(ctx context.Context, manifest projectconfig.Manifest, sources []projectconfig.ComposeSource, tag string, environment map[string]string) (images, services []string, err error) {
+type composeInspection struct {
+	images         []string
+	services       []string
+	project        string
+	containerNames []string
+}
+
+func composeTopLevelName(sources []projectconfig.ComposeSource) string {
+	var name string
+	for _, source := range sources {
+		var doc struct {
+			Name string `yaml:"name"`
+		}
+		if yaml.Unmarshal(source.Data, &doc) == nil {
+			if trimmed := strings.TrimSpace(doc.Name); trimmed != "" {
+				name = trimmed
+			}
+		}
+	}
+	return name
+}
+
+func normalizeComposeProjectName(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	var b strings.Builder
+	prevDash := false
+	for _, r := range trimmed {
+		switch {
+		case r >= 'A' && r <= 'Z':
+			b.WriteRune(r + ('a' - 'A'))
+			prevDash = false
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_':
+			b.WriteRune(r)
+			prevDash = false
+		default:
+			if !prevDash && b.Len() > 0 {
+				b.WriteByte('-')
+				prevDash = true
+			}
+		}
+	}
+	normalized := strings.Trim(b.String(), "-_")
+	sum := sha256.Sum256([]byte(trimmed))
+	if normalized == "" {
+		return fmt.Sprintf("dp-%x", sum[:6])
+	}
+	if len(normalized) > 63 {
+		prefix := strings.TrimRight(normalized[:50], "-_")
+		if prefix == "" {
+			return fmt.Sprintf("dp-%x", sum[:6])
+		}
+		return fmt.Sprintf("%s-%x", prefix, sum[:6])
+	}
+	return normalized
+}
+
+func composeProjectKey(manifest projectconfig.Manifest, sources []projectconfig.ComposeSource) string {
+	if top := composeTopLevelName(sources); top != "" {
+		return normalizeComposeProjectName(top)
+	}
+	return normalizeComposeProjectName(manifest.Name)
+}
+
+func resolveInspectedComposeProject(manifest projectconfig.Manifest, hasTopName bool, modelName, tempDir string) string {
+	if hasTopName && modelName != "" && modelName != strings.ToLower(filepath.Base(tempDir)) {
+		return normalizeComposeProjectName(modelName)
+	}
+	return normalizeComposeProjectName(manifest.Name)
+}
+
+func composeModelDetails(data []byte) (string, []string) {
+	var model struct {
+		Name     string `json:"name"`
+		Services map[string]struct {
+			ContainerName string `json:"container_name"`
+		} `json:"services"`
+	}
+	if json.Unmarshal(data, &model) != nil {
+		return "", nil
+	}
+	var names []string
+	for _, service := range model.Services {
+		name := strings.TrimPrefix(strings.TrimSpace(service.ContainerName), "/")
+		if name != "" && composeObjectName.MatchString(name) {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return strings.TrimSpace(model.Name), slices.Compact(names)
+}
+
+func findContainerNameConflicts(output []byte, project string, containerNames []string) []string {
+	if len(containerNames) == 0 {
+		return nil
+	}
+	wanted := make(map[string]bool, len(containerNames))
+	for _, name := range containerNames {
+		if trimmed := strings.TrimPrefix(strings.TrimSpace(name), "/"); trimmed != "" {
+			wanted[trimmed] = true
+		}
+	}
+	var conflicts []string
+	for line := range strings.Lines(string(output)) {
+		line = strings.TrimRight(line, "\r\n")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		rawNames, ownerProject, _ := strings.Cut(line, "\t")
+		ownerProject = strings.TrimSpace(ownerProject)
+		if ownerProject == project {
+			continue
+		}
+		for _, rawName := range strings.Split(rawNames, ",") {
+			name := strings.TrimPrefix(strings.TrimSpace(rawName), "/")
+			if !wanted[name] {
+				continue
+			}
+			label := name
+			if ownerProject != "" {
+				label = name + " (" + ownerProject + ")"
+			}
+			conflicts = append(conflicts, label)
+		}
+	}
+	slices.Sort(conflicts)
+	return slices.Compact(conflicts)
+}
+
+func remoteContainerNameConflict(client *ssh.Client, project string, containerNames []string) (string, error) {
+	data, err := remoteCommand(client, "docker", "container", "ls", "--all", "--format", "{{.Names}}\t{{.Label \"com.docker.compose.project\"}}")
+	if err != nil {
+		return "", err
+	}
+	return strings.Join(findContainerNameConflicts(data, project, containerNames), ", "), nil
+}
+
+func inspectCompose(ctx context.Context, manifest projectconfig.Manifest, sources []projectconfig.ComposeSource, tag string, environment map[string]string) (composeInspection, error) {
 	directory, err := os.MkdirTemp("", "devingpanel-preflight-")
 	if err != nil {
-		return nil, nil, err
+		return composeInspection{}, err
 	}
 	defer os.RemoveAll(directory)
 	envFile := filepath.Join(directory, ".env")
 	if err := os.WriteFile(envFile, nil, 0600); err != nil {
-		return nil, nil, err
+		return composeInspection{}, err
 	}
-	args := []string{"compose", "--project-directory", directory, "--project-name", "devingpanel-preflight", "--env-file", envFile}
+	hasTopName := composeTopLevelName(sources) != ""
+	args := []string{"compose", "--project-directory", directory}
+	if !hasTopName {
+		args = append(args, "--project-name", "devingpanel-preflight")
+	}
+	args = append(args, "--env-file", envFile)
 	for _, source := range sources {
 		destination := filepath.Join(directory, filepath.FromSlash(source.Path))
 		if err := os.MkdirAll(filepath.Dir(destination), 0700); err != nil {
-			return nil, nil, err
+			return composeInspection{}, err
 		}
 		if err := os.WriteFile(destination, source.Data, 0600); err != nil {
-			return nil, nil, err
+			return composeInspection{}, err
 		}
 		args = append(args, "-f", destination)
 	}
@@ -282,7 +445,7 @@ func inspectCompose(ctx context.Context, manifest projectconfig.Manifest, source
 	for key, value := range environment {
 		command.Env = append(command.Env, key+"="+value)
 	}
-	images = make([]string, 0, len(manifest.Builds))
+	images := make([]string, 0, len(manifest.Builds))
 	for _, build := range manifest.Builds {
 		reference := build.Image + ":" + tag
 		images = append(images, reference)
@@ -292,13 +455,15 @@ func inspectCompose(ctx context.Context, manifest projectconfig.Manifest, source
 	command.Stderr = &diagnostic
 	data, err := command.Output()
 	if err != nil || strings.Contains(strings.ToLower(diagnostic.String()), "variable is not set") {
-		return nil, nil, fmt.Errorf("compose configuration failed")
+		return composeInspection{}, fmt.Errorf("compose configuration failed")
 	}
-	services, err = checkComposeModel(data, manifest, images)
+	services, err := checkComposeModel(data, manifest, images)
 	if err != nil {
-		return nil, nil, err
+		return composeInspection{}, err
 	}
-	return images, services, nil
+	modelName, containerNames := composeModelDetails(data)
+	project := resolveInspectedComposeProject(manifest, hasTopName, modelName, directory)
+	return composeInspection{images: images, services: services, project: project, containerNames: containerNames}, nil
 }
 
 var errDisabledComposeHealth = errors.New("mixed release requires Compose health checks")

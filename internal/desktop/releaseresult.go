@@ -283,7 +283,7 @@ func (a *App) releaseFailureSummary(task localstate.ReleaseTask) {
 	if task.ComposeFailure == "" || task.Result != "failed" && task.Result != "unknown" {
 		return
 	}
-	ui.Text(func() string { return a.composeDiagnosticText(task.ComposeFailure, false) }).Style(s.Width(s.Fill), s.BreakAll(true), s.TextColor(s.Palette.Danger)).Selectable()
+	ui.Text(func() string { return a.composeDiagnosticText(task.ComposeFailure, false) }).Style(s.Width(s.Fill), s.MinWidth(0), s.TextColor(s.Palette.Danger)).Selectable()
 }
 
 func (a *App) releaseResultTable(targets func() []localstate.ReleaseTask) {

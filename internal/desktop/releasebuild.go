@@ -174,6 +174,7 @@ func refreshBuildInputs(parent context.Context, store *localstate.Store, project
 		return projectconfig.Manifest{}, "environment-changed"
 	}
 	if check.platform != review.check.platform || check.dockerID != review.check.dockerID || !slices.Equal(check.images, review.check.images) ||
+		check.composeProject != review.check.composeProject || !slices.Equal(check.containerNames, review.check.containerNames) ||
 		!slices.EqualFunc(check.sources, review.check.sources, func(a, b projectconfig.ComposeSource) bool {
 			return a.Path == b.Path && bytes.Equal(a.Data, b.Data)
 		}) {

@@ -97,10 +97,9 @@ func (a *App) deployArchive(ctx context.Context, store *localstate.Store, task l
 		complete(task, "uploading", "failed")
 		return
 	}
-	key, err := store.DeploymentProjectKey(ctx, task.ProjectID)
-	if err != nil {
-		finish(task, "database")
-		return
+	key := check.composeProject
+	if key == "" {
+		key = composeProjectKey(manifest, sources)
 	}
 	dir := path.Join(home, ".devingpanel", "releases", key, strings.ToLower(rand.Text()))
 	if err := store.BeginReleaseUpload(ctx, &task, host, key, dir, check.dockerID); err != nil {

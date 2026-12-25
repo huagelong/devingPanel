@@ -15,6 +15,35 @@ import (
 
 var diagnosticSecret = regexp.MustCompile(`(?i)(?:\b(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|authorization|credentials?|access[_-]?key|cookie|signature)\b["']?\s*[:= ]|\bbearer\s+|\b[a-z][\w+.-]*://[^\s/@]+@|\b[A-Z][A-Z0-9_]*_[A-Z0-9_]+=|\beyJ[\w-]+\.[\w-]+\.[\w-]+)`)
 var diagnosticOpaque = regexp.MustCompile(`[A-Za-z0-9+/_-]{40,}={0,2}`)
+var diagnosticContainerID = regexp.MustCompile(`(?i:\bcontainer(?:\s+id)?)(?:\s*[:=]\s*|\s+)["']?([0-9a-f]{64})\b`)
+
+func redactDiagnosticOpaque(line string) string {
+	allowed := diagnosticContainerID.FindAllStringSubmatchIndex(line, -1)
+	matches := diagnosticOpaque.FindAllStringIndex(line, -1)
+	if len(matches) == 0 {
+		return line
+	}
+	var out strings.Builder
+	cursor := 0
+	for _, match := range matches {
+		out.WriteString(line[cursor:match[0]])
+		keep := false
+		for _, sub := range allowed {
+			if sub[2] == match[0] && sub[3] == match[1] {
+				keep = true
+				break
+			}
+		}
+		if keep {
+			out.WriteString(line[match[0]:match[1]])
+		} else {
+			out.WriteString("[redacted]")
+		}
+		cursor = match[1]
+	}
+	out.WriteString(line[cursor:])
+	return out.String()
+}
 
 func composeRedactor(model []byte, variables map[string]string, builds []projectconfig.Build) *strings.Replacer {
 	var config struct {
@@ -67,7 +96,7 @@ func (report *composeDiagnostic) excerpt(raw string, limit int) string {
 		if len(line) > 4096 || buildCredentials.MatchString(line) || buildEnvironment.MatchString(line) || diagnosticSecret.MatchString(line) {
 			line = "[redacted]"
 		} else {
-			line = diagnosticOpaque.ReplaceAllString(report.redactor.Replace(line), "[redacted]")
+			line = redactDiagnosticOpaque(report.redactor.Replace(line))
 			if chars := []rune(line); len(chars) > 360 {
 				line = string(chars[:360]) + "…"
 			}

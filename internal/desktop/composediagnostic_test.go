@@ -3,11 +3,14 @@ package desktop
 import (
 	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/egoist/mygo/ui"
 
 	"github.com/huagelong/devingPanel/internal/localstate"
 	"github.com/huagelong/devingPanel/internal/projectconfig"
@@ -86,6 +89,66 @@ func TestComposeFailureKeepsBothCommandErrors(t *testing.T) {
 		if !strings.Contains(text, "plugin unavailable") || !strings.Contains(text, "docker compose ps") || !strings.Contains(text, "JSON") || strings.Contains(text, identifier) || strings.Contains(text, "hidden-user") {
 			t.Fatal(text)
 		}
+	}
+}
+
+func TestComposeOutputPreservesContainerIDsAndMasksSecrets(t *testing.T) {
+	containerID := strings.Repeat("a1b2c3d4", 8)
+	opaqueSecret := strings.Repeat("Zx9_", 12)
+	report := composeDiagnostic{redactor: strings.NewReplacer()}
+	line := fmt.Sprintf(
+		"Error response from daemon: Conflict. The container name \"/devinggo-app\" is already in use by container %q. You have to remove (or rename) that container to be able to reuse that name.\nNo such container: %s\nfailed with container %s and payload %s\ncontainer '%s' exited",
+		containerID, containerID, containerID, opaqueSecret, containerID,
+	)
+	output := report.excerpt(line, 10)
+	if strings.Count(output, containerID) != 4 {
+		t.Fatalf("expected all 4 container IDs preserved, got: %s", output)
+	}
+	if strings.Contains(output, opaqueSecret) || !strings.Contains(output, "[redacted]") {
+		t.Fatalf("expected opaque secret to be redacted, got: %s", output)
+	}
+
+	// A 64-hex value that is explicitly configured as an environment secret must still be masked.
+	model := []byte(fmt.Sprintf(`{"services":{"api":{"environment":{"KEY":%q}}}}`, containerID))
+	secretReport := composeDiagnostic{redactor: composeRedactor(model, nil, nil)}
+	masked := secretReport.excerpt(fmt.Sprintf("by container %q", containerID), 10)
+	if strings.Contains(masked, containerID) || !strings.Contains(masked, "[redacted]") {
+		t.Fatalf("configured secret matching container ID format must stay redacted, got: %s", masked)
+	}
+}
+
+func TestReleaseFailureSummaryWrapsWithinViewport(t *testing.T) {
+	containerID := strings.Repeat("0123456789abcdef", 4)
+	report := composeDiagnostic{Step: "up", Exit: 1, redactor: strings.NewReplacer()}
+	report.classify(fmt.Sprintf("Error response from daemon: Conflict. The container name \"/devinggo-app\" is already in use by container %q. You have to remove (or rename) that container to be able to reuse that name.", containerID))
+	encoded, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := localstate.ReleaseTask{Result: "failed", Phase: "deploying", ComposeFailure: string(encoded)}
+	for _, width := range []float32{390, 1200} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			app := New(t.Context())
+			panel := ui.NewTester(func() { app.releaseFailureSummary(task) }, width, 400)
+			defer panel.Close()
+			texts := panel.Texts()
+			if len(texts) == 0 {
+				t.Fatal("expected failure summary text")
+			}
+			text := strings.Join(texts, "\n")
+			if !strings.Contains(text, "/devinggo-app") || !strings.Contains(text, containerID) {
+				t.Fatalf("missing expected conflict text: %s", text)
+			}
+			for _, label := range texts {
+				rect, ok := panel.Find(label)
+				if !ok {
+					t.Fatalf("could not locate rendered text bounds for %q", label)
+				}
+				if rect.X+rect.W > width+1 {
+					t.Fatalf("failure summary overflows viewport (%v > %v): %q", rect.X+rect.W, width, label)
+				}
+			}
+		})
 	}
 }
 

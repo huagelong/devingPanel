@@ -18,6 +18,7 @@ var reviewSection = s.Of(s.MinWidth(0), s.Gap(12), s.Padding(12, 0, 0, 0),
 type preflightCheck struct {
 	active, tagsDone bool
 	phase            string
+	problem          string
 	status           hostcheck.Status
 	composeAPI       hostcheck.ComposeAPI
 	skippedTags      bool
@@ -159,7 +160,7 @@ func (a *App) preflightPanel() {
 						ui.Text(text).Style(s.TextColor(tone), s.NoShrink(true))
 					})
 					if check.phase != "" && check.phase != "ready" {
-						ui.Text(a.releaseTargetReason(releaseCheck{phase: check.phase, status: check.status, composeAPI: check.composeAPI})).Style(s.TextColor(s.Palette.Danger))
+						ui.Text(a.releaseTargetReason(releaseCheck{phase: check.phase, problem: check.problem, status: check.status, composeAPI: check.composeAPI})).Style(s.TextColor(s.Palette.Danger))
 					}
 				})
 			}

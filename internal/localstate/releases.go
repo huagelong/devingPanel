@@ -2,7 +2,6 @@ package localstate
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,18 +34,6 @@ type ReleaseTask struct {
 	CanResumeBatch                    bool
 	RegistryRef                       string
 	ComposeFailure                    string `json:"-"`
-}
-
-func (s *Store) DeploymentProjectKey(ctx context.Context, projectID int64) (string, error) {
-	_, err := s.db.Execute(ctx, "INSERT INTO settings (key,value) VALUES ('deployment-id', ?) ON CONFLICT(key) DO NOTHING", rand.Text())
-	if err != nil {
-		return "", err
-	}
-	rows, err := s.db.Query(ctx, "SELECT lower(value) FROM settings WHERE key='deployment-id'")
-	if err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("dp-%s-%d", rows.Values[0][0].(string), projectID), nil
 }
 
 func (s *Store) SetReleaseRemote(ctx context.Context, taskID int64, host Host, projectKey, directory string) error {
