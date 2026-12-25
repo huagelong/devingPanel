@@ -1065,3 +1065,119 @@ func TestComponentEnvHintDoesNotOverlapHealthLabel(t *testing.T) {
 		})
 	}
 }
+
+func TestRemoveHostGroupWithVariablesConfirmationAndCleanup(t *testing.T) {
+	for _, width := range []float32{1200, 390} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			ctx := t.Context()
+			dir := t.TempDir()
+			recOnline := localstate.Project{ID: 1, Directory: dir, HostGroup: "线上", ConfigFile: projectconfig.DirectFilename}
+			recTest := localstate.Project{ID: 2, Directory: dir, HostGroup: "测试", ConfigFile: projectconfig.DirectFilename}
+
+			app := New(ctx)
+			app.compact.Set(width < 768)
+			app.dataStatus.Set("ready")
+			app.hosts.groups.Set([]string{"线上", "测试"})
+
+			manifest := projectconfig.Manifest{Version: 1, Name: "devinggo", Tag: "{timestamp}"}
+			editor := makeProjectEditor(recOnline, manifest, []byte("ok"), nil)
+			editor.envRecords.Set(map[string]localstate.Project{"线上": recOnline, "测试": recTest})
+			editor.envVarCountMap.Set(map[string]int{"线上": 1, "测试": 0})
+			editor.enabledGroups.Set([]string{"线上", "测试"})
+			editor.environment.records.Set([]localstate.EnvironmentVariable{{Name: "API_ENV", Value: "prod"}})
+			app.projects.editor.Set(editor)
+			app.projects.entries.Set([]projectSummary{{Project: recOnline, name: "devinggo", valid: true}, {Project: recTest, name: "devinggo", valid: true}})
+
+			tester := ui.NewTester(func() {
+				app.confirmationDialog()
+				app.projectGeneral(editor)
+			}, width, 1000)
+			defer tester.Close()
+			tester.Frame()
+
+			// 两个分组都应显示移出按钮。
+			for _, label := range []string{"移出项目 线上", "移出项目 测试"} {
+				rect, ok := tester.Find(label)
+				if !ok || rect.X < 0 || rect.X+rect.W > width+1 {
+					t.Fatalf("missing or clipped %q at width %.0f: ok=%v rect=%+v", label, width, ok, rect)
+				}
+			}
+
+			// 无变量的「测试」分组直接移出，不弹确认框。
+			if err := tester.Click("移出项目 测试"); err != nil {
+				t.Fatalf("click remove test group: %v", err)
+			}
+			tester.Frame()
+			if tester.HasText("移出主机分组？") {
+				t.Fatalf("empty group removal should not ask for confirmation: %v", tester.Texts())
+			}
+			if !slices.Equal(editor.enabledGroups.Get(), []string{"线上"}) {
+				t.Fatalf("expected only 线上 remaining, got %v", editor.enabledGroups.Get())
+			}
+
+			// 有变量的「线上」分组应弹出确认框；取消后保留。
+			if err := tester.Click("移出项目 线上"); err != nil {
+				t.Fatalf("click remove online group: %v", err)
+			}
+			tester.Frame()
+			if !tester.HasText("移出主机分组？") || !tester.HasText("该分组下的 1 个环境变量及对应凭据将一并删除，无法恢复。") {
+				t.Fatalf("expected destructive confirmation with var count: %v", tester.Texts())
+			}
+			if err := tester.Click("取消"); err != nil {
+				t.Fatalf("cancel remove online group: %v", err)
+			}
+			tester.Frame()
+			if !slices.Equal(editor.enabledGroups.Get(), []string{"线上"}) {
+				t.Fatalf("cancel should keep 线上: %v", editor.enabledGroups.Get())
+			}
+
+			// 再次点击并确认移出后，清空已启用分组。
+			if err := tester.Click("移出项目 线上"); err != nil {
+				t.Fatalf("click remove online group again: %v", err)
+			}
+			tester.Frame()
+			if err := tester.Click("确认移出"); err != nil {
+				t.Fatalf("confirm remove online group: %v", err)
+			}
+			tester.Frame()
+			if len(editor.enabledGroups.Get()) != 0 || len(editor.environment.records.Get()) != 0 {
+				t.Fatalf("expected no enabled groups or vars left, got groups=%v vars=%v", editor.enabledGroups.Get(), editor.environment.records.Get())
+			}
+		})
+	}
+
+	// 真实 SQLite 持久化验证：移除最后一个带变量的分组后删除记录及变量并保留空分组锚点。
+	ctx := t.Context()
+	store, err := localstate.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	dir := t.TempDir()
+	recOnline, err := store.ImportProjectEnv(ctx, dir, "线上", projectconfig.DirectFilename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveEnvironmentVariable(ctx, recOnline.ID, localstate.EnvironmentVariable{Name: "API_ENV", Value: "prod"}); err != nil {
+		t.Fatal(err)
+	}
+	nextRecords, removedIDs, _, err := persistEnabledGroups(ctx, store, dir, projectconfig.DirectFilename, map[string]localstate.Project{"线上": recOnline}, map[string]string{}, map[string][]int64{}, nil, map[string]bool{}, "")
+	if err != nil {
+		t.Fatalf("persistEnabledGroups failed: %v", err)
+	}
+	if !slices.Equal(removedIDs, []int64{recOnline.ID}) {
+		t.Fatalf("expected removedIDs=[%d], got %v", recOnline.ID, removedIDs)
+	}
+	vars, err := store.ProjectEnvironment(ctx, recOnline.ID)
+	if err != nil || len(vars) != 0 {
+		t.Fatalf("expected online vars deleted, got vars=%v err=%v", vars, err)
+	}
+	projectsNow, err := store.Projects(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(projectsNow) != 1 || projectsNow[0].HostGroup != "" || nextRecords[""].ID != projectsNow[0].ID {
+		t.Fatalf("expected single ungrouped anchor record, got projects=%+v nextRecords=%+v", projectsNow, nextRecords)
+	}
+}

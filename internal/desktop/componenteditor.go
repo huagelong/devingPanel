@@ -20,10 +20,11 @@ import (
 type componentInput struct {
 	kind                                      string
 	expanded                                  *ui.Signal[bool]
+	serviceMode                               *ui.Signal[bool]
 	Name, Workdir, Command, Output, Directory *ui.Signal[string]
 	Unit, User, Runtime, Entry, Options, Args *ui.Signal[string]
 	Environment, Health, Timeout              *ui.Signal[string]
-	Persist, PreStart                         *ui.Signal[string]
+	Persist, PreStart, PostStart              *ui.Signal[string]
 	advancedOpen                              *ui.Signal[bool]
 	testStatus, testSummary, testLog          *ui.Signal[string]
 	testCancel                                context.CancelFunc
@@ -54,7 +55,7 @@ func componentInputs(items []projectconfig.Component) []*componentInput {
 	var rows []*componentInput
 	for _, c := range items {
 		rows = append(rows, &componentInput{
-			kind: c.Kind, expanded: ui.NewSignal(false), Name: ui.NewSignal(c.Name),
+			kind: c.Kind, expanded: ui.NewSignal(false), serviceMode: ui.NewSignal(c.Service()), Name: ui.NewSignal(c.Name),
 			Workdir: ui.NewSignal(c.Workdir), Command: ui.NewSignal(c.Command), Output: ui.NewSignal(c.Output),
 			Directory: ui.NewSignal(c.Directory), Unit: ui.NewSignal(c.Unit), User: ui.NewSignal(c.User),
 			Runtime: ui.NewSignal(c.Runtime), Entry: ui.NewSignal(c.Entry), Options: ui.NewSignal(c.Options),
@@ -62,7 +63,8 @@ func componentInputs(items []projectconfig.Component) []*componentInput {
 			Timeout:      ui.NewSignal(c.Timeout),
 			Persist:      ui.NewSignal(c.Persist),
 			PreStart:     ui.NewSignal(strings.Join(c.PreStart, "\n")),
-			advancedOpen: ui.NewSignal(c.Persist != "" || len(c.PreStart) > 0),
+			PostStart:    ui.NewSignal(strings.Join(c.PostStart, "\n")),
+			advancedOpen: ui.NewSignal(c.Persist != "" || len(c.PreStart) > 0 || len(c.PostStart) > 0),
 			testStatus:   ui.NewSignal(""),
 			testSummary:  ui.NewSignal(""),
 			testLog:      ui.NewSignal(""),
@@ -72,14 +74,19 @@ func componentInputs(items []projectconfig.Component) []*componentInput {
 }
 
 func (row *componentInput) value() projectconfig.Component {
+	unit, user := row.Unit.Get(), row.User.Get()
+	if row.kind == "custom" && row.serviceMode != nil && !row.serviceMode.Get() {
+		unit, user = "", ""
+	}
 	return projectconfig.Component{
 		Kind: row.kind, Name: row.Name.Get(), Workdir: row.Workdir.Get(),
 		Command: row.Command.Get(), Output: row.Output.Get(), Directory: row.Directory.Get(),
-		Unit: row.Unit.Get(), User: row.User.Get(), Runtime: row.Runtime.Get(),
+		Unit: unit, User: user, Runtime: row.Runtime.Get(),
 		Entry: row.Entry.Get(), Options: row.Options.Get(), Args: row.Args.Get(),
 		Environment: row.Environment.Get(), Persist: strings.TrimSpace(row.Persist.Get()),
-		PreStart: parsePreStartLines(row.PreStart.Get()),
-		Health:   row.Health.Get(), Timeout: row.Timeout.Get(),
+		PreStart:  parsePreStartLines(row.PreStart.Get()),
+		PostStart: parsePreStartLines(row.PostStart.Get()),
+		Health:    row.Health.Get(), Timeout: row.Timeout.Get(),
 	}
 }
 
@@ -361,8 +368,77 @@ func (a *App) componentForm(e *projectEditor) {
 							return a.t("网站根目录设为 ", "Set the web root to ") + row.Directory.Get() + "/current/app"
 						}).Style(muted, s.BreakAll(true))
 					} else {
-						a.buildField(row.Unit, "systemd 服务名", "systemd service name")
-						a.buildField(row.User, "运行账号（须已存在）", "Existing service account")
+						if row.kind == "custom" {
+							ui.Column().Style(s.Width(s.Fill), s.Gap(6), s.MinWidth(0), s.NoShrink(true)).Children(func() {
+								ui.Text(func() string { return a.t("运行模式", "Run mode") })
+								modeBtnStyle := func(selected bool) s.Attr {
+									if selected {
+										return s.Of(controlMotion, s.MinHeight(34), s.Padding(6, 12), s.Radius(6),
+											s.BorderWidth(1), s.BorderColor(a.linkColor()), s.Background(a.theme.Get().Background.Mix(a.linkColor(), .12)),
+											s.TextColor(a.linkColor()), s.FontWeight(s.Semibold), s.FontSize(13))
+									}
+									return s.Of(controlMotion, s.MinHeight(34), s.Padding(6, 12), s.Radius(6),
+										s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Background(s.Palette.Background),
+										s.TextColor(s.Palette.TextMuted), s.FontSize(13))
+								}
+								ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(8), s.MinWidth(0)).Children(func() {
+									ui.ButtonBase().
+										Label(func() string { return a.t("常驻服务（systemd）", "Daemon service (systemd)") }).
+										Disabled(a.projectChangesBlocked).
+										Style(s.Dynamic(func() s.Attr {
+											return modeBtnStyle(row.serviceMode.Get())
+										})).
+										OnClick(func() {
+											row.serviceMode.Set(true)
+											if strings.TrimSpace(row.Unit.Peek()) == "" {
+												prefix := applicationPrefix(e.name.Peek(), e.record.Directory)
+												name := strings.TrimSpace(row.Name.Peek())
+												if name == "" {
+													name = "custom"
+												}
+												row.Unit.Set(prefix + "-" + name)
+											}
+											if strings.TrimSpace(row.User.Peek()) == "" {
+												row.User.Set("nobody")
+											}
+										}).
+										Children(func() {
+											ui.Text(func() string { return a.t("常驻服务（systemd）", "Daemon service (systemd)") })
+										})
+									ui.ButtonBase().
+										Label(func() string { return a.t("一次性脚本 / 任务（无 systemd）", "One-shot script / task (no systemd)") }).
+										Disabled(a.projectChangesBlocked).
+										Style(s.Dynamic(func() s.Attr {
+											return modeBtnStyle(!row.serviceMode.Get())
+										})).
+										OnClick(func() {
+											row.serviceMode.Set(false)
+											row.Unit.Set("")
+											row.User.Set("")
+										}).
+										Children(func() {
+											ui.Text(func() string { return a.t("一次性脚本 / 任务（无 systemd）", "One-shot script / task (no systemd)") })
+										})
+								})
+								ui.Show(func() bool { return !row.serviceMode.Get() }, func() {
+									ui.Text(func() string {
+										return a.t(
+											"无 systemd 服务。切换版本后在远端执行一次启动文件，退出码为 0 即视为成功。",
+											"No systemd service. Runs the entry once after switching current; exit code 0 counts as success.",
+										)
+									}).Style(muted, s.FontSize(12), s.Width(s.Fill), s.BreakAll(true))
+								})
+							})
+							ui.Show(row.serviceMode.Get, func() {
+								ui.Column().Style(s.Width(s.Fill), s.Gap(10), s.MinWidth(0), s.NoShrink(true)).Children(func() {
+									a.buildField(row.Unit, "systemd 服务名", "systemd service name")
+									a.buildField(row.User, "运行账号（须已存在）", "Existing service account")
+								})
+							})
+						} else {
+							a.buildField(row.Unit, "systemd 服务名", "systemd service name")
+							a.buildField(row.User, "运行账号（须已存在）", "Existing service account")
+						}
 						if row.kind == "java" || row.kind == "node" {
 							a.buildField(row.Runtime, "运行时绝对路径", "Runtime path")
 							a.buildField(row.Options, "运行时参数", "Runtime options")
@@ -371,6 +447,12 @@ func (a *App) componentForm(e *projectEditor) {
 							a.buildField(row.Runtime, "运行时绝对路径（可选）", "Runtime path (optional)")
 							a.buildField(row.Options, "运行时参数（可选）", "Runtime options (optional)")
 							ui.Text(func() string {
+								if !row.serviceMode.Get() {
+									return a.t(
+										"留空可直接执行脚本或 Linux 二进制（自动赋予可执行权限）；也可填写解释器路径（如 /bin/sh、/usr/bin/python3）。",
+										"Leave blank to run a script or Linux binary directly (auto chmod 0755), or set an interpreter path (e.g. /bin/sh, /usr/bin/python3).",
+									)
+								}
 								return a.t(
 									"留空直接执行 Linux 二进制；填写解释器路径（如 /usr/bin/python3）可运行脚本程序。",
 									"Leave blank to run a Linux binary directly, or set an interpreter path (e.g. /usr/bin/python3) for scripts.",
@@ -401,61 +483,121 @@ func (a *App) componentForm(e *projectEditor) {
 					a.buildField(row.Health, "健康检查（可选）", "Health check (optional)")
 					ui.Text("http://127.0.0.1:8080/health  ·  tcp://127.0.0.1:8080").Style(muted, s.BreakAll(true))
 					a.buildField(row.Timeout, "超时秒数（1–600）", "Timeout in seconds (1–600)")
-					if row.kind != "static" {
-						ui.Column().Style(s.Width(s.Fill), s.Gap(10), s.MinWidth(0), s.NoShrink(true)).Children(func() {
-							ui.ButtonBase().Label(func() string { return a.t("高级启动选项", "Advanced startup options") }).
-								Style(ghostStyle, s.Width(s.Fill), s.Height(0), s.MinHeight(36), s.Padding(6, 8), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6), s.Align(s.Center), s.Gap(8)).
-								OnClick(func() { row.advancedOpen.Set(!row.advancedOpen.Get()) }).
-								Children(func() {
-									ui.Text(func() string { return a.t("高级启动选项", "Advanced startup options") }).Style(s.FontWeight(s.Medium), s.FontSize(13), s.Grow(1), s.MinWidth(0))
-									ui.Show(func() bool {
-										return strings.TrimSpace(row.Persist.Get()) != "" || strings.TrimSpace(row.PreStart.Get()) != ""
-									}, func() {
-										ui.Text(func() string { return a.t("已配置", "Configured") }).Style(muted, s.FontSize(12), s.NoShrink(true))
-									})
-									ui.Text(func() string {
-										if row.advancedOpen.Get() {
-											return a.t("收起", "Hide")
-										}
-										return a.t("展开", "Show")
-									}).Style(s.TextColor(a.linkColor()), s.FontSize(12), s.NoShrink(true))
+					isService := func() bool {
+						return row.kind != "static" && (row.kind != "custom" || row.serviceMode.Get())
+					}
+					isOneShotCustom := func() bool {
+						return row.kind == "custom" && !row.serviceMode.Get()
+					}
+					ui.Column().Style(s.Width(s.Fill), s.Gap(10), s.MinWidth(0), s.NoShrink(true)).Children(func() {
+						ui.ButtonBase().Label(func() string { return a.t("高级启动选项", "Advanced startup options") }).
+							Style(ghostStyle, s.Width(s.Fill), s.Height(0), s.MinHeight(36), s.Padding(6, 8), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6), s.Align(s.Center), s.Gap(8)).
+							OnClick(func() { row.advancedOpen.Set(!row.advancedOpen.Get()) }).
+							Children(func() {
+								ui.Text(func() string { return a.t("高级启动选项", "Advanced startup options") }).Style(s.FontWeight(s.Medium), s.FontSize(13), s.Grow(1), s.MinWidth(0))
+								ui.Show(func() bool {
+									return strings.TrimSpace(row.Persist.Get()) != "" || strings.TrimSpace(row.PreStart.Get()) != "" || strings.TrimSpace(row.PostStart.Get()) != ""
+								}, func() {
+									ui.Text(func() string { return a.t("已配置", "Configured") }).Style(muted, s.FontSize(12), s.NoShrink(true))
 								})
-							ui.Show(row.advancedOpen.Get, func() {
-								ui.Column().Style(s.Width(s.Fill), s.Gap(12), s.MinWidth(0), s.NoShrink(true), s.Padding(12), s.Radius(6), s.Background(s.Palette.Surface)).Children(func() {
-									ui.Column().Style(s.Width(s.Fill), s.Gap(6), s.MinWidth(0), s.NoShrink(true)).Children(func() {
-										label := func() string { return a.t("持久化目录（可选）", "Persistent paths (optional)") }
-										ui.Text(label)
-										ui.TextInput(row.Persist).
-											Placeholder(func() string { return a.t("如 logs data uploads manifest/config", "e.g. logs data uploads manifest/config") }).
-											Style(a.projectFieldStyle()).
-											Label(label).
-											Disabled(a.projectChangesBlocked).
-											Style(s.Width(s.Fill))
-										ui.Text(func() string {
+								ui.Text(func() string {
+									if row.advancedOpen.Get() {
+										return a.t("收起", "Hide")
+									}
+									return a.t("展开", "Show")
+								}).Style(s.TextColor(a.linkColor()), s.FontSize(12), s.NoShrink(true))
+							})
+						ui.Show(row.advancedOpen.Get, func() {
+							ui.Column().Style(s.Width(s.Fill), s.Gap(12), s.MinWidth(0), s.NoShrink(true), s.Padding(12), s.Radius(6), s.Background(s.Palette.Surface)).Children(func() {
+								ui.Column().Style(s.Width(s.Fill), s.Gap(6), s.MinWidth(0), s.NoShrink(true)).Children(func() {
+									label := func() string { return a.t("持久化目录（可选）", "Persistent paths (optional)") }
+									ui.Text(label)
+									ui.TextInput(row.Persist).
+										Placeholder(func() string {
+											if !isService() {
+												return a.t("如 uploads config", "e.g. uploads config")
+											}
+											return a.t("如 logs data uploads manifest/config", "e.g. logs data uploads manifest/config")
+										}).
+										Style(a.projectFieldStyle()).
+										Label(label).
+										Disabled(a.projectChangesBlocked).
+										Style(s.Width(s.Fill))
+									ui.Text(func() string {
+										if !isService() {
 											return a.t(
-												"空格分隔相对路径。部署时软链到持久化目录 shared/，归属运行账号可写，发版与回滚不丢失。",
-												"Space-separated relative paths. Linked to shared/ owned by the service user and preserved across releases and rollbacks.",
+												"空格分隔相对路径。部署时软链到持久化目录 shared/，不涉及运行账号，发版与回滚不丢失。",
+												"Space-separated relative paths. Linked to shared/ without changing ownership and preserved across releases and rollbacks.",
 											)
-										}).Style(muted, s.FontSize(12), s.Width(s.Fill), s.BreakAll(true))
-									})
-									ui.Column().Style(s.Width(s.Fill), s.Gap(6), s.MinWidth(0), s.NoShrink(true)).Children(func() {
-										label := func() string { return a.t("启动前命令（可选，每行一条）", "Pre-start commands (optional, one per line)") }
-										ui.Text(label)
-										ui.TextArea(row.PreStart).Label(label).Disabled(a.projectChangesBlocked).
-											Style(controlMotion, s.Width(s.Fill), s.Height(84), s.NoShrink(true), s.Font("monospace"), s.FontSize(13),
-												s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.TextMuted),
-												s.Focused(s.BorderColor(s.Palette.Focus)), s.Radius(6), s.Padding(8, 10))
-										ui.Text(func() string {
+										}
+										return a.t(
+											"空格分隔相对路径。部署时软链到持久化目录 shared/，归属运行账号可写，发版与回滚不丢失。",
+											"Space-separated relative paths. Linked to shared/ owned by the service user and preserved across releases and rollbacks.",
+										)
+									}).Style(muted, s.FontSize(12), s.Width(s.Fill), s.BreakAll(true))
+								})
+								hookStyle := s.Of(controlMotion, s.Width(s.Fill), s.Height(84), s.NoShrink(true), s.Font("monospace"), s.FontSize(13),
+									s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.TextMuted),
+									s.Focused(s.BorderColor(s.Palette.Focus)), s.Radius(6), s.Padding(8, 10))
+								ui.Column().Style(s.Width(s.Fill), s.Gap(6), s.MinWidth(0), s.NoShrink(true)).Children(func() {
+									label := func() string {
+										if !isService() {
+											return a.t("切换前命令（可选，每行一条）", "Pre-switch commands (optional, one per line)")
+										}
+										return a.t("启动前命令（可选，每行一条）", "Pre-start commands (optional, one per line)")
+									}
+									ui.Text(label)
+									ui.TextArea(row.PreStart).Label(label).Disabled(a.projectChangesBlocked).Style(hookStyle)
+									ui.Text(func() string {
+										if isOneShotCustom() {
 											return a.t(
-												"按顺序写入 systemd ExecStartPre，须以 ./ 或绝对路径开头（如 ./app migrate:up）；行首加 - 可忽略失败（如 -./app unpack）。",
-												"Written to systemd ExecStartPre in order. Start with ./ or an absolute path (e.g. ./app migrate:up); prefix with - to ignore failure (e.g. -./app unpack).",
+												"切换 current 软链与执行启动文件前按顺序执行，须以 ./ 或绝对路径开头；行首加 - 可忽略失败。",
+												"Executed before switching current and running the entry. Start with ./ or an absolute path; prefix with - to ignore failure.",
 											)
-										}).Style(muted, s.FontSize(12), s.Width(s.Fill), s.BreakAll(true))
-									})
+										}
+										if !isService() {
+											return a.t(
+												"切换 current 软链前按顺序执行，须以 ./ 或绝对路径开头（如 /usr/sbin/nginx -t）；行首加 - 可忽略失败。",
+												"Executed before switching current. Start with ./ or an absolute path (e.g. /usr/sbin/nginx -t); prefix with - to ignore failure.",
+											)
+										}
+										return a.t(
+											"按顺序写入 systemd ExecStartPre，须以 ./ 或绝对路径开头（如 ./app migrate:up）；行首加 - 可忽略失败（如 -./app unpack）。",
+											"Written to systemd ExecStartPre in order. Start with ./ or an absolute path (e.g. ./app migrate:up); prefix with - to ignore failure (e.g. -./app unpack).",
+										)
+									}).Style(muted, s.FontSize(12), s.Width(s.Fill), s.BreakAll(true))
+								})
+								ui.Column().Style(s.Width(s.Fill), s.Gap(6), s.MinWidth(0), s.NoShrink(true)).Children(func() {
+									label := func() string {
+										if !isService() {
+											return a.t("切换后命令（可选，每行一条）", "Post-switch commands (optional, one per line)")
+										}
+										return a.t("启动后命令（可选，每行一条）", "Post-start commands (optional, one per line)")
+									}
+									ui.Text(label)
+									ui.TextArea(row.PostStart).Label(label).Disabled(a.projectChangesBlocked).Style(hookStyle)
+									ui.Text(func() string {
+										if isOneShotCustom() {
+											return a.t(
+												"启动文件执行成功后按顺序执行；失败会触发回滚（行首加 - 可忽略失败）。",
+												"Executed after the entry succeeds. Failure triggers rollback (prefix with - to ignore failure).",
+											)
+										}
+										if !isService() {
+											return a.t(
+												"切换 current 软链后按顺序执行（如 /usr/sbin/nginx -s reload）；失败会触发回滚（行首加 - 可忽略失败）。",
+												"Executed after switching current (e.g. /usr/sbin/nginx -s reload). Failure triggers rollback (prefix with - to ignore failure).",
+											)
+										}
+										return a.t(
+											"按顺序写入 systemd ExecStartPost，须以 ./ 或绝对路径开头；行首加 - 可忽略失败。",
+											"Written to systemd ExecStartPost in order. Start with ./ or an absolute path; prefix with - to ignore failure.",
+										)
+									}).Style(muted, s.FontSize(12), s.Width(s.Fill), s.BreakAll(true))
 								})
 							})
 						})
-					}
+					})
 					a.componentTestControls(e.record.Directory, row)
 				})
 			})

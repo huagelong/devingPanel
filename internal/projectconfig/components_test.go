@@ -95,6 +95,41 @@ func TestComponentManifestRejectsUnsafeOrAmbiguousFields(t *testing.T) {
 	if err := interpreted.Validate(); err != nil {
 		t.Errorf("rejected valid interpreted custom component: %v", err)
 	}
+	if !interpreted.Service() {
+		t.Errorf("expected custom component with unit to be a service")
+	}
+
+	// One-shot (no systemd) custom component tests.
+	oneShotScript := Component{
+		Name: "migrate", Kind: "custom", Workdir: ".", Command: "cp deploy.sh dist/deploy.sh",
+		Output: "dist", Directory: "/opt/apps/migrate", Entry: "deploy.sh", Args: "--force",
+		Environment: "DB_URL", Persist: "state", PreStart: []string{"/usr/bin/env true"},
+		PostStart: []string{"-/usr/bin/env echo done"}, Timeout: "30",
+	}
+	if oneShotScript.Service() {
+		t.Errorf("expected custom component without unit not to be a service")
+	}
+	if err := oneShotScript.Validate(); err != nil {
+		t.Errorf("rejected valid one-shot custom script: %v", err)
+	}
+	oneShotRuntime := oneShotScript
+	oneShotRuntime.Name = "seed"
+	oneShotRuntime.Directory = "/opt/apps/seed"
+	oneShotRuntime.Runtime = "/usr/bin/python3"
+	oneShotRuntime.Options = "-u"
+	oneShotRuntime.Entry = "seed.py"
+	if err := oneShotRuntime.Validate(); err != nil {
+		t.Errorf("rejected valid one-shot custom script with runtime: %v", err)
+	}
+	oneShotBadUser := oneShotScript
+	oneShotBadUser.User = "nobody"
+	if err := oneShotBadUser.Validate(); err == nil {
+		t.Errorf("expected error when one-shot custom component sets user")
+	}
+	mTwoOneShots := Manifest{Version: 1, Name: "tasks", Tag: "{timestamp}", Components: []Component{oneShotScript, oneShotRuntime}}
+	if err := mTwoOneShots.Validate(); err != nil {
+		t.Errorf("expected multiple one-shot custom components not to collide on empty unit: %v", err)
+	}
 }
 func TestMixedSelectionMaintainsGroupOrder(t *testing.T) {
 	native, _ := Parse([]byte(nativeManifest))

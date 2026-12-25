@@ -72,6 +72,72 @@ func (a *App) groupHostCount(editor *projectEditor, group string) int {
 	return 0
 }
 
+func persistEnabledGroups(ctx context.Context, store *localstate.Store, dir, configFile string, envRecordsSnap map[string]localstate.Project, envCodes map[string]string, targetByGroup map[string][]int64, next []string, seen map[string]bool, activeGroup string) (map[string]localstate.Project, []int64, []localstate.EnvironmentVariable, error) {
+	nextRecords := make(map[string]localstate.Project, len(next))
+	var firstErr error
+	for _, g := range next {
+		rec, ok := envRecordsSnap[g]
+		if !ok || rec.ID == 0 {
+			var err error
+			rec, err = store.ImportProjectEnv(ctx, dir, g, resolveEnvConfigFile(dir, envCodes[g], configFile))
+			if err != nil {
+				firstErr = err
+				break
+			}
+		}
+		if err := store.SaveProjectTargets(ctx, rec.ID, targetByGroup[g]); err != nil {
+			firstErr = err
+			break
+		}
+		nextRecords[g] = rec
+	}
+	var removedIDs []int64
+	if firstErr == nil && len(next) == 0 {
+		anchor, err := store.ImportProjectEnv(ctx, dir, "", configFile)
+		if err != nil {
+			firstErr = err
+		} else {
+			nextRecords[""] = anchor
+		}
+	}
+	if firstErr == nil {
+		anchorID := int64(0)
+		if len(next) == 0 {
+			anchorID = nextRecords[""].ID
+		}
+		for oldG, oldRec := range envRecordsSnap {
+			if seen[normalizedHostGroup(oldG)] || oldRec.ID == 0 || (anchorID != 0 && oldRec.ID == anchorID) {
+				continue
+			}
+			if err := store.DeleteProject(ctx, oldRec.ID); err != nil {
+				firstErr = err
+				nextRecords[normalizedHostGroup(oldG)] = oldRec
+			} else {
+				removedIDs = append(removedIDs, oldRec.ID)
+			}
+		}
+	}
+	if len(removedIDs) > 0 {
+		_ = removeQueuedHostCredentials(ctx, store, removeHostCredential)
+	}
+	if firstErr != nil && len(next) == 0 {
+		if anchor, ok := nextRecords[""]; ok && anchor.ID != 0 {
+			if _, existed := envRecordsSnap[""]; !existed {
+				_ = store.DeleteProject(ctx, anchor.ID)
+			}
+		}
+	}
+	var activeVars []localstate.EnvironmentVariable
+	if firstErr == nil && activeGroup != "" {
+		if rec, ok := nextRecords[activeGroup]; ok && rec.ID != 0 {
+			if vars, err := store.ProjectEnvironment(ctx, rec.ID); err == nil {
+				activeVars = vars
+			}
+		}
+	}
+	return nextRecords, removedIDs, activeVars, firstErr
+}
+
 func (a *App) applyEnabledGroups(editor *projectEditor, chosen []string) {
 	if editor == nil || a.projectChangesBlocked() {
 		return
@@ -85,21 +151,19 @@ func (a *App) applyEnabledGroups(editor *projectEditor, chosen []string) {
 			next = append(next, n)
 		}
 	}
-	for _, g := range editor.projectEnabledGroups() {
-		n := normalizedHostGroup(g)
-		if n != "" && editor.envVarCount(n) > 0 && !seen[n] {
-			seen[n] = true
-			next = append(next, n)
-		}
-	}
 	allHosts := slices.Clone(a.hosts.entries.Peek())
 	targetByGroup := make(map[string][]int64, len(next))
 	for _, g := range next {
 		targetByGroup[g] = groupHostIDs(allHosts, g)
 	}
-	activeGroup := editor.currentEnvGroupPeek()
-	if len(next) > 0 && !slices.Contains(next, activeGroup) {
-		activeGroup = next[0]
+	prevActive := editor.currentEnvGroupPeek()
+	activeGroup := ""
+	if len(next) > 0 {
+		if slices.Contains(next, prevActive) {
+			activeGroup = prevActive
+		} else {
+			activeGroup = next[0]
+		}
 	}
 	projectSaved := editor.record.ID != 0
 	if !projectSaved || a.store == nil {
@@ -117,6 +181,21 @@ func (a *App) applyEnabledGroups(editor *projectEditor, chosen []string) {
 		}
 		if editor.targetDraft != nil {
 			editor.targetDraft.Set(slices.Clone(targetByGroup[activeGroup]))
+		}
+		if activeGroup != prevActive || activeGroup == "" {
+			editor.environment.resetDraft()
+			editor.environment.records.Set(nil)
+		}
+		if editor.envVarCountMap != nil {
+			counts := make(map[string]int, len(next))
+			oldCounts := editor.envVarCountMap.Peek()
+			for _, g := range next {
+				counts[g] = oldCounts[g]
+			}
+			editor.envVarCountMap.Set(counts)
+		}
+		if a.projects.envDialog.Peek() != "" && !slices.Contains(next, normalizedHostGroup(a.projects.envDialog.Peek())) {
+			a.projects.envDialog.Set("")
 		}
 		return
 	}
@@ -139,51 +218,7 @@ func (a *App) applyEnabledGroups(editor *projectEditor, chosen []string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(a.ctx, 10*time.Second)
 		defer cancel()
-		nextRecords := make(map[string]localstate.Project, len(next))
-		var firstErr error
-		for _, g := range next {
-			rec, ok := envRecordsSnap[g]
-			if !ok || rec.ID == 0 {
-				var err error
-				rec, err = store.ImportProjectEnv(ctx, dir, g, resolveEnvConfigFile(dir, envCodes[g], configFile))
-				if err != nil {
-					firstErr = err
-					break
-				}
-			}
-			if err := store.SaveProjectTargets(ctx, rec.ID, targetByGroup[g]); err != nil {
-				firstErr = err
-				break
-			}
-			nextRecords[g] = rec
-		}
-		var removedIDs []int64
-		if firstErr == nil {
-			for oldG, oldRec := range envRecordsSnap {
-				if seen[normalizedHostGroup(oldG)] || oldRec.ID == 0 {
-					continue
-				}
-				if len(nextRecords) > 0 {
-					if err := store.DeleteProject(ctx, oldRec.ID); err != nil {
-						_ = store.SaveProjectTargets(ctx, oldRec.ID, nil)
-						nextRecords[normalizedHostGroup(oldG)] = oldRec
-					} else {
-						removedIDs = append(removedIDs, oldRec.ID)
-					}
-				} else {
-					_ = store.SaveProjectTargets(ctx, oldRec.ID, nil)
-					nextRecords[normalizedHostGroup(oldG)] = oldRec
-				}
-			}
-		}
-		var activeVars []localstate.EnvironmentVariable
-		if firstErr == nil {
-			if rec, ok := nextRecords[activeGroup]; ok && rec.ID != 0 {
-				if vars, err := store.ProjectEnvironment(ctx, rec.ID); err == nil {
-					activeVars = vars
-				}
-			}
-		}
+		nextRecords, removedIDs, activeVars, firstErr := persistEnabledGroups(ctx, store, dir, configFile, envRecordsSnap, envCodes, targetByGroup, next, seen, activeGroup)
 		mygo.RunOnMain(func() {
 			a.projects.operation.Set("")
 			a.projects.busy.Set(false)
@@ -209,14 +244,23 @@ func (a *App) applyEnabledGroups(editor *projectEditor, chosen []string) {
 			if editor.targetDraft != nil {
 				editor.targetDraft.Set(slices.Clone(targetByGroup[activeGroup]))
 			}
+			if activeGroup != prevActive || activeGroup == "" {
+				editor.environment.resetDraft()
+			}
 			editor.environment.records.Set(activeVars)
 			if editor.envVarCountMap != nil {
-				counts := maps.Clone(editor.envVarCountMap.Peek())
-				if counts == nil {
-					counts = make(map[string]int)
+				oldCounts := editor.envVarCountMap.Peek()
+				counts := make(map[string]int, len(next))
+				for _, g := range next {
+					counts[g] = oldCounts[g]
 				}
-				counts[activeGroup] = len(activeVars)
+				if activeGroup != "" {
+					counts[activeGroup] = len(activeVars)
+				}
 				editor.envVarCountMap.Set(counts)
+			}
+			if a.projects.envDialog.Peek() != "" && !slices.Contains(next, normalizedHostGroup(a.projects.envDialog.Peek())) {
+				a.projects.envDialog.Set("")
 			}
 			if len(removedIDs) > 0 {
 				entries := slices.DeleteFunc(slices.Clone(a.projects.entries.Get()), func(entry projectSummary) bool {
@@ -235,8 +279,8 @@ func (a *App) applyEnabledGroups(editor *projectEditor, chosen []string) {
 					a.resources.projectID = editor.record.ID
 				}
 			}
-			for _, g := range next {
-				if rec, ok := nextRecords[g]; ok && rec.ID != 0 {
+			for _, rec := range nextRecords {
+				if rec.ID != 0 {
 					a.upsertProjectEntry(rec, envName, valid)
 				}
 			}
@@ -249,12 +293,23 @@ func (a *App) removeEnabledGroup(editor *projectEditor, group string) {
 		return
 	}
 	g := normalizedHostGroup(group)
-	if editor.envVarCount(g) > 0 {
-		return
-	}
 	next := slices.DeleteFunc(slices.Clone(editor.enabledGroups.Peek()), func(item string) bool {
 		return normalizedHostGroup(item) == g
 	})
+	if vCount := editor.envVarCount(g); vCount > 0 {
+		a.showConfirmation(mygo.MessageOptions{
+			Title:              a.t("移出主机分组？", "Remove host group?"),
+			Message:            a.hostGroupDisplay(g),
+			Detail:             fmt.Sprintf(a.t("该分组下的 %d 个环境变量及对应凭据将一并删除，无法恢复。", "%d environment variables and their credentials in this group will also be deleted and cannot be recovered."), vCount),
+			Buttons:            []string{a.t("取消", "Cancel"), a.t("确认移出", "Remove")},
+			DestructiveButtons: []int{1},
+		}, []string{"delete"}, func(choice int) {
+			if choice == 1 && a.projects.editor.Peek() == editor {
+				a.applyEnabledGroups(editor, next)
+			}
+		})
+		return
+	}
 	a.applyEnabledGroups(editor, next)
 }
 
@@ -271,7 +326,7 @@ func (a *App) projectGroupPickerDialog() {
 		draft := ui.NewSignalFunc(slices.Clone(initial), slices.Equal)
 		query := ui.NewSignal("")
 		onlySelected := ui.NewSignal(false)
-		locked := func(g string) bool {
+		hasVars := func(g string) bool {
 			return editor.envVarCount(g) > 0
 		}
 		a.renderDialog(body, dialogLayout{
@@ -349,7 +404,7 @@ func (a *App) projectGroupPickerDialog() {
 								OnClick(func() {
 									matched := matchingGroups()
 									cur := slices.DeleteFunc(slices.Clone(draft.Peek()), func(g string) bool {
-										return slices.Contains(matched, g) && !locked(g)
+										return slices.Contains(matched, g)
 									})
 									draft.Set(cur)
 								}).
@@ -375,28 +430,28 @@ func (a *App) projectGroupPickerDialog() {
 											hostCount++
 										}
 									}
-									isLocked := locked(group)
+									groupHasVars := hasVars(group)
 									checked := ui.NewSignal(slices.Contains(draftNow, group))
 									row := ui.Row().Style(s.Padding(8, 12), s.Align(s.Center), s.Gap(10), s.MinWidth(0))
 									if i < len(matched)-1 {
 										row.Style(s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border))
 									}
 									row.Children(func() {
-										ui.Checkbox(checked, "").Disabled(func() bool { return isLocked || a.projectChangesBlocked() }).
+										ui.Checkbox(checked, "").Disabled(a.projectChangesBlocked).
 											OnChange(func() {
 												cur := slices.Clone(draft.Peek())
 												if checked.Peek() {
 													if !slices.Contains(cur, group) {
 														cur = append(cur, group)
 													}
-												} else if !isLocked {
+												} else {
 													cur = slices.DeleteFunc(cur, func(item string) bool { return item == group })
 												}
 												draft.Set(cur)
 											})
 										ui.Text(display).Style(s.FontWeight(s.Medium), s.SingleLine(true), s.Grow(1), s.MinWidth(0)).TooltipTruncated()
 										detail := fmt.Sprintf(a.t("%d 台主机", "%d hosts"), hostCount)
-										if isLocked {
+										if groupHasVars {
 											detail += a.t(" · 已有变量", " · Has vars")
 										}
 										ui.Text(detail).Style(muted, s.FontSize(12), s.NoShrink(true))
@@ -412,13 +467,31 @@ func (a *App) projectGroupPickerDialog() {
 					return fmt.Sprintf(a.t("确认 (%d)", "Confirm (%d)"), len(draft.Get()))
 				}).Disabled(a.projectChangesBlocked).OnClick(func() {
 					chosen := slices.Clone(draft.Peek())
-					// 确保已有变量的分组不会被意外移除。
+					var removedWithVars []string
+					totalVars := 0
 					for _, g := range initial {
-						if locked(g) && !slices.Contains(chosen, g) {
-							chosen = append(chosen, g)
+						if !slices.Contains(chosen, g) {
+							if vCount := editor.envVarCount(g); vCount > 0 {
+								removedWithVars = append(removedWithVars, a.hostGroupDisplay(g))
+								totalVars += vCount
+							}
 						}
 					}
 					a.projects.groupPicker.Set(false)
+					if len(removedWithVars) > 0 {
+						a.showConfirmation(mygo.MessageOptions{
+							Title:              a.t("移出主机分组？", "Remove host group?"),
+							Message:            strings.Join(removedWithVars, "、"),
+							Detail:             fmt.Sprintf(a.t("所选移出分组下的 %d 个环境变量及对应凭据将一并删除，无法恢复。", "%d environment variables and their credentials in the removed groups will also be deleted and cannot be recovered."), totalVars),
+							Buttons:            []string{a.t("取消", "Cancel"), a.t("确认移出", "Remove")},
+							DestructiveButtons: []int{1},
+						}, []string{"delete"}, func(choice int) {
+							if choice == 1 && a.projects.editor.Peek() == editor {
+								a.applyEnabledGroups(editor, chosen)
+							}
+						})
+						return
+					}
 					a.applyEnabledGroups(editor, chosen)
 				})
 			},

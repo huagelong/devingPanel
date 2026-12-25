@@ -216,33 +216,59 @@ func (a *App) componentPreview(r *releaseReview) {
 					a.componentPreviewField(a.t("系统服务", "Service"), func() {
 						ui.Text(fmt.Sprintf(a.t("%s.service · 运行账号 %s", "%s.service · user %s"), c.Unit, c.User)).Style(s.FontSize(13), s.BreakAll(true))
 					})
-					if envNames := strings.Fields(c.Environment); len(envNames) > 0 {
-						a.componentPreviewField(fmt.Sprintf(a.t("环境变量 (%d)", "Env vars (%d)"), len(envNames)), func() {
-							ui.Row().Style(s.Wrap(true), s.Gap(6), s.MinWidth(0)).Children(func() {
-								for _, name := range envNames {
-									ui.Badge(name)
-								}
-							})
+				} else if c.Kind == "custom" {
+					a.componentPreviewField(a.t("运行方式", "Run mode"), func() {
+						ui.Text(a.t("一次性脚本 / 任务（无 systemd）", "One-shot script / task (no systemd)")).Style(s.FontSize(13), s.BreakAll(true))
+					})
+					a.componentPreviewField(a.t("执行命令", "Command"), func() {
+						ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Padding(6, 10), s.Radius(6), s.Background(s.Palette.Surface)).Children(func() {
+							ui.Text(formatCustomOneShotCommand(c)).Style(s.Font("monospace"), s.FontSize(12), s.MinWidth(0), wrapCode).Selectable()
 						})
-					}
-					if persistPaths, err := c.PersistPaths(); err == nil && len(persistPaths) > 0 {
-						a.componentPreviewField(fmt.Sprintf(a.t("持久化目录 (%d)", "Persistent (%d)"), len(persistPaths)), func() {
-							ui.Row().Style(s.Wrap(true), s.Gap(6), s.MinWidth(0)).Children(func() {
-								for _, p := range persistPaths {
-									ui.Badge(p)
-								}
-							})
+					})
+				}
+				if envNames := strings.Fields(c.Environment); len(envNames) > 0 {
+					a.componentPreviewField(fmt.Sprintf(a.t("环境变量 (%d)", "Env vars (%d)"), len(envNames)), func() {
+						ui.Row().Style(s.Wrap(true), s.Gap(6), s.MinWidth(0)).Children(func() {
+							for _, name := range envNames {
+								ui.Badge(name)
+							}
 						})
-					}
-					if len(c.PreStart) > 0 {
-						a.componentPreviewField(fmt.Sprintf(a.t("启动前命令 (%d)", "Pre-start (%d)"), len(c.PreStart)), func() {
-							ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Padding(6, 10), s.Radius(6), s.Background(s.Palette.Surface), s.Gap(2)).Children(func() {
-								for _, line := range c.PreStart {
-									ui.Text(line).Style(s.Font("monospace"), s.FontSize(12), s.MinWidth(0), wrapCode).Selectable()
-								}
-							})
+					})
+				}
+				if persistPaths, err := c.PersistPaths(); err == nil && len(persistPaths) > 0 {
+					a.componentPreviewField(fmt.Sprintf(a.t("持久化目录 (%d)", "Persistent (%d)"), len(persistPaths)), func() {
+						ui.Row().Style(s.Wrap(true), s.Gap(6), s.MinWidth(0)).Children(func() {
+							for _, p := range persistPaths {
+								ui.Badge(p)
+							}
 						})
+					})
+				}
+				if len(c.PreStart) > 0 {
+					preLabel := fmt.Sprintf(a.t("启动前命令 (%d)", "Pre-start (%d)"), len(c.PreStart))
+					if !c.Service() {
+						preLabel = fmt.Sprintf(a.t("切换前命令 (%d)", "Pre-switch (%d)"), len(c.PreStart))
 					}
+					a.componentPreviewField(preLabel, func() {
+						ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Padding(6, 10), s.Radius(6), s.Background(s.Palette.Surface), s.Gap(2)).Children(func() {
+							for _, line := range c.PreStart {
+								ui.Text(line).Style(s.Font("monospace"), s.FontSize(12), s.MinWidth(0), wrapCode).Selectable()
+							}
+						})
+					})
+				}
+				if len(c.PostStart) > 0 {
+					postLabel := fmt.Sprintf(a.t("启动后命令 (%d)", "Post-start (%d)"), len(c.PostStart))
+					if !c.Service() {
+						postLabel = fmt.Sprintf(a.t("切换后命令 (%d)", "Post-switch (%d)"), len(c.PostStart))
+					}
+					a.componentPreviewField(postLabel, func() {
+						ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Padding(6, 10), s.Radius(6), s.Background(s.Palette.Surface), s.Gap(2)).Children(func() {
+							for _, line := range c.PostStart {
+								ui.Text(line).Style(s.Font("monospace"), s.FontSize(12), s.MinWidth(0), wrapCode).Selectable()
+							}
+						})
+					})
 				}
 				if c.Health != "" {
 					a.componentPreviewField(a.t("健康检查", "Health check"), func() {
@@ -353,15 +379,25 @@ func checkRemoteComponent(client *ssh.Client, c projectconfig.Component) string 
 	if err != nil {
 		return "component-tools"
 	}
-	if c.Service() {
-		var absPreStarts []string
-		if cmds, parseErr := c.PreStartCommands(); parseErr == nil {
-			for _, cmd := range cmds {
-				if strings.HasPrefix(cmd.Executable, "/") {
-					absPreStarts = append(absPreStarts, cmd.Executable)
-				}
+	var absHooks []string
+	if !c.Service() && c.Runtime != "" {
+		absHooks = append(absHooks, c.Runtime)
+	}
+	if cmds, parseErr := c.PreStartCommands(); parseErr == nil {
+		for _, cmd := range cmds {
+			if strings.HasPrefix(cmd.Executable, "/") {
+				absHooks = append(absHooks, cmd.Executable)
 			}
 		}
+	}
+	if cmds, parseErr := c.PostStartCommands(); parseErr == nil {
+		for _, cmd := range cmds {
+			if strings.HasPrefix(cmd.Executable, "/") {
+				absHooks = append(absHooks, cmd.Executable)
+			}
+		}
+	}
+	if c.Service() {
 		checkArgs := append([]string{"sh", "-ec", `
  test "$(id -u)" = 0
  uid=$(id -u "$1"); test "$uid" != 0
@@ -385,7 +421,22 @@ func checkRemoteComponent(client *ssh.Client, c projectconfig.Component) string 
  for exe in "$@"; do
    test -x "$exe"
  done
- `, "check", c.User, c.Runtime, c.Directory}, absPreStarts...)
+ `, "check", c.User, c.Runtime, c.Directory}, absHooks...)
+		_, err = remoteCommand(client, checkArgs...)
+		if err != nil {
+			return "component-runtime"
+		}
+	} else if persistPaths, _ := c.PersistPaths(); len(persistPaths) > 0 || len(absHooks) > 0 {
+		checkArgs := append([]string{"sh", "-ec", `
+ d=$1
+ shift
+ if test -e "$d/shared" || test -L "$d/shared"; then
+   test ! -L "$d/shared" && test -d "$d/shared"
+ fi
+ for exe in "$@"; do
+   test -x "$exe"
+ done
+ `, "check", c.Directory}, absHooks...)
 		_, err = remoteCommand(client, checkArgs...)
 		if err != nil {
 			return "component-runtime"

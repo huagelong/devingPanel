@@ -230,6 +230,48 @@ func packApplicationAt(ctx context.Context, work *os.Root, c projectconfig.Compo
 	tw := tar.NewWriter(gz)
 	files := 0
 	entry := c.Entry == ""
+	hookExecs := map[string]bool{}
+	if preCmds, parseErr := c.PreStartCommands(); parseErr == nil {
+		for _, cmd := range preCmds {
+			if strings.HasPrefix(cmd.Executable, "./") {
+				hookExecs[strings.TrimPrefix(cmd.Executable, "./")] = true
+			}
+		}
+	}
+	if postCmds, parseErr := c.PostStartCommands(); parseErr == nil {
+		for _, cmd := range postCmds {
+			if strings.HasPrefix(cmd.Executable, "./") {
+				hookExecs[strings.TrimPrefix(cmd.Executable, "./")] = true
+			}
+		}
+	}
+	resolveOutputLink := func(name, link string) (string, string, bool) {
+		if runtime.GOOS == "windows" && outputDir != "" && filepath.IsAbs(link) {
+			cleanedTarget := filepath.Clean(strings.TrimPrefix(link, `\\?\`))
+			cleanedOut := filepath.Clean(strings.TrimPrefix(outputDir, `\\?\`))
+			if relFromOut, relErr := filepath.Rel(cleanedOut, cleanedTarget); relErr == nil && filepath.IsLocal(relFromOut) {
+				linkDir := filepath.Dir(filepath.Join(cleanedOut, filepath.FromSlash(name)))
+				if relFromLink, relErr := filepath.Rel(linkDir, cleanedTarget); relErr == nil {
+					link = filepath.ToSlash(relFromLink)
+				}
+			}
+		}
+		link = filepath.ToSlash(link)
+		resolved := path.Join(path.Dir(name), link)
+		if path.IsAbs(link) || !fs.ValidPath(resolved) || strings.ContainsAny(link, ":\\") {
+			return "", "", false
+		}
+		return link, resolved, true
+	}
+	if !single && c.Kind == "custom" && c.Runtime == "" && c.Entry != "" {
+		if entryInfo, lerr := root.Lstat(c.Entry); lerr == nil && entryInfo.Mode()&os.ModeSymlink != 0 {
+			if link, rerr := root.Readlink(c.Entry); rerr == nil {
+				if _, resolved, ok := resolveOutputLink(c.Entry, link); ok {
+					hookExecs[resolved] = true
+				}
+			}
+		}
+	}
 	add := func(name string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -264,19 +306,8 @@ func packApplicationAt(ctx context.Context, work *os.Root, c projectconfig.Compo
 				return errors.New("产物包含越界链接")
 			}
 			// Windows pnpm 在 node_modules 内会生成指向产物目录内部的绝对路径联接点。
-			if runtime.GOOS == "windows" && outputDir != "" && filepath.IsAbs(link) {
-				cleanedTarget := filepath.Clean(strings.TrimPrefix(link, `\\?\`))
-				cleanedOut := filepath.Clean(strings.TrimPrefix(outputDir, `\\?\`))
-				if relFromOut, relErr := filepath.Rel(cleanedOut, cleanedTarget); relErr == nil && filepath.IsLocal(relFromOut) {
-					linkDir := filepath.Dir(filepath.Join(cleanedOut, filepath.FromSlash(name)))
-					if relFromLink, relErr := filepath.Rel(linkDir, cleanedTarget); relErr == nil {
-						link = filepath.ToSlash(relFromLink)
-					}
-				}
-			}
-			link = filepath.ToSlash(link)
-			resolved := path.Join(path.Dir(name), link)
-			if path.IsAbs(link) || !fs.ValidPath(resolved) || strings.ContainsAny(link, ":\\") {
+			link, resolved, ok := resolveOutputLink(name, link)
+			if !ok {
 				return errors.New("产物包含越界链接")
 			}
 			targetInfo, err := root.Stat(resolved)
@@ -287,7 +318,7 @@ func packApplicationAt(ctx context.Context, work *os.Root, c projectconfig.Compo
 				if !targetInfo.Mode().IsRegular() || targetInfo.Size() == 0 {
 					return errors.New("产物目录为空或缺少启动文件")
 				}
-				if c.Kind == "custom" && c.Runtime == "" {
+				if c.Kind == "custom" && c.Service() && c.Runtime == "" {
 					f, err := root.Open(resolved)
 					if err != nil {
 						return err
@@ -315,10 +346,10 @@ func packApplicationAt(ctx context.Context, work *os.Root, c projectconfig.Compo
 		}
 		defer f.Close()
 		mode := int64(0644)
-		if info.Mode()&0111 != 0 || c.Kind == "go" || (c.Kind == "custom" && c.Runtime == "" && target == c.Entry) {
+		if info.Mode()&0111 != 0 || c.Kind == "go" || (c.Kind == "custom" && c.Runtime == "" && target == c.Entry) || hookExecs[target] {
 			mode = 0755
 		}
-		if c.Kind == "go" || strings.HasSuffix(target, ".node") || (c.Kind == "custom" && c.Runtime == "" && target == c.Entry) {
+		if c.Kind == "go" || strings.HasSuffix(target, ".node") || (c.Kind == "custom" && c.Service() && c.Runtime == "" && target == c.Entry) {
 			if err := verifyELF(f, platform); err != nil {
 				return err
 			}

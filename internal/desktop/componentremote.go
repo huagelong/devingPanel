@@ -10,6 +10,7 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -38,6 +39,58 @@ func applicationEnvironment(c projectconfig.Component, values map[string]string)
 
 func componentOwner(c projectconfig.Component) string { return "devingPanel/" + c.Name + "/" + c.Unit }
 
+func formatSystemdHookLines(directive string, cmds []projectconfig.PreStartCommand, dir string, escape *strings.Replacer) string {
+	var out strings.Builder
+	for _, cmd := range cmds {
+		exe := cmd.Executable
+		if strings.HasPrefix(exe, "./") {
+			exe = dir + "/app/" + strings.TrimPrefix(exe, "./")
+		}
+		prefix := ""
+		if cmd.IgnoreFailure {
+			prefix = "-"
+		}
+		line := prefix + exe
+		for _, arg := range cmd.Args {
+			line += " \"" + escape.Replace(arg) + "\""
+		}
+		out.WriteString(directive + "=" + line + "\n")
+	}
+	return out.String()
+}
+
+func customOneShotCommand(c projectconfig.Component) projectconfig.PreStartCommand {
+	if c.Runtime != "" {
+		args := append(append(strings.Fields(c.Options), "./"+c.Entry), strings.Fields(c.Args)...)
+		return projectconfig.PreStartCommand{Executable: c.Runtime, Args: args}
+	}
+	return projectconfig.PreStartCommand{Executable: "./" + c.Entry, Args: strings.Fields(c.Args)}
+}
+
+func formatCustomOneShotCommand(c projectconfig.Component) string {
+	cmd := customOneShotCommand(c)
+	return strings.Join(append([]string{cmd.Executable}, cmd.Args...), " ")
+}
+
+func formatStaticHookFile(cmds []projectconfig.PreStartCommand) string {
+	if len(cmds) == 0 {
+		return ""
+	}
+	var out strings.Builder
+	for _, cmd := range cmds {
+		ignore := "0"
+		if cmd.IgnoreFailure {
+			ignore = "1"
+		}
+		out.WriteString(ignore + "\t" + cmd.Executable)
+		for _, arg := range cmd.Args {
+			out.WriteString("\t" + arg)
+		}
+		out.WriteByte('\n')
+	}
+	return out.String()
+}
+
 func systemdUnit(c projectconfig.Component) string {
 	dir := c.Directory + "/current"
 	executable := dir + "/app/app"
@@ -62,23 +115,12 @@ func systemdUnit(c projectconfig.Component) string {
 	}
 	// systemd 自行解析参数，此处不通过 shell，转义变量和说明符。
 	escape := strings.NewReplacer("\\", "\\\\", "\"", "\\\"", "%", "%%", "$", "$$")
-	var preStartLines strings.Builder
+	var preStartLines, postStartLines string
 	if preStarts, err := c.PreStartCommands(); err == nil {
-		for _, cmd := range preStarts {
-			exe := cmd.Executable
-			if strings.HasPrefix(exe, "./") {
-				exe = dir + "/app/" + strings.TrimPrefix(exe, "./")
-			}
-			prefix := ""
-			if cmd.IgnoreFailure {
-				prefix = "-"
-			}
-			line := prefix + exe
-			for _, arg := range cmd.Args {
-				line += " \"" + escape.Replace(arg) + "\""
-			}
-			preStartLines.WriteString("ExecStartPre=" + line + "\n")
-		}
+		preStartLines = formatSystemdHookLines("ExecStartPre", preStarts, dir, escape)
+	}
+	if postStarts, err := c.PostStartCommands(); err == nil {
+		postStartLines = formatSystemdHookLines("ExecStartPost", postStarts, dir, escape)
 	}
 	for _, arg := range append(args, strings.Fields(c.Args)...) {
 		executable += " \"" + escape.Replace(arg) + "\""
@@ -94,12 +136,12 @@ WorkingDirectory=%s/app
 Environment=HOME=%s/shared
 EnvironmentFile=%s/env
 %sExecStart=%s
-%sRestart=on-failure
+%s%sRestart=on-failure
 RestartSec=3
 
 [Install]
 WantedBy=multi-user.target
-`, c.Name, c.User, dir, c.Directory, dir, preStartLines.String(), executable, stopPolicy)
+`, c.Name, c.User, dir, c.Directory, dir, preStartLines, executable, postStartLines, stopPolicy)
 }
 
 var versionToken = regexp.MustCompile(`^[A-Za-z0-9_-]{20,64}$`)
@@ -169,10 +211,30 @@ func uploadComponent(client *ssh.Client, files *sftp.Client, c projectconfig.Com
 		return err
 	}
 	unit := ""
+	uploads := map[string]string{"env": env, "owner": componentOwner(c)}
 	if c.Service() {
 		unit = systemdUnit(c)
+	} else {
+		preCmds, err := c.PreStartCommands()
+		if err != nil {
+			return err
+		}
+		postCmds, err := c.PostStartCommands()
+		if err != nil {
+			return err
+		}
+		if c.Kind == "custom" {
+			uploads["run"] = formatStaticHookFile([]projectconfig.PreStartCommand{customOneShotCommand(c)})
+		}
+		if text := formatStaticHookFile(preCmds); text != "" {
+			uploads["pre_start"] = text
+		}
+		if text := formatStaticHookFile(postCmds); text != "" {
+			uploads["post_start"] = text
+		}
 	}
-	for file, text := range map[string]string{"unit": unit, "env": env, "owner": componentOwner(c)} {
+	uploads["unit"] = unit
+	for file, text := range uploads {
 		if err := uploadFile(files, dir+"/"+file, strings.NewReader(text), nil); err != nil {
 			return err
 		}
@@ -188,11 +250,11 @@ func uploadComponent(client *ssh.Client, files *sftp.Client, c projectconfig.Com
 	if err != nil {
 		return err
 	}
+	persistPaths, err := c.PersistPaths()
+	if err != nil {
+		return err
+	}
 	if c.Service() {
-		persistPaths, err := c.PersistPaths()
-		if err != nil {
-			return err
-		}
 		cmdArgs := append([]string{"sh", "-ec", `
  d=$1; rel=$2; user=$3
  shift 3
@@ -234,6 +296,38 @@ func uploadComponent(client *ssh.Client, files *sftp.Client, c projectconfig.Com
 		if _, err := remoteCommand(client, cmdArgs...); err != nil {
 			return err
 		}
+	} else if len(persistPaths) > 0 {
+		cmdArgs := append([]string{"sh", "-ec", `
+ d=$1; rel=$2
+ shift 2
+ shared="$d/shared"
+ app="$rel/app"
+ mkdir -p "$shared"
+ test ! -L "$shared"
+ shared_real=$(realpath "$shared")
+ for p in "$@"; do
+   target="$shared/$p"
+   link="$app/$p"
+   test ! -L "$target"
+   case "$(realpath -m "$target")" in "$shared_real/"*) ;; *) exit 1;; esac
+   if test ! -e "$target"; then
+     mkdir -p "$target"
+     if test -d "$link" && test ! -L "$link"; then
+       cp -a "$link/." "$target/"
+     fi
+   else
+     test -d "$target" && test ! -L "$target"
+   fi
+   if test -e "$link" || test -L "$link"; then
+     rm -rf -- "$link"
+   fi
+   mkdir -p "$(dirname "$link")"
+   ln -s "$target" "$link"
+ done
+ `, "persist", c.Directory, dir}, persistPaths...)
+		if _, err := remoteCommand(client, cmdArgs...); err != nil {
+			return err
+		}
 	}
 	v.FilesDigest, err = componentDigest(client, *v)
 	return err
@@ -255,7 +349,7 @@ func switchComponent(client *ssh.Client, v localstate.ComponentVersion, previous
 		old = v.Directory + "/releases/" + previous
 	}
 	_, err := remoteCommand(client, "bash", "-euo", "pipefail", "-c", `
- d=$1; next=$2; unit=$3; old=$4; expected=$5
+ d=$1; next=$2; unit=$3; old=$4; expected=$5; timeout_sec=$6
  test "$(realpath "$next")" = "$next"
  if test -n "$unit"; then
    test "$(id -u)" = 0
@@ -290,6 +384,54 @@ func switchComponent(client *ssh.Client, v localstate.ComponentVersion, previous
      test "$(systemctl show -p LoadState --value "$unit.service")" = not-found
    fi
  fi
+ run_hooks() {
+   local hook_file="$1" workdir="$2" env_file="$3" shared_dir="$4" timeout_sec="$5"
+   test -f "$hook_file" || return 0
+   while IFS=$'\t' read -r -a parts; do
+     test "${#parts[@]}" -ge 2 || continue
+     local ignore="${parts[0]}"
+     local exe="${parts[1]}"
+     run_one() {
+       cd "$workdir" || return 1
+       if test -d "$shared_dir"; then
+         export HOME="$shared_dir"
+       fi
+       if test -s "$env_file"; then
+         local line k v
+         while IFS= read -r line; do
+           test -n "$line" || continue
+           k="${line%%=*}"
+           v="${line#*=}"
+           v="${v#\"}"
+           v="${v%\"}"
+           IFS= read v <<< "$v"
+           export "$k=$v"
+         done < "$env_file"
+       fi
+       if test -n "$timeout_sec" && command -v timeout >/dev/null 2>&1; then
+         if test "${#parts[@]}" -gt 2; then
+           timeout "$timeout_sec" "$exe" "${parts[@]:2}"
+         else
+           timeout "$timeout_sec" "$exe"
+         fi
+       else
+         if test "${#parts[@]}" -gt 2; then
+           "$exe" "${parts[@]:2}"
+         else
+           "$exe"
+         fi
+       fi
+     }
+     if test "$ignore" = "1"; then
+       (run_one) || true
+     else
+       (run_one)
+     fi
+   done < "$hook_file"
+ }
+ if test -z "$unit"; then
+   run_hooks "$next/pre_start" "$next/app" "$next/env" "$d/shared" "$timeout_sec"
+ fi
  tmp="$d/.current-$$"
  ln -s "$next" "$tmp"
  mv -Tf "$tmp" "$d/current"
@@ -307,8 +449,11 @@ func switchComponent(client *ssh.Client, v localstate.ComponentVersion, previous
    fi
    systemctl is-enabled --quiet "$unit.service" || systemctl enable "$unit.service"
    systemctl restart "$unit.service"
+ else
+   run_hooks "$next/run" "$d/current/app" "$next/env" "$d/shared" "$timeout_sec"
+   run_hooks "$next/post_start" "$d/current/app" "$next/env" "$d/shared" "$timeout_sec"
  fi
- `, "activate", v.Directory, versionPath(v), v.Unit, old, v.FilesDigest)
+ `, "activate", v.Directory, versionPath(v), v.Unit, old, v.FilesDigest, strconv.Itoa(max(1, v.Timeout)))
 	var exit *ssh.ExitError
 	if errors.As(err, &exit) && exit.ExitStatus() == 42 {
 		return errComponentChanged

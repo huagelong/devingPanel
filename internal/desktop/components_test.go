@@ -933,6 +933,7 @@ func TestComponentAdvancedStartupValidationAndUnit(t *testing.T) {
 	c := sampleComponent("go")
 	c.Persist = "logs data uploads manifest/config"
 	c.PreStart = []string{"-./app unpack", "./app migrate:up", "/usr/bin/env true"}
+	c.PostStart = []string{"-/usr/bin/env echo ready", "./app verify"}
 	if err := c.Validate(); err != nil {
 		t.Fatalf("valid advanced go component rejected: %v", err)
 	}
@@ -942,10 +943,35 @@ func TestComponentAdvancedStartupValidationAndUnit(t *testing.T) {
 		"ExecStartPre=-" + c.Directory + "/current/app/app \"unpack\"\n",
 		"ExecStartPre=" + c.Directory + "/current/app/app \"migrate:up\"\n",
 		"ExecStartPre=/usr/bin/env \"true\"\n",
+		"ExecStartPost=-/usr/bin/env \"echo\" \"ready\"\n",
+		"ExecStartPost=" + c.Directory + "/current/app/app \"verify\"\n",
 	} {
 		if !strings.Contains(unit, want) {
 			t.Fatalf("systemd unit missing %q:\n%s", want, unit)
 		}
+	}
+
+	// Static site supports persist, pre_start, and post_start hooks.
+	staticComp := sampleComponent("static")
+	staticComp.Persist = "uploads"
+	staticComp.PreStart = []string{"/usr/sbin/nginx -t"}
+	staticComp.PostStart = []string{"-/usr/sbin/nginx -s reload"}
+	if err := staticComp.Validate(); err != nil {
+		t.Fatalf("valid advanced static component rejected: %v", err)
+	}
+	preCmds, err := staticComp.PreStartCommands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := formatStaticHookFile(preCmds); got != "0\t/usr/sbin/nginx\t-t\n" {
+		t.Fatalf("unexpected static pre_start hook file: %q", got)
+	}
+	postCmds, err := staticComp.PostStartCommands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := formatStaticHookFile(postCmds); got != "1\t/usr/sbin/nginx\t-s\treload\n" {
+		t.Fatalf("unexpected static post_start hook file: %q", got)
 	}
 
 	// Custom component with interpreter runtime + options.
@@ -969,11 +995,14 @@ func TestComponentAdvancedStartupValidationAndUnit(t *testing.T) {
 		"persist env":              func(x *projectconfig.Component) { x.Persist = ".env.local" },
 		"persist nested":           func(x *projectconfig.Component) { x.Persist = "data data/sub" },
 		"persist entry collision":  func(x *projectconfig.Component) { x.Persist = "app" },
-		"pre_start bare command":   func(x *projectconfig.Component) { x.PreStart = []string{"migrate up"} },
-		"pre_start newline":        func(x *projectconfig.Component) { x.PreStart = []string{"./app a\n./app b"} },
+		"pre_start bare command":    func(x *projectconfig.Component) { x.PreStart = []string{"migrate up"} },
+		"pre_start newline":         func(x *projectconfig.Component) { x.PreStart = []string{"./app a\n./app b"} },
+		"post_start bare command":   func(x *projectconfig.Component) { x.PostStart = []string{"nginx -s reload"} },
 		"custom options no runtime": func(x *projectconfig.Component) { x.Kind = "custom"; x.Entry = "app"; x.Runtime = ""; x.Options = "-u" },
-		"static persist":           func(x *projectconfig.Component) { *x = sampleComponent("static"); x.Persist = "data" },
-		"static pre_start":         func(x *projectconfig.Component) { *x = sampleComponent("static"); x.PreStart = []string{"./x"} },
+		"static unit forbidden":     func(x *projectconfig.Component) { *x = sampleComponent("static"); x.Unit = "web" },
+		"static user forbidden":     func(x *projectconfig.Component) { *x = sampleComponent("static"); x.User = "nobody" },
+		"static env forbidden":      func(x *projectconfig.Component) { *x = sampleComponent("static"); x.Environment = "MODE" },
+		"static args forbidden":     func(x *projectconfig.Component) { *x = sampleComponent("static"); x.Args = "--x" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			bad := sampleComponent("go")
@@ -1015,6 +1044,48 @@ func TestCustomComponentRuntimeSkipsELFCheck(t *testing.T) {
 		t.Fatalf("expected interpreted custom component to pack: %v", err)
 	}
 	_ = os.Remove(bundle.file)
+
+	// Static relative hook script must be packed with executable mode 0755.
+	if err := os.WriteFile(filepath.Join(dist, "hook.sh"), []byte("#!/bin/sh\necho ok\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	staticHook := sampleComponent("static")
+	staticHook.PostStart = []string{"./hook.sh"}
+	hookBundle, err := packApplicationAt(t.Context(), root, staticHook, "linux/amd64", dist)
+	if err != nil {
+		t.Fatalf("expected static component with relative hook to pack: %v", err)
+	}
+	defer os.Remove(hookBundle.file)
+	hf, err := os.Open(hookBundle.file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hf.Close()
+	gr, err := gzip.NewReader(hf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gr.Close()
+	tr := tar.NewReader(gr)
+	foundHook := false
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hdr.Name == "hook.sh" {
+			foundHook = true
+			if hdr.Mode != 0755 {
+				t.Fatalf("expected hook.sh mode 0755, got %o", hdr.Mode)
+			}
+		}
+	}
+	if !foundHook {
+		t.Fatal("hook.sh not found in static archive")
+	}
 }
 
 func TestComponentAdvancedStartupUIAndPreview(t *testing.T) {
@@ -1059,18 +1130,20 @@ func TestComponentAdvancedStartupUIAndPreview(t *testing.T) {
 			tester.Frame()
 			persistRect, ok1 := tester.Find("持久化目录（可选）")
 			preStartRect, ok2 := tester.Find("启动前命令（可选，每行一条）")
+			postStartRect, okPost := tester.Find("启动后命令（可选，每行一条）")
 			testBtnRect, ok3 := tester.Find("测试构建")
-			if !ok1 || !ok2 || !ok3 {
-				t.Fatalf("missing advanced controls: persist=%v preStart=%v testBtn=%v texts=%v", ok1, ok2, ok3, tester.Texts())
+			if !ok1 || !ok2 || !okPost || !ok3 {
+				t.Fatalf("missing advanced controls: persist=%v preStart=%v postStart=%v testBtn=%v texts=%v", ok1, ok2, okPost, ok3, tester.Texts())
 			}
-			if preStartRect.Y <= persistRect.Y || preStartRect.Y+preStartRect.H > testBtnRect.Y+1 {
-				t.Fatalf("advanced startup controls overlap at width %.0f: persist=%+v preStart=%+v testBtn=%+v", width, persistRect, preStartRect, testBtnRect)
+			if preStartRect.Y <= persistRect.Y || postStartRect.Y <= preStartRect.Y || postStartRect.Y+postStartRect.H > testBtnRect.Y+1 {
+				t.Fatalf("advanced startup controls overlap at width %.0f: persist=%+v preStart=%+v postStart=%+v testBtn=%+v", width, persistRect, preStartRect, postStartRect, testBtnRect)
 			}
 
-			// Preview displays persist badges, pre-start lines, and ExecStartPre inside unit preview.
+			// Preview displays persist badges, pre_start/post_start lines, and ExecStartPre/ExecStartPost inside unit preview.
 			previewComp := sampleComponent("go")
 			previewComp.Persist = "logs data"
 			previewComp.PreStart = []string{"-./app unpack", "./app migrate:up"}
+			previewComp.PostStart = []string{"-/usr/bin/env echo ok"}
 			review := &releaseReview{
 				components:      []projectconfig.Component{previewComp},
 				check:           releaseCheck{phase: "ready", platform: "linux/amd64"},
@@ -1080,15 +1153,313 @@ func TestComponentAdvancedStartupUIAndPreview(t *testing.T) {
 			pt := ui.NewTester(func() { app.componentPreview(review) }, width, 1200)
 			defer pt.Close()
 			pt.Frame()
-			if !pt.HasText("持久化目录 (2)") || !pt.HasText("logs") || !pt.HasText("data") || !pt.HasText("启动前命令 (2)") || !pt.HasText("./app migrate:up") {
-				t.Fatalf("preview missing persist/pre_start info at width %.0f: %v", width, pt.Texts())
+			if !pt.HasText("持久化目录 (2)") || !pt.HasText("logs") || !pt.HasText("data") || !pt.HasText("启动前命令 (2)") || !pt.HasText("./app migrate:up") || !pt.HasText("启动后命令 (1)") {
+				t.Fatalf("preview missing persist/pre_start/post_start info at width %.0f: %v", width, pt.Texts())
 			}
 			if err := pt.Click("查看 systemd 服务文件"); err != nil {
 				t.Fatalf("expand unit preview: %v", err)
 			}
 			pt.Frame()
 			if !pt.HasText(strings.TrimSpace(systemdUnit(previewComp))) {
-				t.Fatalf("expanded unit missing ExecStartPre/HOME at width %.0f: %v", width, pt.Texts())
+				t.Fatalf("expanded unit missing ExecStartPre/ExecStartPost/HOME at width %.0f: %v", width, pt.Texts())
+			}
+
+			// Static site also shows advanced startup options and preview hook labels.
+			staticComp := sampleComponent("static")
+			staticManifest := projectconfig.Manifest{
+				Version:    1,
+				Name:       "web",
+				Tag:        "{timestamp}",
+				Components: []projectconfig.Component{staticComp},
+			}
+			staticEditor := makeProjectEditor(localstate.Project{ID: 2, Directory: t.TempDir(), ConfigFile: projectconfig.DirectFilename}, staticManifest, []byte("ok"), nil)
+			staticEditor.components.Get()[0].expanded.Set(true)
+			staticEditor.tab.Set("build")
+			st := ui.NewTester(func() { app.projectBuildForm(staticEditor) }, width, 2600)
+			defer st.Close()
+			st.Frame()
+			if err := st.Click("高级启动选项"); err != nil {
+				t.Fatalf("expand static advanced startup options at width %.0f: %v", width, err)
+			}
+			st.Frame()
+			sPersist, sOk1 := st.Find("持久化目录（可选）")
+			sPre, sOk2 := st.Find("切换前命令（可选，每行一条）")
+			sPost, sOk3 := st.Find("切换后命令（可选，每行一条）")
+			sBtn, sOk4 := st.Find("测试构建")
+			if !sOk1 || !sOk2 || !sOk3 || !sOk4 {
+				t.Fatalf("missing static advanced controls at width %.0f: %v", width, st.Texts())
+			}
+			if sPre.Y <= sPersist.Y || sPost.Y <= sPre.Y || sPost.Y+sPost.H > sBtn.Y+1 {
+				t.Fatalf("static advanced controls overlap at width %.0f: persist=%+v pre=%+v post=%+v btn=%+v", width, sPersist, sPre, sPost, sBtn)
+			}
+			staticComp.Persist = "uploads"
+			staticComp.PreStart = []string{"/usr/sbin/nginx -t"}
+			staticComp.PostStart = []string{"/usr/sbin/nginx -s reload"}
+			staticReview := &releaseReview{
+				components:      []projectconfig.Component{staticComp},
+				check:           releaseCheck{phase: "ready", platform: "linux/amd64"},
+				autoRollback:    ui.NewSignal(true),
+				approveCommands: ui.NewSignal(false),
+			}
+			spt := ui.NewTester(func() { app.componentPreview(staticReview) }, width, 1200)
+			defer spt.Close()
+			spt.Frame()
+			if !spt.HasText("持久化目录 (1)") || !spt.HasText("uploads") || !spt.HasText("切换前命令 (1)") || !spt.HasText("切换后命令 (1)") {
+				t.Fatalf("static preview missing advanced hook info at width %.0f: %v", width, spt.Texts())
+			}
+		})
+	}
+}
+
+func TestCustomOneShotPackingAndCommandFormatting(t *testing.T) {
+	dir := t.TempDir()
+	dist := filepath.Join(dir, "dist")
+	if err := os.MkdirAll(dist, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dist, "deploy.sh"), []byte("#!/bin/sh\necho ok\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	// Daemon custom component with empty runtime still rejects non-ELF.
+	daemon := sampleComponent("custom")
+	daemon.Entry = "deploy.sh"
+	if _, err := packApplicationAt(t.Context(), root, daemon, "linux/amd64", dist); err == nil {
+		t.Fatal("expected daemon custom component without runtime to reject non-ELF script")
+	}
+
+	// One-shot custom component with empty runtime packs script at mode 0755.
+	oneShot := daemon
+	oneShot.Unit = ""
+	oneShot.User = ""
+	oneShot.Args = "--force"
+	bundle, err := packApplicationAt(t.Context(), root, oneShot, "linux/amd64", dist)
+	if err != nil {
+		t.Fatalf("expected one-shot custom script to pack: %v", err)
+	}
+	defer os.Remove(bundle.file)
+
+	f, err := os.Open(bundle.file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	gr, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gr.Close()
+	tr := tar.NewReader(gr)
+	found := false
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hdr.Name == "deploy.sh" {
+			found = true
+			if hdr.Mode != 0755 {
+				t.Fatalf("expected deploy.sh mode 0755, got %o", hdr.Mode)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("deploy.sh not found in archive")
+	}
+
+	if got := formatStaticHookFile([]projectconfig.PreStartCommand{customOneShotCommand(oneShot)}); got != "0\t./deploy.sh\t--force\n" {
+		t.Fatalf("unexpected direct one-shot run hook: %q", got)
+	}
+	if got := formatCustomOneShotCommand(oneShot); got != "./deploy.sh --force" {
+		t.Fatalf("unexpected direct one-shot command preview: %q", got)
+	}
+
+	noArgTask := oneShot
+	noArgTask.Args = ""
+	if got := formatStaticHookFile([]projectconfig.PreStartCommand{customOneShotCommand(noArgTask)}); got != "0\t./deploy.sh\n" {
+		t.Fatalf("unexpected no-arg one-shot run hook: %q", got)
+	}
+
+	// Symlinked one-shot custom entry must mark the target script as executable (0755).
+	binDir := filepath.Join(dist, "bin")
+	if err := os.MkdirAll(binDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(binDir, "run.sh"), []byte("#!/bin/sh\necho symlink\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	linkPath := filepath.Join(dist, "entry.sh")
+	if err := os.Symlink(filepath.Join("bin", "run.sh"), linkPath); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	} else {
+		symlinkTask := noArgTask
+		symlinkTask.Entry = "entry.sh"
+		symBundle, err := packApplicationAt(t.Context(), root, symlinkTask, "linux/amd64", dist)
+		if err != nil {
+			t.Fatalf("expected symlinked one-shot custom script to pack: %v", err)
+		}
+		defer os.Remove(symBundle.file)
+		sf, err := os.Open(symBundle.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sf.Close()
+		sgr, err := gzip.NewReader(sf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sgr.Close()
+		str := tar.NewReader(sgr)
+		foundTarget := false
+		for {
+			hdr, err := str.Next()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if hdr.Name == "bin/run.sh" {
+				foundTarget = true
+				if hdr.Mode != 0755 {
+					t.Fatalf("expected symlink target bin/run.sh mode 0755, got %o", hdr.Mode)
+				}
+			}
+		}
+		if !foundTarget {
+			t.Fatal("symlink target bin/run.sh not found in archive")
+		}
+	}
+
+	pyTask := oneShot
+	pyTask.Runtime = "/usr/bin/python3"
+	pyTask.Options = "-u"
+	pyTask.Entry = "migrate.py"
+	pyTask.Args = "--dry-run"
+	if got := formatStaticHookFile([]projectconfig.PreStartCommand{customOneShotCommand(pyTask)}); got != "0\t/usr/bin/python3\t-u\t./migrate.py\t--dry-run\n" {
+		t.Fatalf("unexpected interpreted one-shot run hook: %q", got)
+	}
+	if got := formatCustomOneShotCommand(pyTask); got != "/usr/bin/python3 -u ./migrate.py --dry-run" {
+		t.Fatalf("unexpected interpreted one-shot command preview: %q", got)
+	}
+}
+
+func TestCustomOneShotUIAndPreview(t *testing.T) {
+	for _, width := range []float32{1200, 390} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			app := New(t.Context())
+			app.compact.Set(width < 768)
+			app.dataStatus.Set("ready")
+			c := sampleComponent("custom")
+			c.Entry = "deploy.sh"
+			manifest := projectconfig.Manifest{
+				Version:    1,
+				Name:       "taskapp",
+				Tag:        "{timestamp}",
+				Components: []projectconfig.Component{c},
+			}
+			editor := makeProjectEditor(localstate.Project{ID: 3, Directory: t.TempDir(), ConfigFile: projectconfig.DirectFilename}, manifest, []byte("ok"), nil)
+			row := editor.components.Get()[0]
+			row.expanded.Set(true)
+			editor.tab.Set("build")
+			app.projects.editor.Set(editor)
+
+			tester := ui.NewTester(func() { app.projectBuildForm(editor) }, width, 2800)
+			defer tester.Close()
+			tester.Frame()
+
+			if !tester.HasText("运行模式") || !tester.HasText("systemd 服务名") || !tester.HasText("运行账号（须已存在）") {
+				t.Fatalf("expected daemon mode controls initially at width %.0f: %v", width, tester.Texts())
+			}
+
+			if err := tester.Click("一次性脚本 / 任务（无 systemd）"); err != nil {
+				t.Fatalf("click one-shot mode at width %.0f: %v", width, err)
+			}
+			tester.Frame()
+
+			if tester.HasText("systemd 服务名") || tester.HasText("运行账号（须已存在）") {
+				t.Fatalf("expected systemd fields hidden in one-shot mode at width %.0f: %v", width, tester.Texts())
+			}
+			if got := row.value(); got.Unit != "" || got.User != "" || got.Service() {
+				t.Fatalf("expected cleared unit/user in one-shot mode: %+v", got)
+			}
+			noteRect, okNote := tester.Find("无 systemd 服务。切换版本后在远端执行一次启动文件，退出码为 0 即视为成功。")
+			rtLabel, okRT := tester.Find("运行时绝对路径（可选）")
+			if !okNote || !okRT || noteRect.X+noteRect.W > width+1 || noteRect.Y+noteRect.H > rtLabel.Y+1 {
+				t.Fatalf("one-shot note overlaps runtime field or overflows at width %.0f: note=%+v rt=%+v", width, noteRect, rtLabel)
+			}
+
+			if err := tester.Click("高级启动选项"); err != nil {
+				t.Fatalf("expand advanced startup options at width %.0f: %v", width, err)
+			}
+			tester.Frame()
+			preRect, okPre := tester.Find("切换前命令（可选，每行一条）")
+			postRect, okPost := tester.Find("切换后命令（可选，每行一条）")
+			testBtn, okBtn := tester.Find("测试构建")
+			if !okPre || !okPost || !okBtn || postRect.Y <= preRect.Y || postRect.Y+postRect.H > testBtn.Y+1 {
+				t.Fatalf("one-shot advanced controls missing or overlapping at width %.0f: pre=%+v post=%+v btn=%+v texts=%v", width, preRect, postRect, testBtn, tester.Texts())
+			}
+
+			// Switching back to daemon mode restores unit/user fields with defaults.
+			if err := tester.Click("常驻服务（systemd）"); err != nil {
+				t.Fatalf("switch back to daemon mode at width %.0f: %v", width, err)
+			}
+			tester.Frame()
+			if !tester.HasText("systemd 服务名") || !tester.HasText("运行账号（须已存在）") {
+				t.Fatalf("expected systemd fields restored at width %.0f: %v", width, tester.Texts())
+			}
+			if got := row.value(); got.Unit == "" || got.User == "" || !got.Service() {
+				t.Fatalf("expected restored unit/user in daemon mode: %+v", got)
+			}
+
+			// Preview for one-shot custom component.
+			previewComp := sampleComponent("custom")
+			previewComp.Unit = ""
+			previewComp.User = ""
+			previewComp.Runtime = "/usr/bin/python3"
+			previewComp.Options = "-u"
+			previewComp.Entry = "migrate.py"
+			previewComp.Args = "--apply"
+			previewComp.Environment = "DB_URL"
+			previewComp.Persist = "state"
+			previewComp.PreStart = []string{"/usr/bin/env true"}
+			previewComp.PostStart = []string{"-/usr/bin/env echo done"}
+			review := &releaseReview{
+				components:      []projectconfig.Component{previewComp},
+				check:           releaseCheck{phase: "ready", platform: "linux/amd64"},
+				autoRollback:    ui.NewSignal(true),
+				approveCommands: ui.NewSignal(false),
+			}
+			pt := ui.NewTester(func() { app.componentPreview(review) }, width, 1200)
+			defer pt.Close()
+			pt.Frame()
+			for _, want := range []string{
+				"运行方式",
+				"一次性脚本 / 任务（无 systemd）",
+				"执行命令",
+				"/usr/bin/python3 -u ./migrate.py --apply",
+				"环境变量 (1)",
+				"DB_URL",
+				"持久化目录 (1)",
+				"state",
+				"切换前命令 (1)",
+				"切换后命令 (1)",
+			} {
+				bounds, ok := pt.Find(want)
+				if !ok || bounds.X < -1 || bounds.X+bounds.W > width+1 {
+					t.Errorf("width %.0f: preview missing or clipped %q: ok=%v bounds=%v texts=%v", width, want, ok, bounds, pt.Texts())
+				}
+			}
+			if pt.HasText("查看 systemd 服务文件") || pt.HasText("展开全部服务文件") {
+				t.Fatalf("width %.0f: one-shot preview should not show systemd unit actions: %v", width, pt.Texts())
 			}
 		})
 	}

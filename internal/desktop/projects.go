@@ -869,11 +869,9 @@ func (a *App) projectGeneral(editor *projectEditor) {
 												a.openProjectEnvDialog(editor, group)
 											}).
 											Children(func() { ui.Text(a.t("编辑", "Edit")) })
-										if vCount == 0 {
-											projectRowButton(projectRemove, func() string { return a.t("移出项目", "Remove from project") }).
-												Disabled(a.projectChangesBlocked).
-												OnClick(func() { a.removeEnabledGroup(editor, group) })
-										}
+										projectRowButton(projectRemove, func() string { return a.t("移出项目", "Remove from project") + " " + display }).
+											Disabled(a.projectChangesBlocked).
+											OnClick(func() { a.removeEnabledGroup(editor, group) })
 									})
 								})
 							}

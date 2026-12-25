@@ -113,7 +113,7 @@ func checkFieldNames(document map[string]any) error {
 		}
 		for _, item := range items {
 			row, ok := item.(map[string]any)
-			if !ok || !onlyFields(row, "name", "kind", "workdir", "command", "output", "directory", "unit", "user", "runtime", "entry", "options", "args", "environment", "persist", "pre_start", "health", "timeout") {
+			if !ok || !onlyFields(row, "name", "kind", "workdir", "command", "output", "directory", "unit", "user", "runtime", "entry", "options", "args", "environment", "persist", "pre_start", "post_start", "health", "timeout") {
 				return ErrFields
 			}
 		}
