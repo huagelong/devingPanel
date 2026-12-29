@@ -24,6 +24,7 @@ var commitMu sync.Mutex
 type DiscoveredConfig struct {
 	Path string
 	Name string
+	Mode string
 }
 
 var envCodePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
@@ -340,7 +341,7 @@ func DiscoverConfigFiles(directory string) ([]DiscoveredConfig, error) {
 			if parseErr != nil {
 				continue
 			}
-			found = append(found, DiscoveredConfig{Path: child, Name: manifest.Name})
+			found = append(found, DiscoveredConfig{Path: child, Name: manifest.Name, Mode: manifest.ReleaseMode()})
 		}
 	}
 	walk(".", 0)

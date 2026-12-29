@@ -25,6 +25,30 @@ func TestDockerBuildLogOmitsRawInstructionsAndErrors(t *testing.T) {
 	}
 }
 
+func TestDockerBuildMetadataFailure(t *testing.T) {
+	for _, tc := range []struct{ image, message, want string }{
+		{"docker.io/library/python:3.12-slim-bookworm", "failed to authorize: failed to fetch anonymous token: Get https://auth.docker.io/token?scope=hidden: connectex: A connection attempt failed because the connected party did not properly respond after a period of time", "auth.docker.io · connection timed out"},
+		{"registry.example:5000/app:hidden", "dial tcp: lookup registry.example: no such host", "DNS lookup failed"},
+		{"user:private@registry.example/app", "401 Unauthorized", "authentication required"},
+		{"app?token=private", "hidden", "· failed"},
+		{"registry.example/timeout", "registry.example/timeout:latest: not found", "image or tag not found"},
+		{"app", "Head https://registry-1.docker.io/v2/app: i/o timeout", "registry-1.docker.io · connection timed out"},
+	} {
+		var lines []string
+		log := dockerBuildLog{steps: make(map[string]dockerBuildStep), redactArgs: buildArgumentRedactor([]string{"--build-arg", "TAG=hidden"}), record: func(line string) { lines = append(lines, line) }}
+		frame := fmt.Sprintf(`{"vertexes":[{"digest":"step","name":"[internal] load metadata for %s","error":%q}]}`, tc.image, tc.message)
+		_, _ = log.Write([]byte(frame + "\n" + frame))
+		log.finish()
+		got := strings.Join(lines, "\n")
+		if strings.Contains(got, "hidden") || strings.Contains(got, "private") || strings.Contains(got, "https://") || strings.Count(got, "· failed") != 1 || !strings.HasSuffix(got, tc.want) {
+			t.Errorf("unexpected diagnostic: %q", got)
+		}
+		if strings.HasPrefix(tc.image, "docker.io/") && !strings.Contains(got, tc.image+" · failed\nDocker #1 · ") {
+			t.Errorf("missing image or step number: %q", got)
+		}
+	}
+}
+
 func TestDockerBuildCompilerOutput(t *testing.T) {
 	var lines []string
 	log := dockerBuildLog{

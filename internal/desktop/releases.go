@@ -786,7 +786,7 @@ func (a *App) reviewReleaseVersion(fresh bool) {
 			update := &preflightProgress{stage: "registry", index: -1, checks: slices.Clone(checks)}
 			mygo.RunOnMain(func() { a.release.preflight.Set(update) })
 			request, done := context.WithTimeout(operation, 40*time.Second)
-			phase := preflightRegistry(request, registry, images)
+			phase := preflightRegistry(request, store, registry, images)
 			done()
 			if phase != "" {
 				a.finishReleaseReview(nil, phase)

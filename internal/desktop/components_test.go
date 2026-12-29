@@ -1464,3 +1464,73 @@ func TestCustomOneShotUIAndPreview(t *testing.T) {
 		})
 	}
 }
+
+func TestPreviousConflictDetailMessages(t *testing.T) {
+	a := New(t.Context())
+	cases := []struct {
+		name       string
+		err        error
+		continuing bool
+		wantZH     string
+		wantEN     string
+	}{
+		{"modified-continue", errPreviousModified, true, "不会自动回滚", "without automatic rollback"},
+		{"unknown-continue", errPreviousUnknownHistory, true, "不会自动回滚", "without automatic rollback"},
+		{"modified-block", errPreviousModified, false, "已被改动", "failed integrity verification"},
+		{"mismatch-block", errPreviousConfigMismatch, false, "不一致", "does not match"},
+		{"unknown-block", errPreviousUnknownHistory, false, "本机发布历史", "not recorded in local history"},
+		{"current-invalid", errPreviousCurrentInvalid, false, "current 链接", "current symlink"},
+		{"history-read", errPreviousHistoryRead, false, "历史记录", "local release history"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a.english.Set(false)
+			gotZH := a.previousConflictDetail(fmt.Errorf("%w: devinggo", tc.err), tc.continuing)
+			if !strings.Contains(gotZH, tc.wantZH) {
+				t.Fatalf("zh detail %q missing %q", gotZH, tc.wantZH)
+			}
+			a.english.Set(true)
+			gotEN := a.previousConflictDetail(fmt.Errorf("%w: devinggo", tc.err), tc.continuing)
+			if !strings.Contains(gotEN, tc.wantEN) {
+				t.Fatalf("en detail %q missing %q", gotEN, tc.wantEN)
+			}
+		})
+	}
+}
+
+func TestRestoreChangedComponentsSkipsDegradedPreviousVersion(t *testing.T) {
+	ctx := t.Context()
+	store, err := localstate.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	task, err := store.CreateReleaseTask(ctx, localstate.ReleaseTask{
+		ProjectID: 1,
+		HostID:    1,
+		Phase:     "deploying",
+		Result:    "failed",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task.ComponentHostKey = "test"
+	task.Components = []localstate.ComponentVersion{
+		{Name: "devinggo", Kind: "go", Version: "v2", State: "failed"},
+	}
+	old := []localstate.ComponentVersion{
+		{Name: "devinggo", Kind: "go", Version: "v1", State: "unhealthy"},
+	}
+	restored := false
+	restoreChangedComponents(ctx, store, &task, true, []int{0}, old, false, func(int) bool {
+		restored = true
+		return true
+	})
+	if restored {
+		t.Fatal("must not auto-rollback to a degraded/unverified previous version")
+	}
+	if task.Components[0].State != "no-previous" {
+		t.Fatalf("expected component state no-previous, got %q", task.Components[0].State)
+	}
+}

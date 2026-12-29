@@ -310,8 +310,10 @@ func TestDiscoverConfigFilesFindsOnlyValidManifests(t *testing.T) {
 		}
 	}
 	write("devingpanel.yaml", strings.Replace(exampleManifest, "测试项目", "default", 1))
+	write("devingpanel.direct.yaml", strings.Replace(nativeManifest, "example", "direct-app", 1))
 	write("devingpanel.test.yaml", strings.Replace(exampleManifest, "测试项目", "test", 1))
 	write("deploy/prod.yml", strings.Replace(exampleManifest, "测试项目", "prod", 1))
+	write("deploy/mixed.yaml", strings.Replace(nativeManifest, "example", "mixed-app", 1)+"docker_index: 1\n"+dockerConfig)
 	write("compose.yaml", "services:\n  web:\n    image: example/web\n")
 	write("broken.yaml", "version: [invalid\n")
 	write(".git/config.yaml", exampleManifest)
@@ -323,9 +325,11 @@ func TestDiscoverConfigFilesFindsOnlyValidManifests(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []DiscoveredConfig{
-		{Path: "devingpanel.yaml", Name: "default"},
-		{Path: "devingpanel.test.yaml", Name: "test"},
-		{Path: "deploy/prod.yml", Name: "prod"},
+		{Path: "devingpanel.yaml", Name: "default", Mode: "docker"},
+		{Path: "devingpanel.direct.yaml", Name: "direct-app", Mode: "direct"},
+		{Path: "devingpanel.test.yaml", Name: "test", Mode: "docker"},
+		{Path: "deploy/mixed.yaml", Name: "mixed-app", Mode: "mixed"},
+		{Path: "deploy/prod.yml", Name: "prod", Mode: "docker"},
 	}
 	if len(items) != len(want) {
 		t.Fatalf("got %+v, want %+v", items, want)

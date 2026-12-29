@@ -578,6 +578,7 @@ func (a *App) settingsSections() []settingsItem {
 		{"镜像仓库", "Image registry", "server", a.registrySettings}, {"备份与恢复", "Backup and restore", "box", a.backupSettings},
 		{"本地环境", "Local environment", "settings", a.localEnvironmentSettings}, {"安全", "Security", "lock", a.securitySettings},
 		{"MCP", "MCP", "server", a.mcpSettings},
+		{"网络代理", "Network proxy", "server", a.dockerProxySettings},
 		{"关于与更新", "About & Updates", "info", a.updateSettings},
 	}
 }

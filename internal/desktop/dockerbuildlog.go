@@ -29,14 +29,18 @@ func releaseBuildCommand(store *localstate.Store, taskID int64) func(context.Con
 				_ = store.AppendDockerBuildEvent(save, taskID, line)
 			},
 		}
-		return nil, runDockerBuild(ctx, dir, args, &log)
+		return nil, runDockerBuild(ctx, store, dir, args, &log)
 	}
 }
 
-func runDockerBuild(ctx context.Context, dir string, args []string, log *dockerBuildLog) error {
+func runDockerBuild(ctx context.Context, store *localstate.Store, dir string, args []string, log *dockerBuildLog) error {
 	command := exec.CommandContext(ctx, "docker", append([]string{"buildx", "build", "--progress=rawjson"}, args[2:]...)...)
 	configureBackgroundCommand(command)
 	command.Dir = dir
+	if err := applyDockerProxy(ctx, store, command); err != nil {
+		log.record("Could not load the Docker proxy. Check Settings > Network proxy.")
+		return err
+	}
 	command.Stdout, command.Stderr = log, log
 	log.redactArgs = buildArgumentRedactor(args)
 	log.record("Docker build started")
@@ -195,7 +199,58 @@ func (log *dockerBuildLog) vertex(vertex buildVertex) {
 	}
 	step.state = state
 	log.steps[vertex.Digest] = step
-	log.record(fmt.Sprintf("Docker #%d %s · %s", step.number, dockerStepName(vertex.Name), state))
+	name := dockerStepName(vertex.Name)
+	if name == "[internal] load metadata" {
+		if image, ok := strings.CutPrefix(vertex.Name, name+" for "); ok && len(image) <= 512 && metadataImage.MatchString(image) {
+			if log.redactArgs != nil {
+				image = log.redactArgs.Replace(image)
+			}
+			name += " for " + image
+		}
+		if reason := metadataFailure(vertex.Error); reason != "" {
+			state += fmt.Sprintf("\nDocker #%d · %s", step.number, reason)
+		}
+	}
+	log.record(fmt.Sprintf("Docker #%d %s · %s", step.number, name, state))
+}
+
+// 只接受镜像引用，拒绝带凭据的地址、查询参数和额外指令。
+var metadataImage = regexp.MustCompile(`^(?:[a-z0-9.-]+:[0-9]+/)?[a-z0-9][a-z0-9._/-]*(?::[A-Za-z0-9_][A-Za-z0-9_.-]*)?(?:@sha256:[a-f0-9]{64})?$`)
+
+// BuildKit 的错误可能包含签名 URL 和完整命令，只返回固定的诊断文案。
+func metadataFailure(message string) string {
+	s := strings.ToLower(message)
+	var reason string
+	switch {
+	case strings.Contains(s, "no such host"), strings.Contains(s, "server misbehaving"):
+		reason = "DNS lookup failed"
+	case strings.Contains(s, "i/o timeout"), strings.Contains(s, "handshake timeout"),
+		strings.Contains(s, "timed out"), strings.Contains(s, "deadline exceeded"),
+		strings.Contains(s, "did not properly respond after a period of time"):
+		reason = "connection timed out"
+	case strings.Contains(s, "connection refused"), strings.Contains(s, "actively refused"):
+		reason = "connection refused"
+	case strings.Contains(s, "x509:"):
+		reason = "TLS certificate check failed"
+	case strings.Contains(s, "too many requests"), strings.Contains(s, "toomanyrequests"):
+		reason = "registry rate limit exceeded"
+	case strings.Contains(s, "unauthorized"), strings.Contains(s, "401 "):
+		reason = "authentication required"
+	case strings.Contains(s, "forbidden"), strings.Contains(s, "access denied"):
+		reason = "access denied"
+	case strings.Contains(s, "manifest unknown"), strings.HasSuffix(s, "not found"):
+		reason = "image or tag not found"
+	case strings.Contains(s, "failed to fetch anonymous token"):
+		reason = "could not fetch anonymous token"
+	default:
+		return ""
+	}
+	for _, host := range []string{"auth.docker.io", "registry-1.docker.io", "ghcr.io"} {
+		if strings.Contains(s, "https://"+host+"/") {
+			return host + " · " + reason
+		}
+	}
+	return reason
 }
 
 func (log *dockerBuildLog) flushStep(step *dockerBuildStep) {

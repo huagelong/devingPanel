@@ -3,6 +3,7 @@ package desktop
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -211,26 +212,108 @@ func componentState(ctx context.Context, store *localstate.Store, t *localstate.
 	return store.SaveComponents(ctx, *t) == nil
 }
 
-func previousApplication(ctx context.Context, client *ssh.Client, store *localstate.Store, t localstate.ReleaseTask, v localstate.ComponentVersion) (localstate.ComponentVersion, error) {
+var (
+	errPreviousCurrentInvalid = errors.New("invalid current link")
+	errPreviousHistoryRead    = errors.New("cannot read component history")
+	errPreviousModified       = errors.New("active version files changed")
+	errPreviousConfigMismatch = errors.New("active version config mismatch")
+	errPreviousUnknownHistory = errors.New("active version not in local history")
+)
+
+func resolvePreviousApplication(ctx context.Context, client *ssh.Client, store *localstate.Store, t localstate.ReleaseTask, v localstate.ComponentVersion) (localstate.ComponentVersion, string, error) {
 	previous, err := currentVersion(client, v.Directory)
-	if err != nil || previous == "" {
-		return localstate.ComponentVersion{}, err
+	if err != nil {
+		return localstate.ComponentVersion{}, "", fmt.Errorf("%w: %v", errPreviousCurrentInvalid, err)
+	}
+	if previous == "" {
+		return localstate.ComponentVersion{}, "", nil
 	}
 	history, err := store.ComponentHistory(ctx, t.ProjectID, t.HostID, v.Name)
 	if err != nil {
-		return localstate.ComponentVersion{}, err
+		return localstate.ComponentVersion{}, previous, fmt.Errorf("%w: %v", errPreviousHistoryRead, err)
 	}
+	modified := false
+	mismatch := false
 	for _, task := range history {
 		if task.ID == t.ID || task.ComponentHostKey != t.ComponentHostKey {
 			continue
 		}
 		for _, old := range task.Components {
-			if old.Name == v.Name && old.Unit == v.Unit && old.Directory == v.Directory && old.Version == previous && componentIntact(client, old) {
-				return old, nil
+			if old.Name != v.Name || old.Version != previous {
+				continue
 			}
+			if old.Unit != v.Unit || old.Directory != v.Directory {
+				mismatch = true
+				continue
+			}
+			if componentIntact(client, old) {
+				return old, previous, nil
+			}
+			modified = true
 		}
 	}
-	return localstate.ComponentVersion{}, fmt.Errorf("cannot identify the active version of %s", v.Name)
+	switch {
+	case modified:
+		return localstate.ComponentVersion{}, previous, fmt.Errorf("%w: %s", errPreviousModified, v.Name)
+	case mismatch:
+		return localstate.ComponentVersion{}, previous, fmt.Errorf("%w: %s", errPreviousConfigMismatch, v.Name)
+	default:
+		return localstate.ComponentVersion{}, previous, fmt.Errorf("%w: %s", errPreviousUnknownHistory, v.Name)
+	}
+}
+
+func previousApplication(ctx context.Context, client *ssh.Client, store *localstate.Store, t localstate.ReleaseTask, v localstate.ComponentVersion) (localstate.ComponentVersion, error) {
+	old, _, err := resolvePreviousApplication(ctx, client, store, t, v)
+	return old, err
+}
+
+func (a *App) previousConflictDetail(err error, continuing bool) string {
+	if continuing {
+		switch {
+		case errors.Is(err, errPreviousModified):
+			return a.t(
+				"远端旧版本目录的文件已有改动（例如程序直接向 current/app 写入了运行文件，建议将可变目录加入持久化目录 persist），将继续发布新版本；本次失败时不会自动回滚到该旧版本。",
+				"Files in the previous remote release were modified (add mutable paths to persist to keep releases intact); proceeding with the new release without automatic rollback to that version.",
+			)
+		case errors.Is(err, errPreviousUnknownHistory):
+			return a.t(
+				"远端旧版本不在当前项目分组与主机的本机发布历史中（可能重加了主机、更换/移出过主机分组或换机未迁移历史），将继续发布新版本；本次失败时不会自动回滚到该旧版本。",
+				"The previous remote release is not in local history for this project group and host; proceeding with the new release without automatic rollback to that version.",
+			)
+		}
+	}
+	switch {
+	case errors.Is(err, errPreviousModified):
+		return a.t(
+			"远端当前版本目录的文件已被改动（例如程序直接向 current/app 写入了日志或数据，未加入持久化目录 persist），无法核对摘要。",
+			"Files in the current remote release were modified and failed integrity verification.",
+		)
+	case errors.Is(err, errPreviousConfigMismatch):
+		return a.t(
+			"远端当前版本的服务名或部署目录与当前配置不一致，请核对组件配置或清理旧版本目录。",
+			"The current remote release unit or directory does not match this component configuration.",
+		)
+	case errors.Is(err, errPreviousUnknownHistory):
+		return a.t(
+			"远端已存在旧版本，但不在当前项目分组与主机的本机发布历史中（可能重加了主机、更换/移出过主机分组或换机未迁移历史）；确认无需保留后请先清理远端 current 与 releases 目录。",
+			"The current remote release is not recorded in local history for this project group and host.",
+		)
+	case errors.Is(err, errPreviousCurrentInvalid):
+		return a.t(
+			"无法读取或核对远端 current 链接，请检查部署目录权限与软链状态。",
+			"Could not read or verify the remote current symlink.",
+		)
+	case errors.Is(err, errPreviousHistoryRead):
+		return a.t(
+			"无法读取本机发布历史记录，请稍后重试。",
+			"Could not read local release history.",
+		)
+	default:
+		return a.t(
+			"无法核对远端原版本，请检查部署目录和本机发布历史。",
+			"Could not verify the previous remote release.",
+		)
+	}
 }
 
 func previousDocker(ctx context.Context, store *localstate.Store, client *ssh.Client, t localstate.ReleaseTask, composeAPI hostcheck.ComposeAPI) (rollbackPlan, bool) {
@@ -298,11 +381,19 @@ func (a *App) deployApplications(ctx context.Context, store *localstate.Store, t
 			}
 			continue
 		}
-		old[index], err = previousApplication(ctx, client, store, *task, v)
+		var previous string
+		old[index], previous, err = resolvePreviousApplication(ctx, client, store, *task, v)
 		if err != nil {
-			componentState(ctx, store, task, index, "conflict")
-			fail("uploading", "failed")
-			return
+			if previous != "" && (errors.Is(err, errPreviousModified) || errors.Is(err, errPreviousUnknownHistory)) {
+				// 归属核对仍由 checkRemoteComponent 与 switchComponent 执行；标记 unhealthy 防止失败时自动回滚到不可信旧版本。
+				old[index] = localstate.ComponentVersion{Name: v.Name, Kind: v.Kind, Directory: v.Directory, Unit: v.Unit, Version: previous, State: "unhealthy"}
+				_ = store.AppendDockerBuildEvent(ctx, task.ID, v.Name+" · "+a.previousConflictDetail(err, true))
+			} else {
+				_ = store.AppendDockerBuildEvent(ctx, task.ID, v.Name+" · "+a.previousConflictDetail(err, false))
+				componentState(ctx, store, task, index, "conflict")
+				fail("uploading", "failed")
+				return
+			}
 		}
 		if auto && old[index].Version != "" && (old[index].State != "healthy" || checkApplication(client, old[index]) != nil) {
 			// 允许更新首次启动失败的版本，但不能把它作为自动恢复目标。

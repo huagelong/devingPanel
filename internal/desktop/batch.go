@@ -135,7 +135,7 @@ func (a *App) runBatch(store *localstate.Store, project localstate.Project, revi
 			if !a.remotePhase(ctx, store, &task, "registry-push") {
 				return
 			}
-			if err := pushRegistryImages(ctx, review.registry, task.Images); err != nil {
+			if err := pushRegistryImages(ctx, store, review.registry, task.Images); err != nil {
 				task.Phase, task.Result = registryPushOutcome(err)
 				endTarget(task, "")
 				failBuildOwners(store, tasks, buildOwners, task.ID)

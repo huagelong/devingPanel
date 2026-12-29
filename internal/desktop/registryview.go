@@ -101,7 +101,7 @@ func (a *App) registrySettings() {
 				}
 				defer clear(secret)
 				if action == "test" {
-					return testRegistry(request, config, secret)
+					return testRegistry(request, store, config, secret)
 				}
 				validated, err := registryDockerConfig(config, secret)
 				clear(validated)

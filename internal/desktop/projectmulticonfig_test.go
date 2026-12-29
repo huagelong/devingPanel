@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -151,12 +152,13 @@ func TestConfigPickerDialogDisablesImportedConfigs(t *testing.T) {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
 			app := New(t.Context())
 			app.compact.Set(width < 768)
+			app.dataStatus.Set("ready")
 			picker := &projectConfigPicker{
 				directory: `D:\code\devinggo`,
 				configs: []projectconfig.DiscoveredConfig{
-					{Path: "devingpanel.yaml", Name: "devinggo-dev"},
-					{Path: "deploy/prod.yaml", Name: "devinggo-prod"},
-					{Path: "deploy/staging.yaml", Name: "devinggo-staging"},
+					{Path: "devingpanel.yaml", Name: "devinggo-dev", Mode: "docker"},
+					{Path: "deploy/prod.yaml", Name: "devinggo-prod", Mode: "direct"},
+					{Path: "deploy/staging.yaml", Name: "devinggo-staging", Mode: "mixed"},
 				},
 				imported: map[string]bool{"devingpanel.yaml": true},
 				selected: ui.NewSignal("deploy/prod.yaml"),
@@ -168,10 +170,43 @@ func TestConfigPickerDialogDisablesImportedConfigs(t *testing.T) {
 			defer tester.Close()
 			tester.Frame()
 
-			for _, want := range []string{"选择项目配置文件", "devinggo-dev", "已导入", "devinggo-prod", "deploy/prod.yaml", "devinggo-staging", "deploy/staging.yaml", "选择目录内其他 YAML 文件", "确认导入"} {
+			for _, want := range []string{"选择项目配置文件", "代码目录", "发现 3 份配置文件", "Docker Compose", "直接编译", "混合发布", "devinggo-dev", "已导入", "devinggo-prod", "deploy/prod.yaml", "devinggo-staging", "deploy/staging.yaml", "选择目录内其他 YAML 文件", "确认导入"} {
 				if !tester.HasText(want) {
 					t.Fatalf("missing %q in picker texts: %v", want, tester.Texts())
 				}
+			}
+			for _, card := range []struct {
+				label, name, path string
+			}{
+				{"devinggo-dev devingpanel.yaml", "devinggo-dev", "devingpanel.yaml"},
+				{"devinggo-prod deploy/prod.yaml", "devinggo-prod", "deploy/prod.yaml"},
+				{"devinggo-staging deploy/staging.yaml", "devinggo-staging", "deploy/staging.yaml"},
+			} {
+				cardRect, okCard := tester.Find(card.label)
+				nameRect, okName := tester.Find(card.name)
+				pathRect, okPath := tester.Find(card.path)
+				if !okCard || !okName || !okPath {
+					t.Fatalf("missing card geometry for %q: card=%v name=%v path=%v", card.label, okCard, okName, okPath)
+				}
+				if cardRect.H < 52 || cardRect.X < 0 || cardRect.X+cardRect.W > width+1 {
+					t.Fatalf("card %q geometry invalid at width %.0f: %v", card.label, width, cardRect)
+				}
+				if nameRect.Y+nameRect.H > pathRect.Y+1 {
+					t.Fatalf("card %q name overlaps path at width %.0f: name=%v path=%v", card.label, width, nameRect, pathRect)
+				}
+				if pathRect.Y+pathRect.H > cardRect.Y+cardRect.H-4 {
+					t.Fatalf("card %q path clipped against bottom border at width %.0f: path=%v card=%v", card.label, width, pathRect, cardRect)
+				}
+			}
+			pickRect, okPick := tester.Find("选择目录内其他 YAML 文件")
+			if !okPick || pickRect.X < 0 || pickRect.X+pickRect.W > width+1 {
+				t.Fatalf("manual picker button out of bounds at width %.0f: ok=%v rect=%v", width, okPick, pickRect)
+			}
+			// 点击已导入的禁用卡片不应改变当前选中项。
+			_ = tester.Click("devinggo-dev devingpanel.yaml")
+			tester.Frame()
+			if picker.selected.Get() != "deploy/prod.yaml" {
+				t.Fatalf("disabled imported card changed selection to %q", picker.selected.Get())
 			}
 			if err := tester.Click("devinggo-staging deploy/staging.yaml"); err != nil {
 				t.Fatalf("select staging config: %v", err)
@@ -180,8 +215,97 @@ func TestConfigPickerDialogDisablesImportedConfigs(t *testing.T) {
 			if picker.selected.Get() != "deploy/staging.yaml" {
 				t.Fatalf("expected staging selected, got %q", picker.selected.Get())
 			}
+			if dir := os.Getenv("PANEL_LAYOUT_CAPTURE"); dir != "" {
+				for _, dark := range []bool{false, true} {
+					name := fmt.Sprintf("config-picker-light-%.0f.png", width)
+					if dark {
+						name = fmt.Sprintf("config-picker-dark-%.0f.png", width)
+					}
+					capApp := New(t.Context())
+					capApp.page.Set(projects)
+					capApp.compact.Set(width < 768)
+					capApp.dataStatus.Set("ready")
+					capApp.theme.Set(desktopTheme(dark))
+					capApp.projects.configPicker.Set(&projectConfigPicker{
+						directory: `D:\code\devinggo`,
+						configs: []projectconfig.DiscoveredConfig{
+							{Path: "devingpanel.yaml", Name: "devinggo-dev", Mode: "docker"},
+							{Path: "deploy/prod.yaml", Name: "devinggo-prod", Mode: "direct"},
+							{Path: "deploy/staging.yaml", Name: "devinggo-staging", Mode: "mixed"},
+						},
+						imported: map[string]bool{"devingpanel.yaml": true},
+						selected: ui.NewSignal("deploy/prod.yaml"),
+						issue:    ui.NewSignal(""),
+					})
+					capTester := ui.NewTester(capApp.View, width, 800)
+					capTester.Frame()
+					capTester.Advance(250 * time.Millisecond)
+					f, err := os.Create(filepath.Join(dir, name))
+					if err != nil {
+						capTester.Close()
+						t.Fatal(err)
+					}
+					err = png.Encode(f, capTester.Image())
+					f.Close()
+					capTester.Close()
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				// Capture user's exact scenario: two configs with identical project name "devinggo".
+				if width == 1200 {
+					capApp := New(t.Context())
+					capApp.page.Set(projects)
+					capApp.dataStatus.Set("ready")
+					capApp.theme.Set(desktopTheme(false))
+					capApp.projects.configPicker.Set(&projectConfigPicker{
+						directory: `D:\code\devinggo`,
+						configs: []projectconfig.DiscoveredConfig{
+							{Path: "devingpanel.docker.yaml", Name: "devinggo", Mode: "docker"},
+							{Path: "devingpanel.direct.yaml", Name: "devinggo", Mode: "direct"},
+						},
+						imported: map[string]bool{},
+						selected: ui.NewSignal("devingpanel.direct.yaml"),
+						issue:    ui.NewSignal(""),
+					})
+					capTester := ui.NewTester(capApp.View, width, 800)
+					capTester.Frame()
+					capTester.Advance(250 * time.Millisecond)
+					f, err := os.Create(filepath.Join(dir, "config-picker-same-name-light-1200.png"))
+					if err != nil {
+						capTester.Close()
+						t.Fatal(err)
+					}
+					err = png.Encode(f, capTester.Image())
+					f.Close()
+					capTester.Close()
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
 		})
 	}
+	t.Run("empty", func(t *testing.T) {
+		app := New(t.Context())
+		app.dataStatus.Set("ready")
+		app.projects.configPicker.Set(&projectConfigPicker{
+			directory: `D:\code\empty-repo`,
+			selected:  ui.NewSignal(""),
+			issue:     ui.NewSignal(""),
+		})
+		tester := ui.NewTester(app.projectConfigPickerDialog, 390, 800)
+		defer tester.Close()
+		tester.Frame()
+		for _, want := range []string{"未自动发现有效的 devingPanel 配置文件，请手动选择目录内的 YAML 文件。", "选择目录内其他 YAML 文件", "确认导入"} {
+			if !tester.HasText(want) {
+				t.Fatalf("missing %q in empty picker: %v", want, tester.Texts())
+			}
+		}
+		if rect, ok := tester.Find("选择目录内其他 YAML 文件"); !ok || rect.X < 0 || rect.X+rect.W > 391 {
+			t.Fatalf("manual picker button out of bounds in empty state: ok=%v rect=%v", ok, rect)
+		}
+	})
 }
 
 func TestMixedModeAddingComponentKeepsDockerBuildAndDeletingLastBuildSwitchesToDirect(t *testing.T) {

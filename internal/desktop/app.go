@@ -627,7 +627,8 @@ const (
 	settingsEnvironment = 4
 	settingsSecurity    = 5
 	settingsMCP         = 6
-	settingsUpdates     = 7
+	settingsProxy       = 7
+	settingsUpdates     = 8
 )
 
 func (a *App) databaseLocation() {

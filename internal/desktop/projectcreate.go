@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -78,6 +79,19 @@ func (a *App) projectCreationDialog() {
 	})
 }
 
+func (a *App) discoveredConfigModeMeta(mode string) (string, string) {
+	switch mode {
+	case "direct":
+		return "layers", a.t("直接编译", "Direct")
+	case "mixed":
+		return "grid", a.t("混合发布", "Mixed")
+	case "docker":
+		return "box", "Docker Compose"
+	default:
+		return "folder", ""
+	}
+}
+
 func (a *App) projectConfigPickerDialog() {
 	ui.DialogFor(a.projects.configPicker, func(picker *projectConfigPicker, dialog ui.Element) {
 		isRelink := picker.previous != nil
@@ -98,55 +112,138 @@ func (a *App) projectConfigPickerDialog() {
 			title: titleText,
 			close: func() { a.projects.configPicker.Set(nil) },
 			content: func() {
-				ui.Column().Style(s.Gap(12), s.MinWidth(0)).Children(func() {
-					ui.Text(a.t("代码目录：", "Code directory: ") + picker.directory).Style(muted, s.FontSize(12), s.BreakAll(true))
+				ui.Column().Style(s.Gap(14), s.MinWidth(0)).Children(func() {
+					ui.Row().Style(dialogSurface, s.Padding(10, 12), s.Gap(8), s.Align(s.Center), s.MinWidth(0)).Children(func() {
+						ui.Icon(actionIcon("folder")).Style(s.Width(16), s.Height(16), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+							ui.Text(a.t("代码目录", "Code directory")).Style(muted, s.FontSize(12))
+							ui.Text(picker.directory).Style(s.Font("monospace"), s.FontSize(12), s.BreakAll(true))
+						})
+					})
 					ui.Dynamic(func() {
 						items := configs.Get()
 						if len(items) == 0 {
-							ui.Text(a.t("未自动发现有效的 devingPanel 配置文件，请手动选择目录内的 YAML 文件。", "No valid devingPanel config files were found automatically. Choose a YAML file inside this folder.")).Style(muted)
+							ui.Box().Style(dialogSurface, s.Padding(14, 16), s.Width(s.Fill)).Children(func() {
+								ui.Text(a.t("未自动发现有效的 devingPanel 配置文件，请手动选择目录内的 YAML 文件。", "No valid devingPanel config files were found automatically. Choose a YAML file inside this folder.")).Style(muted)
+							})
 							return
 						}
-						list := func() {
-							ui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
-								for _, item := range items {
-									already := picker.imported[strings.ToLower(item.Path)]
-									isSelected := func() bool { return picker.selected.Get() == item.Path }
-									ui.ButtonBase().Label(item.Name + " " + item.Path).
-										Disabled(func() bool { return already || a.projectChangesBlocked() }).
-										Style(ghostStyle, s.Width(s.Fill), s.Justify(s.Start), s.Padding(10, 12), s.BorderWidth(1), s.Radius(6),
-											s.Dynamic(func() s.Attr {
-												if isSelected() {
-													return s.Of(s.BorderColor(a.linkColor()), s.Background(a.theme.Get().Background.Mix(a.linkColor(), .10)))
-												}
-												return s.BorderColor(s.Palette.Border)
-											})).
-										OnClick(func() {
-											picker.issue.Set("")
-											picker.selected.Set(item.Path)
-										}).
-										Children(func() {
-											ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-												ui.Text(item.Name).Style(s.FontWeight(s.Semibold), s.SingleLine(true)).TooltipTruncated()
-												ui.Text(item.Path).Style(muted, s.FontSize(12), s.SingleLine(true)).TooltipTruncated()
-											})
-											if already {
-												ui.Text(a.t("已导入", "Imported")).Style(muted, s.FontSize(12), s.NoShrink(true))
-											} else {
-												ui.Show(isSelected, func() {
-													ui.Icon(actionIcon("check")).Style(s.Width(16), s.Height(16), s.NoShrink(true))
+						countText := func() string {
+							if len(items) == 1 {
+								return a.t("发现 1 份配置文件", "Found 1 config file")
+							}
+							return fmt.Sprintf(a.t("发现 %d 份配置文件", "Found %d config files"), len(items))
+						}
+						ui.Column().Style(s.Gap(8), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
+							ui.Text(countText).Style(muted, s.FontSize(12), s.FontWeight(s.Medium))
+							list := func() {
+								ui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
+									for _, item := range items {
+										already := picker.imported[strings.ToLower(item.Path)]
+										isSelected := func() bool { return picker.selected.Get() == item.Path }
+										modeIcon, modeLabel := a.discoveredConfigModeMeta(item.Mode)
+										// 不复用 ghostStyle（固定 32px 高会裁切双行内容），按项目选择卡片样式自适应高度。
+										ui.ButtonBase().Label(item.Name + " " + item.Path).
+											Disabled(func() bool { return already || a.projectChangesBlocked() }).
+											Style(pressMotion, s.Width(s.Fill), s.Height(s.Auto), s.MinHeight(58), s.Padding(12, 14), s.Gap(12),
+												s.Align(s.Center), s.Justify(s.Start), s.BorderWidth(1), s.Radius(8),
+												s.FocusVisible(s.BorderWidth(1), s.BorderColor(s.Palette.Focus)),
+												s.Dynamic(func() s.Attr {
+													if already {
+														return s.Of(s.Disabled(s.Opacity(1)), s.BorderColor(s.Palette.Border), s.Background(s.Palette.Surface))
+													}
+													if isSelected() {
+														return s.Of(s.BorderColor(a.linkColor()), s.Background(a.theme.Get().Background.Mix(a.linkColor(), .10)))
+													}
+													return s.Of(s.BorderColor(s.Palette.Border), s.Background(s.Palette.Background), s.Hover(s.Background(s.Palette.SurfaceHover)))
+												})).
+											OnClick(func() {
+												picker.issue.Set("")
+												picker.selected.Set(item.Path)
+											}).
+											Children(func() {
+												ui.Row().Style(s.Width(32), s.Height(32), s.Radius(6), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+													s.Dynamic(func() s.Attr {
+														if already {
+															return s.Background(s.Palette.Background)
+														}
+														if isSelected() {
+															return s.Background(a.theme.Get().Background.Mix(a.linkColor(), .16))
+														}
+														return s.Background(s.Palette.Surface)
+													})).Children(func() {
+													ui.Icon(actionIcon(modeIcon)).Style(s.Width(16), s.Height(16), s.TextColor(func() s.Color {
+														if !already && isSelected() {
+															return a.linkColor()
+														}
+														return s.Palette.TextMuted
+													}))
 												})
-											}
-										})
-								}
-							})
-						}
-						if len(items) > 5 {
-							ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(320)).Children(list)
-						} else {
-							list()
-						}
+												ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(6)).Children(func() {
+													ui.Row().Style(s.Align(s.Center), s.Gap(5), s.MinWidth(0), s.Wrap(true)).Children(func() {
+														ui.Text(item.Name).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.SingleLine(true), s.MinWidth(0),
+															s.TextColor(func() s.Color {
+																if already {
+																	return s.Palette.TextMuted
+																}
+																if isSelected() {
+																	return a.linkColor()
+																}
+																return s.Palette.Text
+															})).TooltipTruncated()
+														if modeLabel != "" {
+															ui.Row().Style(s.Padding(2, 6), s.Radius(4), s.NoShrink(true),
+																s.Dynamic(func() s.Attr {
+																	if already {
+																		return s.Of(s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border))
+																	}
+																	if isSelected() {
+																		return s.Of(s.Background(a.theme.Get().Background.Mix(a.linkColor(), .16)), s.BorderWidth(1), s.BorderColor(a.theme.Get().Background.Mix(a.linkColor(), .32)))
+																	}
+																	return s.Of(s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border))
+																})).Children(func() {
+																ui.Text(modeLabel).Style(s.FontSize(11), s.NoShrink(true), s.TextColor(func() s.Color {
+																	if !already && isSelected() {
+																		return a.linkColor()
+																	}
+																	return s.Palette.TextMuted
+																}))
+															})
+														}
+													})
+													ui.Text(item.Path).Style(s.Font("monospace"), s.FontSize(12), s.SingleLine(true), s.MinWidth(0),
+														s.TextColor(func() s.Color {
+															if !already && isSelected() {
+																return a.theme.Get().Text
+															}
+															return s.Palette.TextMuted
+														})).TooltipTruncated()
+												})
+												if already {
+													ui.Row().Style(s.Padding(2, 8), s.Radius(12), s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.NoShrink(true)).Children(func() {
+														ui.Text(a.t("已导入", "Imported")).Style(muted, s.FontSize(12), s.NoShrink(true))
+													})
+												} else {
+													ui.Row().Style(s.Width(20), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+														ui.Show(isSelected, func() {
+															ui.Icon(actionIcon("check")).Style(s.Width(16), s.Height(16), s.TextColor(func() s.Color { return a.linkColor() }), s.NoShrink(true))
+														})
+													})
+												}
+											})
+									}
+								})
+							}
+							if len(items) > 5 {
+								ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(340)).Children(list)
+							} else {
+								list()
+							}
+						})
 					})
-					a.secondaryIcon("folder", "选择目录内其他 YAML 文件", "Choose another YAML file in folder").
+					a.namedAction(ui.Button(""), "folder", func() string {
+						return a.t("选择目录内其他 YAML 文件", "Choose another YAML file in folder")
+					}).Style(s.AlignSelf(s.Start)).
 						Disabled(a.projectChangesBlocked).
 						OnClick(func() { a.pickCustomConfigFile(picker, configs) })
 					ui.Show(func() bool { return picker.issue.Get() != "" }, func() {
@@ -213,7 +310,7 @@ func (a *App) pickCustomConfigFile(picker *projectConfigPicker, configs *ui.Sign
 			picker.issue.Set("")
 			items := slices.Clone(configs.Peek())
 			if !slices.ContainsFunc(items, func(c projectconfig.DiscoveredConfig) bool { return strings.EqualFold(c.Path, normalized) }) {
-				items = append(items, projectconfig.DiscoveredConfig{Path: normalized, Name: manifest.Name})
+				items = append(items, projectconfig.DiscoveredConfig{Path: normalized, Name: manifest.Name, Mode: manifest.ReleaseMode()})
 				picker.configs = items
 				configs.Set(items)
 			}

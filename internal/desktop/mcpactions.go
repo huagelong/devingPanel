@@ -60,7 +60,7 @@ func (p *panelMCP) deploy(ctx context.Context, v mcpSnapshot, requestID string, 
 		return "image-tag-in-use"
 	}
 	if v.registry.Enabled {
-		if phase := preflightRegistry(ctx, v.registry, review.check.images); phase != "" {
+		if phase := preflightRegistry(ctx, p.store, v.registry, review.check.images); phase != "" {
 			return phase
 		}
 	}

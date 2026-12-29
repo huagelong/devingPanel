@@ -67,6 +67,18 @@ func ImageVariable(service string) string {
 	return "DEVINGPANEL_IMAGE_" + strings.ReplaceAll(strings.ToUpper(service), "-", "_")
 }
 
+// ReleaseMode 根据 builds 与 components 推导发布方式（mixed / direct / docker）。
+func (m Manifest) ReleaseMode() string {
+	switch {
+	case len(m.Components) > 0 && len(m.Builds) > 0:
+		return "mixed"
+	case len(m.Components) > 0:
+		return "direct"
+	default:
+		return "docker"
+	}
+}
+
 func Parse(source []byte) (Manifest, error) {
 	if len(source) > maxManifestSize || !utf8.Valid(source) {
 		return Manifest{}, ErrFormat

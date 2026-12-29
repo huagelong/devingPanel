@@ -87,16 +87,19 @@ func withRegistryDockerConfig(config localstate.RegistrySettings, token []byte, 
 	return errors.Join(action(dir), os.RemoveAll(dir))
 }
 
-func registryDockerCommand(ctx context.Context, dir string, stdin io.Reader, args ...string) ([]byte, error) {
+func registryDockerCommand(ctx context.Context, store *localstate.Store, dir string, stdin io.Reader, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "docker", append([]string{"--config", dir}, args...)...)
 	configureBackgroundCommand(cmd)
+	if err := applyDockerProxy(ctx, store, cmd); err != nil {
+		return nil, err
+	}
 	cmd.Stdin = stdin
 	return cmd.CombinedOutput()
 }
 
-func testRegistry(ctx context.Context, config localstate.RegistrySettings, token []byte) error {
+func testRegistry(ctx context.Context, store *localstate.Store, config localstate.RegistrySettings, token []byte) error {
 	return withRegistryDockerConfig(config, token, func(dir string) error {
-		_, err := registryDockerCommand(ctx, dir, bytes.NewReader(token), "login", "--username", config.Username, "--password-stdin", config.Address)
+		_, err := registryDockerCommand(ctx, store, dir, bytes.NewReader(token), "login", "--username", config.Username, "--password-stdin", config.Address)
 		return err
 	})
 }
@@ -107,7 +110,7 @@ func registryManifestMissing(output []byte) bool {
 		strings.HasPrefix(message, "manifest unknown:") || strings.HasSuffix(message, ": manifest unknown")
 }
 
-func pushRegistryImages(ctx context.Context, config localstate.RegistrySettings, images []string) error {
+func pushRegistryImages(ctx context.Context, store *localstate.Store, config localstate.RegistrySettings, images []string) error {
 	token, err := mygo.Secrets.Get(config.CredentialRef)
 	if err != nil {
 		return errRegistryConfig
@@ -115,12 +118,12 @@ func pushRegistryImages(ctx context.Context, config localstate.RegistrySettings,
 	defer clear(token)
 	return withRegistryDockerConfig(config, token, func(dir string) error {
 		return checkAndPushRegistryImages(config, images, func(args ...string) ([]byte, error) {
-			return registryDockerCommand(ctx, dir, nil, args...)
+			return registryDockerCommand(ctx, store, dir, nil, args...)
 		})
 	})
 }
 
-func preflightRegistry(ctx context.Context, config localstate.RegistrySettings, images []string) string {
+func preflightRegistry(ctx context.Context, store *localstate.Store, config localstate.RegistrySettings, images []string) string {
 	if !registryMatchesImages(config, images) {
 		return "registry-image"
 	}
@@ -129,12 +132,12 @@ func preflightRegistry(ctx context.Context, config localstate.RegistrySettings, 
 		return "registry-settings"
 	}
 	defer clear(token)
-	if testRegistry(ctx, config, token) != nil {
+	if testRegistry(ctx, store, config, token) != nil {
 		return "registry-login"
 	}
 	err = withRegistryDockerConfig(config, token, func(dir string) error {
 		return checkRegistryTags(config, images, func(args ...string) ([]byte, error) {
-			return registryDockerCommand(ctx, dir, nil, args...)
+			return registryDockerCommand(ctx, store, dir, nil, args...)
 		})
 	})
 	if err != nil {
